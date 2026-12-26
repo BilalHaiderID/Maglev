@@ -198,7 +198,8 @@ interface EngineContextType {
   removeTransfers: (torrentIds: string[], downloadIds: string[]) => void;
   undoRemove: () => void;
   notice: EngineNotice | null;
-  dismissNotice: () => void;
+  dismissNotice: (id?: number) => void;
+  acceptNoticeDismissal: (id: number) => void;
   /** Show a short message at the bottom of Transfers (stays across screen changes). */
   showNotice: (next: Omit<EngineNotice, 'id'>, autoDismissMs?: number | null) => void;
   /** Resolves with the torrent id. Throws an Error carrying `.code` (INVALID_SOURCE, DUPLICATE, ...) and `.id` on failure. */
@@ -277,7 +278,7 @@ interface EngineContextType {
 
 type ActionKeys =
   | 'checkClipboard' | 'clearClipboardMagnet' | 'pauseTorrent' | 'resumeTorrent' | 'pauseAll' | 'resumeAll' | 'startQueued' | 'resumeHeldNotice'
-  | 'deleteTorrent' | 'removeTorrents' | 'removeTransfers' | 'undoRemove' | 'dismissNotice' | 'showNotice'
+  | 'deleteTorrent' | 'removeTorrents' | 'removeTransfers' | 'undoRemove' | 'dismissNotice' | 'acceptNoticeDismissal' | 'showNotice'
   | 'startTorrent' | 'addTorrent' | 'resolveMetadata' | 'setFilePriority' | 'setFilePriorities' | 'reannounce'
   | 'getFreeSpace' | 'openLiveUpdateSettings' | 'getPieceBitfield' | 'getTorrentDetail' | 'watchDetail'
   | 'startHttpStream' | 'refreshPermissions' | 'refreshTransfers' | 'retryEngine' | 'restartEngine' | 'probeUrl' | 'probeStream' | 'resolveFreshStreamLink'
@@ -553,6 +554,7 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [listsLive, setListsLive] = useState(false);
   const bootLogged = useRef(false);
   const noticeSeq = useRef(0);
+  const noticeId = useRef<number | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const groupSeq = useRef(0);
   const liveRef = useRef(liveTelemetry);
@@ -607,33 +609,44 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // The kept notice on screen (its id), the notices that wait for it to end, and the notice on screen with its time.
   const noticeHold = useRef<number | null>(null);
   const noticeQueue = useRef<WaitingNotice[]>([]);
-  const noticeShown = useRef<WaitingNotice & { id: number } | null>(null);
+  const noticeShown = useRef<WaitingNotice & { id: number; dismissing?: boolean } | null>(null);
   // The notice on screen (its id) when it has an action of its own that is not a kept notice: a removal's Undo (no
   // timeout) or a batch's "Added … Undo". A swipe's toast waits behind it rather than taking its Undo away.
   const noticeAction = useRef<number | null>(null);
+  const dismissNotice = useCallback((id?: number) => {
+    if (id !== undefined && noticeId.current !== id) return;
+    noticeId.current = null;
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = null;
+    noticeHold.current = null;
+    noticeAction.current = null;
+    noticeShown.current = null;
+    setNotice(null);
+  }, []);
+
+  const acceptNoticeDismissal = useCallback((id: number) => {
+    const shown = noticeShown.current;
+    if (shown?.id === id) shown.dismissing = true;
+  }, []);
+
   const putNotice = useCallback((next: Omit<EngineNotice, 'id'>, autoDismissMs: number | null) => {
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
     noticeTimer.current = null;
     const id = ++noticeSeq.current;
+    noticeId.current = id;
     setNotice({ ...next, id });
     noticeHold.current = next.keep && autoDismissMs != null ? id : null;
     noticeShown.current = autoDismissMs != null ? { id, next, ms: autoDismissMs, at: Date.now() } : null;
     noticeAction.current = next.onAction && !next.keep ? id : null;
     if (autoDismissMs != null) {
-      noticeTimer.current = setTimeout(() => {
-        setNotice((n) => (n && n.id === id ? null : n));
-        if (noticeHold.current === id) noticeHold.current = null;
-      }, autoDismissMs);
+      noticeTimer.current = setTimeout(() => dismissNotice(id), autoDismissMs);
     }
-  }, []);
+  }, [dismissNotice]);
 
   // Whenever the screen has no notice, the next waiting one shows: after a kept notice's time, a dismiss, or a removal's
   // Undo clearing itself.
   useEffect(() => {
-    if (notice) return;
-    noticeShown.current = null;
-    noticeHold.current = null;
-    noticeAction.current = null;
+    if (notice || noticeId.current !== null) return;
     const w = nextWaiting(noticeQueue.current, Date.now(), ERROR_NOTICE_MS);
     if (w) putNotice(w.next, w.ms);
   }, [notice, putNotice]);
@@ -668,20 +681,12 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     // What goes at once never drops an error: one it replaces goes back to the front of the line for the rest of its
     // time. A second swipe's toast simply replaces the first. An error also takes the slot from a swipe's Undo, which
     // comes back after it with what is left of its own time rather than making a failed Pause or Remove wait the whole
-    // Undo window.
-    if (cur && left >= MIN_NOTICE_MS && (cur.next.error || (cur.next.keep && next.error))) {
+    // Undo window. An accepted swipe may still be animating, but its notice must not come back.
+    if (cur && !cur.dismissing && left >= MIN_NOTICE_MS && (cur.next.error || (cur.next.keep && next.error))) {
       enqueueNotice(noticeQueue.current, { next: cur.next, ms: left, at: now }, true);
     }
     putNotice(next, autoDismissMs);
   }, [putNotice]);
-
-  const dismissNotice = useCallback(() => {
-    if (noticeTimer.current) clearTimeout(noticeTimer.current);
-    noticeTimer.current = null;
-    noticeHold.current = null;
-    noticeAction.current = null;
-    setNotice(null);
-  }, []);
 
   /** Every change to the pending map goes through here, so the ref and React state never disagree. */
   const updatePending = useCallback((fn: (m: PendingMap) => PendingMap) => {
@@ -1296,10 +1301,10 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!p) return Promise.resolve();
     clearTimeout(p.timer);
     pendingRemoval.current = null;
-    setNotice((n) => (n && n.id === p.noticeId ? null : n));
+    dismissNotice(p.noticeId);
     // Still marked as leaving until the engine has deleted them, so a Start all in between does not start them.
     return runRemoval(p.ids, p.names, p.downloadIds).finally(() => void maglevEngine.setLeaving(leavingKeys(p.ids, p.downloadIds), false));
-  }, [runRemoval]);
+  }, [dismissNotice, runRemoval]);
 
   /**
    * A removed row is hidden at once but the engine deletes it only when the Undo window ends, so adding the same link
@@ -1341,8 +1346,8 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     void maglevEngine.setLeaving(leavingKeys(p.ids, p.downloadIds), false);
     setRemoving((prev) => prev.filter((id) => !p.ids.includes(id)));
     setRemovingDl((prev) => prev.filter((id) => !p.downloadIds.includes(id)));
-    setNotice((n) => (n && n.id === p.noticeId ? null : n));
-  }, []);
+    dismissNotice(p.noticeId);
+  }, [dismissNotice]);
 
   const removeTransfers = useCallback(
     (ids: string[], downloadIds: string[]) => {
@@ -1596,6 +1601,7 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       removeTransfers,
       undoRemove,
       dismissNotice,
+      acceptNoticeDismissal,
       showNotice,
       startTorrent,
       addTorrent,
@@ -1626,7 +1632,7 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }),
     [
       checkClipboard, clearClipboardMagnet, pauseTorrent, resumeTorrent, pauseAll, resumeAll, startQueued, showHeldNotice, deleteTorrent,
-      removeTorrents, removeTransfers, undoRemove, dismissNotice, showNotice, startTorrent, addTorrent,
+      removeTorrents, removeTransfers, undoRemove, dismissNotice, acceptNoticeDismissal, showNotice, startTorrent, addTorrent,
       resolveMetadata, setFilePriority, setFilePriorities, reannounce, getFreeSpace, openLiveUpdateSettings,
       getPieceBitfield, getTorrentDetail, watchDetail, startHttpStream, refreshPermissions, refreshTransfers, retryEngine,
       restartEngine, probeUrl, probeStream, resolveFreshStreamLink, startDownload, pauseDownload, resumeDownload, retryDownload,

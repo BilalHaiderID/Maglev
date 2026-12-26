@@ -45,6 +45,11 @@ const HINT_LINE_DP = 17;
 
 const NO_TRANSFERS: ReadonlyMap<string, string> = new Map();
 
+export interface FoundUndo {
+  message: string;
+  ids?: readonly string[];
+}
+
 export interface FoundTrayProps {
   visible: boolean;
   /** The tab whose list this is: filters, search and ticks are kept with it (utils/browser/tabData.ts). */
@@ -80,8 +85,10 @@ export interface FoundTrayProps {
   /** A row tagged "In Transfers" was tapped. */
   onOpenTransfer?: (downloadId: string) => void;
   /** Set for a few seconds after Remove or Clear all: the line under the chips offers Undo. */
-  undo?: { message: string; ids?: readonly string[] } | null;
+  undo?: FoundUndo | null;
   onUndo?: () => void;
+  onUndoDismiss?: (undo: FoundUndo) => void;
+  onNoteDismiss?: (note: TrayNote) => void;
   /** The user agent the page used. Sent with size requests, like a download. */
   userAgent?: string;
   /** Ids of the rows whose file plays on the page now. */
@@ -98,7 +105,7 @@ function useKeyboardUp(): boolean {
 }
 
 /** The files the page loaded or links to: search, filter and sort them, tap one to download it, or select several. */
-export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refused, onClose, onPick, onPickStream, onRemove, onRemoveMany, onClear, onScanAgain, allImages = false, onAllImages, onDownloadSelected, onQueueSelected, note = null, onNoteEnd, onNoteSeen, undo = null, onUndo, onOpenTransfer, userAgent = '' }: FoundTrayProps) {
+export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refused, onClose, onPick, onPickStream, onRemove, onRemoveMany, onClear, onScanAgain, allImages = false, onAllImages, onDownloadSelected, onQueueSelected, note = null, onNoteEnd, onNoteSeen, undo = null, onUndo, onUndoDismiss, onNoteDismiss, onOpenTransfer, userAgent = '' }: FoundTrayProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const { height, fontScale } = useWindowDimensions();
@@ -228,6 +235,7 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
   // ---- screen reader focus: a control that goes away hands it to the next one that makes sense ----
   const rowNodes = useRef(new Map<string, unknown>());
   const undoNode = useRef<any>(null);
+  const closeNode = useRef<any>(null);
   const lineNode = useRef<any>(null);
   const selectNode = useRef<any>(null);
   const searchNode = useRef<any>(null);
@@ -372,6 +380,16 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
     const t = setTimeout(() => endMessage(inView), batchUndoWindowMs());
     return () => clearTimeout(t);
   }, [inView, endMessage, onNoteSeen]);
+  const noticeFocusOpen = useRef(false);
+  noticeFocusOpen.current = visible && !filterOpen && !testing && !keyboardUp;
+  const focusAfterNotice = () => {
+    const target = closeNode.current;
+    if (target) focusOn(() => noticeFocusOpen.current && closeNode.current === target ? target : null, 1);
+  };
+  const dismissMessage = (m: TrayNote) => {
+    setSaid((s) => s === m ? null : s);
+    (onNoteDismiss ?? onNoteEnd)(m);
+  };
   const resetFilters = () => updateFilesView(tab, { filters: NO_FILTERS, searching: false });
   const usualEnd = list.unseen.size > 0 ? { label: foundTray.showNew(list.unseen.size), onPress: showNew }
     : list.stale ? { label: foundTray.sortAgain, onPress: list.sortNow }
@@ -388,11 +406,25 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
         more: pickedItems.length > 0 ? { label: foundTray.removeTicked, spoken: foundTray.removeTickedSpoken(pickedItems.length), onPress: removeTicked } : null,
       }
     : undo
-      ? { text: undo.message, live: true, end: { label: foundTray.undo, onPress: undoNow, nodeRef: undoNode } }
+      ? {
+          text: undo.message,
+          live: true,
+          end: { label: foundTray.undo, onPress: undoNow, nodeRef: undoNode },
+          dismiss: visible && !filterOpen && !testing && onUndoDismiss ? {
+            identity: undo,
+            onDismiss: () => onUndoDismiss(undo),
+            onAccessibilityDismiss: () => { onUndoDismiss(undo); focusAfterNotice(); },
+          } : undefined,
+        }
       : message
         ? {
             text: message.message,
             whole: true,
+            dismiss: inView && !inView.busy ? {
+              identity: inView,
+              onDismiss: () => dismissMessage(inView),
+              onAccessibilityDismiss: () => { dismissMessage(inView); focusAfterNotice(); },
+            } : undefined,
             end: message === said && found > 0 && !said.cleared ? { label: foundTray.show, onPress: showNew }
               : message.actionLabel ? { label: message.actionLabel, onPress: () => { endMessage(message); message.onAction?.(); } }
               : message.busy && some ? usualEnd : null,
@@ -513,7 +545,7 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
                   returnKeyType="search"
                 />
               </View>
-              <IconButton icon="close" accessibilityLabel={foundTray.closeSearch} onPress={closeSearch} />
+              <IconButton icon="close" accessibilityLabel={foundTray.closeSearch} pressableRef={closeNode} onPress={closeSearch} />
             </View>
           ) : undefined
         }
@@ -530,7 +562,7 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
                 <IconButton icon="filter" accessibilityLabel={foundTray.filtersOn(filtersOn)} badge={filtersOn} selected={filtersOn > 0} onPress={openFilters} />
               </>
             ) : null}
-            <IconButton icon="close" accessibilityLabel={foundTray.close} onPress={close} />
+            <IconButton icon="close" accessibilityLabel={foundTray.close} pressableRef={closeNode} onPress={close} />
           </View>
         }
       >

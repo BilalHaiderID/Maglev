@@ -40,9 +40,14 @@ const endsAt = (note: TrayNote) => note.expiresAt ?? Number.MAX_SAFE_INTEGER;
 export function useTrayNotes(open: boolean) {
   const { showNotice } = useEngineActions();
   const [notes, setNotes] = useState<readonly TrayNote[]>([]);
+  const dismissed = useRef(new WeakSet<TrayNote>());
   const isOpen = useRef(open);
   isOpen.current = open;
   const end = useCallback((note: TrayNote) => setNotes((n) => n.filter((x) => x !== note)), []);
+  const dismiss = useCallback((note: TrayNote) => {
+    dismissed.current.add(note);
+    end(note);
+  }, [end]);
   const say = useCallback((note: TrayNote, ms: number) => {
     if (isOpen.current) {
       // A page can start any number of downloads: the same words are not told twice while they wait. One with a button is
@@ -64,11 +69,14 @@ export function useTrayNotes(open: boolean) {
     if (!kept.length && !rest.length) return;
     afterSheetCloses(() => {
       kept.forEach((n) => {
+        if (dismissed.current.has(n)) return;
         const ms = Math.min(ANSWER_MS, endsAt(n) - Date.now());
         if (ms >= MIN_ACTION_MS) showNotice(asNotice(n), ms);
         else showNotice({ message: n.message, error: true }, PLAIN_MS);
       });
-      rest.forEach((n) => showNotice({ ...asNotice(n), wait: true }, PLAIN_MS));
+      rest.forEach((n) => {
+        if (!dismissed.current.has(n)) showNotice({ ...asNotice(n), wait: true }, PLAIN_MS);
+      });
     });
   }, [showNotice]);
   useEffect(() => {
@@ -83,5 +91,5 @@ export function useTrayNotes(open: boolean) {
     handOver(false);
   }, [handOver]);
   // What is still going on gives way to anything that is over.
-  return { note: notes.find((n) => !n.busy) ?? notes[0] ?? null, say, end, noteSeen };
+  return { note: notes.find((n) => !n.busy) ?? notes[0] ?? null, say, end, dismiss, noteSeen };
 }

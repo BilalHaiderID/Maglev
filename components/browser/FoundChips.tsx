@@ -1,3 +1,4 @@
+import { SwipeNotice, noticeDismissAccessibility } from '../ui/SwipeNotice';
 import React, { useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
@@ -49,13 +50,14 @@ export interface FoundLineProps {
   whole?: boolean;
   /** Read out when it appears. */
   live?: boolean;
+  dismiss?: { identity: object; onDismiss: () => void; onAccessibilityDismiss: () => void };
 }
 
 /**
  * The one line under the chips. Every message takes its turn here, so nothing pushes the rows down. It never gets
  * shorter while it is on screen: with large text a message can need two lines and the next one only one.
  */
-export function FoundLine({ text, onText, start, end, more, whole = false, live = false }: FoundLineProps) {
+export function FoundLine({ text, onText, start, end, more, whole = false, live = false, dismiss }: FoundLineProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const [tallest, setTallest] = useState<number>(touch.min);
@@ -64,7 +66,7 @@ export function FoundLine({ text, onText, start, end, more, whole = false, live 
       <Text style={styles.action}>{a.label}</Text>
     </PressableScale>
   );
-  return (
+  const row = (
     <View
       style={[styles.line, start ? styles.wrap : null, { minHeight: tallest }]}
       accessibilityLiveRegion={live ? 'polite' : 'none'}
@@ -81,12 +83,13 @@ export function FoundLine({ text, onText, start, end, more, whole = false, live 
           <Text style={styles.text} numberOfLines={2}>{text}</Text>
         </PressableScale>
       ) : (
-        <Text style={[styles.text, start ? styles.gap : styles.words, whole ? styles.message : null]} numberOfLines={whole ? undefined : 2}>{text ?? ''}</Text>
+        <Text style={[styles.text, start ? styles.gap : styles.words, whole ? styles.message : null]} numberOfLines={whole ? undefined : 2} {...noticeDismissAccessibility(dismiss?.onAccessibilityDismiss)}>{text ?? ''}</Text>
       )}
       {end ? button(end) : null}
       {more ? button(more) : null}
     </View>
   );
+  return dismiss ? <SwipeNotice identity={dismiss.identity} onDismiss={dismiss.onDismiss}>{row}</SwipeNotice> : row;
 }
 
 const styles = StyleSheet.create({

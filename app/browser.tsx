@@ -39,7 +39,7 @@ import { PixelIcon } from '../components/PixelIcon';
 import { Banner, Button, ButtonPair, Dialog, EmptyBlock, IconActionRow, IconButton, ListRow, PressableScale, ProgressBar, Sheet, TextField, type TextFieldRef, Toggle } from '../components/ui';
 import { FoundWatcher } from '../components/browser/FoundWatcher';
 import { forgetStartedPages, visitOf } from '../components/browser/foundButtonMarks';
-import { FoundTray } from '../components/browser/FoundTray';
+import { FoundTray, type FoundUndo } from '../components/browser/FoundTray';
 import { FilesButton, announceFound, useFoundButtonHeight } from '../components/browser/FilesButton';
 import { PageSlot, TabWebView, type PageSlotName, type TabHandlers } from '../components/browser/TabWebView';
 import { TabPlaceholder } from '../components/browser/TabPlaceholder';
@@ -459,7 +459,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   // looked up). The button, the found note and the list's title all give this number.
   const foundCount = useListedCount(found, prefs.hideSmallFiles);
   const [trayOpen, setTrayOpen] = useState(false);
-  const { note: trayNote, say, end: endNote, noteSeen } = useTrayNotes(trayOpen);
+  const { note: trayNote, say, end: endNote, dismiss: dismissNote, noteSeen } = useTrayNotes(trayOpen);
   // A report made for the page before this one marks nothing.
   const nowPlaying = trayOpen && data.playing?.documentId === page?.documentId ? data.playing : null;
   const playing = useMemo(() => playingIds(foundAll, found, nowPlaying), [foundAll, found, nowPlaying]);
@@ -1070,8 +1070,9 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const offerUndo = useCallback((message: string, ids: string[]) => {
     if (undoTimer.current) clearTimeout(undoTimer.current);
     if (ids.length === 0) return setUndo(null);
-    setUndo({ message, ids });
-    undoTimer.current = setTimeout(() => setUndo(null), undoWindowMs(undoTimeout.current, UNDO_MS));
+    const next = { message, ids };
+    setUndo(next);
+    undoTimer.current = setTimeout(() => setUndo((current) => current === next ? null : current), undoWindowMs(undoTimeout.current, UNDO_MS));
   }, []);
 
   const removeOne = useCallback(
@@ -1101,6 +1102,10 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
     if (undoTimer.current) clearTimeout(undoTimer.current);
     setUndo(null);
   }, [undo, patch]);
+
+  const hideUndo = useCallback((expected: FoundUndo) => {
+    setUndo((current) => current === expected ? null : current);
+  }, []);
 
   const removeMany = useCallback((items: readonly FoundItem[]) => {
     const r = dismissIds(dismissed, found, items.map((i) => i.id));
@@ -2245,7 +2250,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
       </View>
 
       <FoundWatcher pageUrl={page?.url} listOpen={trayOpen} />
-      <FoundTray key={page?.documentId ?? activeId} tab={activeId} visible={trayOpen} items={found} playingIds={playing} refused={data.refusedDevices} userAgent={page?.userAgent ?? ''} onRemove={removeOne} onClear={clearAll} onOpenTransfer={openTransfer} onScanAgain={scanAgain} allImages={allImages} onAllImages={showAllImages} onRemoveMany={removeMany} onDownloadSelected={openBatch} onQueueSelected={queueSelected} note={trayNote} onNoteEnd={endNote} onNoteSeen={noteSeen} undo={undo} onUndo={undoDismiss} onClose={() => setTrayOpen(false)} onPick={pickFile} onPickStream={(item) => { setTrayOpen(false); pickTrayStream(item); }} />
+      <FoundTray key={page?.documentId ?? activeId} tab={activeId} visible={trayOpen} items={found} playingIds={playing} refused={data.refusedDevices} userAgent={page?.userAgent ?? ''} onRemove={removeOne} onClear={clearAll} onOpenTransfer={openTransfer} onScanAgain={scanAgain} allImages={allImages} onAllImages={showAllImages} onRemoveMany={removeMany} onDownloadSelected={openBatch} onQueueSelected={queueSelected} note={trayNote} onNoteEnd={endNote} onNoteDismiss={dismissNote} onNoteSeen={noteSeen} undo={undo} onUndo={undoDismiss} onUndoDismiss={hideUndo} onClose={() => setTrayOpen(false)} onPick={pickFile} onPickStream={(item) => { setTrayOpen(false); pickTrayStream(item); }} />
       <BatchSheet items={batchItems} page={page ? { url: page.url, title: page.title, userAgent: page.userAgent } : null} onClose={() => setBatchItems(null)} names={retryNames} onStart={(items, queued, names, to, accepted) => void runBatchFor(items, queued, names, to, retryAllowed, accepted)} />
       <FoundDownloadSheet target={target} onClose={() => setTarget(null)} onStream={(t, kind, allowLan) => { setTarget(null); openStreamFor(t.url, kind, { pageUrl: t.pageUrl, pageTitle: t.pageTitle ?? '', referer: t.referer, noReferer: t.noReferer, userAgent: t.userAgent, isPrivate: t.isPrivate, session: t.session, allowLan }); }} onView={openTransfer} relink={relink.target} onRelinkDone={relink.end} />
 
