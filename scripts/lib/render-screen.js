@@ -256,6 +256,14 @@ function createApp({ stubs = {}, engine = {}, params = {}, sheets = [], firstRow
   const use = (file) => load(find(path.join(root, file)));
   return {
     React, use, draws, routes, calls, asides, appState, primitive, rows, asked, sheetsBuilt,
+    /** Set this app's screen measurements before loading a screen and its dependencies. */
+    setWindowDimensions(dimensions) {
+      const native = packages['react-native'];
+      const window = { ...native.Dimensions.get('window'), ...dimensions };
+      native.Dimensions.get = native.useWindowDimensions = () => window;
+      native.PixelRatio.getFontScale = () => window.fontScale;
+      native.PixelRatio.get = () => window.scale;
+    },
     /** The app's own files loaded so far. */
     get files() { return [...cache.keys()].map((f) => path.relative(root, f)); },
     get text() { return container.textContent; },

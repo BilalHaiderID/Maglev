@@ -46,12 +46,6 @@ function findHandler(node) {
 findHandler(screenAst);
 assert.ok(handler);
 
-for (const label of [/label=\{allShown/, /label="Share"/]) {
-  const button = screen.split('<Button').slice(1).find((source) => label.test(source.slice(0, source.indexOf('/>'))));
-  assert.ok(button);
-  assert.match(button, /onLabelWrap=\{stackSharePair \? undefined : onSharePairWrap\}\s+inPair\s+fullWidth/);
-}
-assert.match(screen, /label="Share"\s+icon="share"\s+variant="secondary"/);
 assert.match(screen, /accessibilityLiveRegion="polite">\s*\{fileShareMessage\}/);
 
 async function verifyHandoff() {
@@ -89,7 +83,7 @@ async function verifyHandoff() {
   console.log('Torrent file sharing selection and screen wiring passed');
 }
 
-async function verifyAccessibleRow() {
+async function verifyAccessibleRow({ width, height, fontScale, inline }) {
   const { createApp } = require('./lib/render-screen');
   const file = { ...files.get(0), path: 'sample.txt' };
   const torrent = { id: 'torrent-id', name: 'Bundle', state: 'DOWNLOADING', totalBytes: 30, progressBytes: 17, outputFolder: '/storage/emulated/0/Download/Maglev' };
@@ -104,6 +98,7 @@ async function verifyAccessibleRow() {
       'components/detail/useTorrentDetail': { useTorrentDetail: () => ({ detail, status: 'ready' }) },
     },
   });
+  app.setWindowDimensions({ width, height, fontScale });
   const Screen = app.use('app/torrent/[id].tsx').default;
   await app.mount(app.React.createElement(Screen));
   try {
@@ -116,8 +111,70 @@ async function verifyAccessibleRow() {
     assert.equal(row().accessibilityActions, undefined);
     const share = () => app.find('Pressable', (props) => props.accessibilityLabel === 'Share selected files');
     const unfinishedRow = () => app.find('Pressable', (props) => props.accessibilityLabel?.startsWith(unfinished.path + ','));
+    const actions = [
+      ['First', 'Download these first'],
+      ['Normal', 'Download these normally'],
+      ['Skip', "Don't download these"],
+      ['Remove', 'Delete these files from your phone'],
+    ];
+    const toolbar = () => app.find('View', (props) => props.accessibilityRole === 'toolbar');
+    const actionRows = () => toolbar().children.map((row) => row.props.children.length);
+    const action = (name) => app.find('Pressable', (props) => props.accessibilityLabel === name);
+    const dock = () => app.find('ScrollView', (props) => props.testID === 'selected-files-dock');
+    const selectAll = () => action('Select all files');
+    const { buildColors, DEFAULT_MODE, DEFAULT_ACCENT } = app.use('constants/theme.ts');
+    const colors = buildColors(DEFAULT_MODE, DEFAULT_ACCENT);
+    const innerStyle = (pressable) => pressable.children.props.style[0];
+    const edgeBorders = (style) => Object.keys(style ?? {}).filter((key) => /^border.*(?:Color|Width)$/.test(key));
+    const dockSurface = app.find('View', (props) => props.children?.props?.testID === 'selected-files-dock');
+    assert.equal(dockSurface.style[0].backgroundColor, colors.surface);
+    assert.deepEqual(edgeBorders(dockSurface.style[0]), []);
+    assert.deepEqual(edgeBorders(toolbar().style), []);
+    assert.equal(dock().contentContainerStyle.paddingTop, 4);
+    assert.equal(dock().contentContainerStyle.gap, 4);
+    assert.ok(dockSurface.style[1].paddingBottom >= 8);
+    assert.ok(dock().style.maxHeight > 0);
+    assert.ok(dock().style.maxHeight < height);
+    assert.equal(selectAll().style[0].minHeight, 44);
+    assert.equal(share().style[0].minHeight, 44);
+    assert.equal(innerStyle(share()).backgroundColor, 'transparent');
+    const [shareIcon] = share().children.props.children;
+    assert.equal(shareIcon.props.name, 'share');
+    assert.equal(shareIcon.props.color, colors.accentText);
+    const shareLabel = app.find('Text', (props) => props.children === 'Share');
+    assert.equal(shareLabel.style.at(-1).color, colors.accentText);
+    assert.deepEqual(actionRows(), inline ? [4] : [2, 2]);
+    for (const [label, name] of actions) {
+      const control = action(name);
+      assert.equal(control.accessibilityRole, 'button');
+      assert.equal(control.style[0].minWidth, 48);
+      assert.equal(control.style[0].minHeight, 60);
+      assert.deepEqual(edgeBorders(innerStyle(control)), []);
+      const [icon] = control.children.props.children;
+      assert.equal(icon.props.size ?? 24, 24);
+      const text = app.find('Text', (props) => props.children === label);
+      assert.equal(text.style.at(-1).color, label === 'Remove' ? colors.danger : colors.text);
+    }
+    const wraps = { nativeEvent: { lines: [{}, {}] } };
+    const selectLabel = () => app.find('Text', (props) => props.children === 'Select all');
+    const headerPair = () => app.find('View', (props) =>
+      Array.isArray(props.children) && props.children.length === 2 &&
+      props.children[1]?.props?.children?.props?.accessibilityLabel === 'Share selected files');
+    const pair = headerPair();
+    assert.equal(pair.style[1]?.flexBasis, inline ? '60%' : undefined);
+    assert.deepEqual(pair.children[0].props.style, pair.children[1].props.style);
+    assert.equal(pair.children[0].props.style.flex, 1, 'The header actions split the available width');
+    if (inline) {
+      await app.run(() => selectLabel().onTextLayout(wraps));
+      assert.equal(headerPair().style[1], false, 'A wrapped header label moves the pair below the count');
+      await app.run(() => app.find('Text', (props) => props.children === 'Normal').onTextLayout(wraps));
+      assert.deepEqual(actionRows(), [2, 2]);
+    }
+    for (const [, name] of actions) assert.ok(action(name).onPress);
     assert.equal(share().disabled, false);
-    await app.run(() => unfinishedRow().onPress());
+    await app.run(() => selectAll().onPress());
+    assert.equal(unfinishedRow().accessibilityState.checked, true);
+    assert.ok(action('Deselect all files'));
     assert.equal(share().disabled, true);
     assert.match(app.text, /Deselect unfinished files/);
     await app.run(() => unfinishedRow().onPress());
@@ -215,7 +272,99 @@ async function verifyVideoChooser() {
   }
 }
 
-verifyHandoff().then(verifyCompletedTorrentShare).then(verifyAccessibleRow).then(verifyVideoChooser).catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+/** Exercise the mounted selection controls through to the engine boundary, including both Skip refusals. */
+async function verifySelectionActions(fontScale) {
+  const { createApp } = require('./lib/render-screen');
+  const skip = "Don't download these";
+  const remove = 'Delete these files from your phone';
+  const cases = [
+    { label: 'Download these first', initial: 'normal', expected: 'first' },
+    { label: 'Download these normally', initial: 'first', expected: 'normal' },
+    { label: skip, initial: 'normal', expected: 'skip' },
+    { label: skip, initial: 'normal', last: true },
+    { label: skip, initial: 'normal', finished: true },
+    { label: remove, initial: 'normal' },
+  ];
+  for (const { label, initial, expected, last, finished } of cases) {
+    const chosen = { index: 0, path: 'alpha.bin', length: 16, progressBytes: finished ? 16 : 4, priority: initial, included: true };
+    const other = { ...chosen, index: 1, path: 'beta.bin', priority: last ? 'skip' : initial, included: !last, progressBytes: 0 };
+    const second = { ...chosen, index: 2, path: 'gamma.bin' };
+    const files = last || finished ? [chosen, other] : [chosen, other, second];
+    const snapshot = {
+      id: 'selection-actions', name: 'Bundle', state: 'DOWNLOADING', outputFolder: '/storage/emulated/0/Download/Maglev',
+      totalBytes: files.length * 16, progressBytes: files.reduce((sum, file) => sum + file.progressBytes, 0),
+    };
+    const detail = { snapshot, files, peers: [], trackers: [] };
+    const app = createApp({
+      params: { id: snapshot.id },
+      realUi: true,
+      sheets: ['Sheet'],
+      engine: { setFilePriorities: async () => ({ ok: true }), removeFiles: async () => ({ ok: true, freedBytes: 8 }) },
+      stubs: {
+        'components/ui/useMotion': { useMotion: () => ({ disabled: true }) },
+        'components/detail/useTorrentDetail': { useTorrentDetail: () => ({ detail, status: 'ready' }) },
+      },
+    });
+    app.setWindowDimensions({ width: 360, height: 640, fontScale });
+    const Screen = app.use('app/torrent/[id].tsx').default;
+    const button = (name) => app.find('Pressable', (props) => props.accessibilityLabel === name);
+    const row = (file) => app.find('Pressable', (props) => props.accessibilityLabel?.startsWith(file.path + ','));
+    const press = (name) => app.run(() => button(name).onPress());
+    const writes = () => app.calls.filter(([method]) => method === 'setFilePriorities' || method === 'removeFiles');
+    const confirm = () => app.find('Sheet', (props) => props.visible && props.title === 'Remove 2 files?');
+    await app.mount(app.React.createElement(Screen));
+    try {
+      await app.run(() => row(chosen).onAccessibilityAction({ nativeEvent: { actionName: 'selectFile' } }));
+      if (files.length === 3) await app.run(() => row(second).onPress());
+      await press(label);
+      if (expected) {
+        assert.deepEqual(writes(), [['setFilePriorities', snapshot.id, [
+          { index: 0, priority: expected }, { index: 1, priority: initial }, { index: 2, priority: expected },
+        ]]], label);
+      } else if (last || finished) {
+        assert.deepEqual(writes(), []);
+        assert.match(app.text, last ? /Keep at least one file/ : /Finished files can't be skipped/);
+        if (last) {
+          assert.equal(row(chosen).accessibilityState.checked, true);
+          await press('Stop selecting');
+        }
+      } else {
+        assert.deepEqual(writes(), [], 'Opening Remove must not delete anything');
+        assert.ok(confirm());
+        await press('Cancel');
+        assert.equal(confirm(), undefined);
+        assert.deepEqual(writes(), []);
+        assert.equal(row(chosen).accessibilityState.checked, true);
+        assert.equal(row(second).accessibilityState.checked, true);
+        await press(remove);
+        assert.ok(confirm());
+        assert.deepEqual(writes(), []);
+        await press('Remove');
+        assert.deepEqual(writes(), [['removeFiles', snapshot.id, [0, 2]]]);
+        assert.equal(confirm(), undefined);
+      }
+      assert.equal(button('Stop selecting'), undefined);
+      assert.equal(row(chosen).accessibilityRole, 'button');
+    } finally {
+      await app.unmount();
+    }
+  }
+  console.log('Mounted torrent selection priorities, Skip refusals and Remove confirmation passed');
+}
+
+verifyHandoff()
+  .then(() => verifySelectionActions(1))
+  .then(() => verifySelectionActions(2))
+  .then(verifyCompletedTorrentShare)
+  .then(async () => {
+    for (const dimensions of [
+      { width: 360, height: 800, fontScale: 1, inline: true },
+      { width: 360, height: 800, fontScale: 2, inline: false },
+      { width: 640, height: 320, fontScale: 1.3, inline: true },
+    ]) await verifyAccessibleRow(dimensions);
+  })
+  .then(verifyVideoChooser)
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
