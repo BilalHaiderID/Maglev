@@ -36,6 +36,7 @@ import { DoneActions, OpenFolderButton } from '../../components/detail/DoneActio
 import { FileActionsSheet, RemoveFilesSheet, SavedTorrentSheet } from '../../components/detail/sheets';
 import { DeleteSheet } from '../../components/transfers/DeleteSheet';
 import { AddTrackerSheet, RemoveTrackerSheet } from '../../components/detail/TrackerSheets';
+import { prepareTorrentFileShare } from '../../components/detail/torrentFileSharing';
 import { REMOVE_FILES_INITIAL, buildRemoveRequest, removeFilesStep } from '../../components/detail/removeFilesMachine';
 import { TRACKER_EDIT_INITIAL, trackerEditStep } from '../../components/detail/trackerEditMachine';
 import {
@@ -142,12 +143,17 @@ export default function TorrentDetailScreen() {
   const compact = settings.appearance.telemetryDensity === 'COMPACT';
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const narrow = useNarrowText();
-  // The selection bar stacks only when it must: its head when the count and "Select all" can't share a line, its four
-  // choices when a label would wrap. Keyed by width and font size so turning the phone or changing the font measures again.
+  // Remember wraps at this width and font size so rotating the phone or resizing the text measures the toolbar again.
   const barKey = `${windowWidth}|${fontScale}`;
   const [headWrappedAt, setHeadWrappedAt] = useState<string | null>(null);
+  const [sharePairWrappedAt, setSharePairWrappedAt] = useState<string | null>(null);
   const [actionsWrappedAt, setActionsWrappedAt] = useState<string | null>(null);
   const stackSelectHead = stackInfo || narrow || headWrappedAt === barKey;
+  const stackSharePair = narrow || sharePairWrappedAt === barKey;
+  const onSharePairWrap = useCallback(() => {
+    if (!stackSelectHead) setHeadWrappedAt(barKey);
+    else setSharePairWrappedAt(barKey);
+  }, [barKey, stackSelectHead]);
   const stackSelectActions = actionsWrappedAt === barKey;
   const onSelectHeadWrap = useCallback(() => setHeadWrappedAt(barKey), [barKey]);
   const onActionLabelWrap = useCallback(() => setActionsWrappedAt(barKey), [barKey]);
@@ -178,6 +184,9 @@ export default function TorrentDetailScreen() {
   const [prioTarget, setPrioTarget] = useState<number[] | null>(null);
   const [prioError, setPrioError] = useState<string | null>(null);
   const [selection, setSelection] = useState<Set<number> | null>(null);
+  const fileShareInFlight = useRef(false);
+  const [fileShareBusy, setFileShareBusy] = useState(false);
+  const [fileShareError, setFileShareError] = useState<{ selection: ReadonlySet<number> | null; text: string } | null>(null);
   const [limitOpen, setLimitOpen] = useState(false);
   const [limitPending, setLimitPending] = useState<TorrentLimits | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
@@ -534,6 +543,34 @@ export default function TorrentDetailScreen() {
     for (const f of files) m.set(f.index, f);
     return m;
   }, [files]);
+  const fileShareMoving = moveBusy || snap?.state === 'MOVING';
+  const fileShare = useMemo(
+    () => prepareTorrentFileShare(selection, fileByIndex, missingSet, fileShareMoving),
+    [selection, fileByIndex, missingSet, fileShareMoving],
+  );
+  const fileShareMessage = fileShare?.reason ?? (fileShareError?.selection === selection ? fileShareError?.text : undefined);
+  const handleShareFiles = async () => {
+    if (!id || !fileShare?.files || fileShareInFlight.current) return;
+    fileShareInFlight.current = true;
+    setFileShareBusy(true);
+    setFileShareError(null);
+    const fallback = "Couldn't open Share. Try again.";
+    try {
+      const result = await maglevEngine.shareFiles(id, fileShare.files);
+      if (result.ok) return;
+      const text =
+        result.code === 'NOT_FOUND' ? 'Some files are missing. Check the selection and try again.' :
+        result.code === 'INVALID_STATE' ? 'Some files are no longer ready to share. Check the selection and try again.' :
+        result.code === 'PERMISSION' ? "Maglev can't read some files. Check their folder and try again." :
+        result.code === 'NO_APP' ? 'No app is available to receive these files.' : fallback;
+      setFileShareError({ selection, text });
+    } catch {
+      setFileShareError({ selection, text: fallback });
+    } finally {
+      fileShareInFlight.current = false;
+      setFileShareBusy(false);
+    }
+  };
   const bytesOf = useCallback((f: { index: number }) => fileByIndex.get(f.index)?.progressBytes ?? 0, [fileByIndex]);
   const browser = useFileBrowser(structFiles, tab === 'files');
   // The files that are wanted (not skipped): what a folder's size, count and progress are worked out from.
@@ -1534,28 +1571,51 @@ export default function TorrentDetailScreen() {
               // Select all acts on what is on screen: this folder and everything in it, or the files a search matches.
               const allShown = tickState(browser.view.visible, selection) === 'all';
               return (
-                <View style={stackSelectHead ? styles.selectToggleRow : undefined}>
-                  <Button
-                    label={allShown ? 'Select none' : 'Select all'}
-                    variant="ghost"
-                    compact={!stackSelectHead}
-                    onLabelWrap={stackSelectHead ? undefined : onSelectHeadWrap}
-                    accessibilityLabel={
-                      browser.filtering
-                        ? allShown ? addTorrentFilterCopy.deselectAllMatching : addTorrentFilterCopy.selectAllMatching
-                        : browser.dirLabel
-                          ? allShown ? folderViewCopy.deselectAllIn(browser.dirLabel) : folderViewCopy.selectAllIn(browser.dirLabel)
-                          : allShown ? addTorrentFilterCopy.deselectAll : addTorrentFilterCopy.selectAll
-                    }
-                    onPress={() => {
-                      const next = setFiles(selection, browser.view.visible, !allShown);
-                      setSelection(next.size === 0 ? null : next);
-                    }}
-                  />
+                <View style={[styles.selectSharePair, !stackSelectHead && styles.selectSharePairInline, stackSharePair && styles.selectSharePairStacked]}>
+                  <View style={stackSharePair ? undefined : styles.selectShareAction}>
+                    <Button
+                      label={allShown ? 'Select none' : 'Select all'}
+                      variant="ghost"
+                      compact={!stackSharePair}
+                      onLabelWrap={stackSharePair ? undefined : onSharePairWrap}
+                      inPair
+                      fullWidth
+                      accessibilityLabel={
+                        browser.filtering
+                          ? allShown ? addTorrentFilterCopy.deselectAllMatching : addTorrentFilterCopy.selectAllMatching
+                          : browser.dirLabel
+                            ? allShown ? folderViewCopy.deselectAllIn(browser.dirLabel) : folderViewCopy.selectAllIn(browser.dirLabel)
+                            : allShown ? addTorrentFilterCopy.deselectAll : addTorrentFilterCopy.selectAll
+                      }
+                      onPress={() => {
+                        const next = setFiles(selection, browser.view.visible, !allShown);
+                        setSelection(next.size === 0 ? null : next);
+                      }}
+                    />
+                  </View>
+                  <View style={stackSharePair ? undefined : styles.selectShareAction}>
+                    <Button
+                      label="Share"
+                      icon="share"
+                      variant="secondary"
+                      compact={!stackSharePair}
+                      onLabelWrap={stackSharePair ? undefined : onSharePairWrap}
+                      inPair
+                      fullWidth
+                      loading={fileShareBusy}
+                      disabled={!fileShare?.files}
+                      onPress={() => void handleShareFiles()}
+                    />
+                  </View>
                 </View>
               );
             })()}
           </View>
+          {fileShareMessage ? (
+            <Text style={styles.muted} accessibilityLiveRegion="polite">
+              {fileShareMessage}
+            </Text>
+          ) : null}
           {/* The choices sit in the bar itself: no "Set priority" step and no sheet. Remove asks first. */}
           <View style={[styles.selectActions, stackSelectActions && styles.selectActionsStacked]} accessibilityRole="toolbar">
             <View style={stackSelectActions ? styles.selectActionFull : styles.selectAction}>
@@ -1818,7 +1878,10 @@ const makeStyles = (c: ThemeColors) =>
     selectHeadStacked: { flexDirection: 'column', alignItems: 'stretch', gap: spacing.xs },
     selectHeadLead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
     selectHeadLeadInline: { flex: 1, minWidth: 0 },
-    selectToggleRow: { alignSelf: 'flex-end' },
+    selectSharePair: { flexDirection: 'row', gap: spacing.sm },
+    selectSharePairInline: { flexBasis: '59%' },
+    selectSharePairStacked: { flexDirection: 'column' },
+    selectShareAction: { flexGrow: 1, flexBasis: 0, minWidth: 0 },
     // Two per row: four buttons in one row cut the icons and labels off on a phone. One per row once a label would wrap.
     selectActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
     selectActionsStacked: { flexDirection: 'column', gap: spacing.sm },

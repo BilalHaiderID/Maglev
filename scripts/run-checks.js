@@ -53,6 +53,8 @@ test-link-text|downloads,browser|A link that holds raw spaces is one link in eve
 test-transfer-filters|transfers|Link downloads sit under the right Transfers filter and are counted the same way.
 test-transfers-render|transfers|Transfers re-render helpers and the low-space banner.
 test-done-actions|transfers|Which file the Open action on a finished download opens.
+test-torrent-file-sharing|transfers|Share completed files selected inside a torrent.
+test-transfer-file-sharing|transfers|Share selected finished downloads together.
 test-motion|ui|Motion tokens, press scale, sheet drag-to-dismiss limits.
 test-search-skeleton|search|Skeleton rows, stable order while sources answer, one background file-list read.
 test-follow|feeds|Follow this: result to rule, feed choice, and saving through the real stores.
