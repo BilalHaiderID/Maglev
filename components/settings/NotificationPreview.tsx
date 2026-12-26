@@ -32,7 +32,7 @@ export function NotificationPreview({ kind, bigOwn = false }: { kind: Notificati
         {title}
       </Text>
       {text ? (
-        <Text style={s.text} numberOfLines={1}>
+        <Text style={s.text}>
           {text}
         </Text>
       ) : null}
@@ -42,7 +42,7 @@ export function NotificationPreview({ kind, bigOwn = false }: { kind: Notificati
         </View>
       ) : null}
       {rows.map((r) => (
-        <Text key={r.file} style={s.text} numberOfLines={1}>
+        <Text key={r.file} style={s.text}>
           {r.pct < 0 ? r.file : `${r.file} · ${r.pct}%`}
         </Text>
       ))}
