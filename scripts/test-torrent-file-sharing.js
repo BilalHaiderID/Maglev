@@ -121,7 +121,7 @@ async function verifyAccessibleRow({ width, height, fontScale, inline }) {
     const actionRows = () => toolbar().children.map((row) => row.props.children.length);
     const action = (name) => app.find('Pressable', (props) => props.accessibilityLabel === name);
     const dock = () => app.find('ScrollView', (props) => props.testID === 'selected-files-dock');
-    const selectAll = () => action('Select all files');
+    const selectAll = () => app.find('Pressable', (props) => props.accessibilityLabel === 'Select all files' && props.style?.[0]?.alignSelf === 'stretch');
     const { buildColors, DEFAULT_MODE, DEFAULT_ACCENT } = app.use('constants/theme.ts');
     const colors = buildColors(DEFAULT_MODE, DEFAULT_ACCENT);
     const innerStyle = (pressable) => pressable.children.props.style[0];
@@ -155,6 +155,14 @@ async function verifyAccessibleRow({ width, height, fontScale, inline }) {
       const text = app.find('Text', (props) => props.children === label);
       assert.equal(text.style.at(-1).color, label === 'Remove' ? colors.danger : colors.text);
     }
+    // Side-by-side controls share the available row height, including while pressed.
+    const allFill = () => selectAll().style[0].flexGrow;
+    assert.equal(allFill(), 1, 'Select all fills its equal-height row');
+    await app.run(() => selectAll().onPressIn());
+    assert.equal(allFill(), 1, 'Pressed Select all still fills the row');
+    await app.run(() => selectAll().onPressOut());
+    assert.equal(allFill(), 1, 'Released Select all still fills the row');
+    const otherBefore = actions.map(([, name]) => ({ ...action(name).style[0] }));
     const wraps = { nativeEvent: { lines: [{}, {}] } };
     const selectLabel = () => app.find('Text', (props) => props.children === 'Select all');
     const headerPair = () => app.find('View', (props) =>
@@ -170,6 +178,16 @@ async function verifyAccessibleRow({ width, height, fontScale, inline }) {
       await app.run(() => app.find('Text', (props) => props.children === 'Normal').onTextLayout(wraps));
       assert.deepEqual(actionRows(), [2, 2]);
     }
+    // A second wrap moves the header pair to a column; do not grow there.
+    if (headerPair().style[1]) await app.run(() => selectLabel().onTextLayout(wraps));
+    await app.run(() => selectLabel().onTextLayout(wraps));
+    assert.equal(headerPair().style[2]?.flexDirection, 'column');
+    assert.equal(allFill(), undefined, 'Stacked Select all does not grow');
+    await app.run(() => selectAll().onPressIn());
+    assert.equal(allFill(), undefined, 'Pressed stacked Select all does not grow');
+    await app.run(() => selectAll().onPressOut());
+    assert.deepEqual(actions.map(([, name]) => ({ ...action(name).style[0] })), otherBefore,
+      'Header reflow does not change priority and Remove targets');
     for (const [, name] of actions) assert.ok(action(name).onPress);
     assert.equal(share().disabled, false);
     await app.run(() => selectAll().onPress());
@@ -360,6 +378,7 @@ verifyHandoff()
     for (const dimensions of [
       { width: 360, height: 800, fontScale: 1, inline: true },
       { width: 360, height: 800, fontScale: 2, inline: false },
+      { width: 320, height: 640, fontScale: 2, inline: false },
       { width: 640, height: 320, fontScale: 1.3, inline: true },
     ]) await verifyAccessibleRow(dimensions);
   })

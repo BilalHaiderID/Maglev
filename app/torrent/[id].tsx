@@ -1581,7 +1581,7 @@ export default function TorrentDetailScreen() {
                   <PressableScale
                     accessibilityRole="button"
                     accessibilityState={{ disabled: false }}
-                    style={(pressed) => [styles.selectAll, pressed && styles.selectAllPressed]}
+                    style={(pressed) => [styles.selectAll, !stackSharePair && styles.selectAllFill, pressed && styles.selectAllPressed]}
                     accessibilityLabel={
                       browser.filtering
                         ? allShown ? addTorrentFilterCopy.deselectAllMatching : addTorrentFilterCopy.selectAllMatching
@@ -1938,6 +1938,7 @@ const makeStyles = (c: ThemeColors) =>
     selectSharePairStacked: { flexDirection: 'column' },
     selectShareAction: { flex: 1, minWidth: 0 },
     selectAll: { minHeight: touch.min, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs + 1 },
+    selectAllFill: { flexGrow: 1 },
     selectAllPressed: { backgroundColor: c.surfaceRaised },
     selectAllLabel: { ...type.bodyStrong, fontSize: type.size.base, color: c.textMuted, textAlign: 'center' },
     selectActionRow: { flexDirection: 'row' },
