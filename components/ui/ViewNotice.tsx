@@ -24,25 +24,23 @@ export interface ViewNoticeProps {
 export function ViewNotice({ identity, message, actionLabel, onAction, onDismiss, onAccept }: ViewNoticeProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
-  const open = () => {
-    onDismiss();
-    onAction();
-  };
 
   return (
     <SwipeNotice identity={identity} onDismiss={onDismiss} onAccept={onAccept} style={styles.wrap}>
-      <View accessibilityLiveRegion="polite">
-        <PressableScale
-          style={styles.pill}
-          onPress={open}
-          accessibilityRole="button"
-          accessibilityLabel={`${message} ${actionLabel}`}
-          {...noticeDismissAccessibility(onDismiss)}
-        >
-          <Text style={styles.message}>{message}</Text>
-          <Text style={styles.action}>{actionLabel}</Text>
-        </PressableScale>
-      </View>
+      {(guard) => (
+        <View accessibilityLiveRegion="polite">
+          <PressableScale
+            style={styles.pill}
+            onPress={guard(onAction)}
+            accessibilityRole="button"
+            accessibilityLabel={`${message} ${actionLabel}`}
+            {...noticeDismissAccessibility(onDismiss)}
+          >
+            <Text style={styles.message}>{message}</Text>
+            <Text style={styles.action}>{actionLabel}</Text>
+          </PressableScale>
+        </View>
+      )}
     </SwipeNotice>
   );
 }

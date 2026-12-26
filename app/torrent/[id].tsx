@@ -1514,14 +1514,16 @@ export default function TorrentDetailScreen() {
       {notice ? (
         <View style={[styles.noticeDock, { paddingBottom: selection ? spacing.sm : barPadding }]}>
           <SwipeNotice identity={notice} onDismiss={() => dismissDetailNotice(notice)}>
-            <Banner
-              tone={notice.tone}
-              title={notice.text}
-              actionLabel={notice.actionLabel}
-              onAction={notice.onAction ? () => { dismissDetailNotice(notice); notice.onAction?.(); } : undefined}
-              onDismiss={() => dismissDetailNotice(notice)}
-              titleAccessibility={noticeDismissAccessibility(() => dismissDetailNotice(notice))}
-            />
+            {(guard) => (
+              <Banner
+                tone={notice.tone}
+                title={notice.text}
+                actionLabel={notice.actionLabel}
+                onAction={notice.onAction && guard(() => { dismissDetailNotice(notice); notice.onAction?.(); })}
+                onDismiss={() => dismissDetailNotice(notice)}
+                titleAccessibility={noticeDismissAccessibility(() => dismissDetailNotice(notice))}
+              />
+            )}
           </SwipeNotice>
         </View>
       ) : null}

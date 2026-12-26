@@ -97,15 +97,17 @@ export function NoticeHost({ stuckStart }: { stuckStart?: { failed: boolean; onR
               <ViewNotice key={notice.id} identity={notice} message={notice.message} actionLabel={notice.actionLabel} onAction={notice.onAction} onDismiss={dismiss} onAccept={accept} />
             ) : (
               <SwipeNotice identity={notice} onDismiss={dismiss} onAccept={accept}>
-                <Banner
-                  tone="neutral"
-                  compact
-                  title={notice.message}
-                  actionLabel={notice.actionLabel}
-                  onAction={notice.onAction}
-                  onDismiss={notice.actionLabel ? undefined : dismiss}
-                  titleAccessibility={noticeDismissAccessibility(dismiss)}
-                />
+                {(guard) => (
+                  <Banner
+                    tone="neutral"
+                    compact
+                    title={notice.message}
+                    actionLabel={notice.actionLabel}
+                    onAction={notice.onAction && guard(notice.onAction)}
+                    onDismiss={notice.actionLabel ? undefined : dismiss}
+                    titleAccessibility={noticeDismissAccessibility(dismiss)}
+                  />
+                )}
               </SwipeNotice>
             )}
           </View>

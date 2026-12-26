@@ -612,7 +612,7 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const noticeShown = useRef<WaitingNotice & { id: number; dismissing?: boolean } | null>(null);
   // The notice on screen (its id) when it has an action of its own that is not a kept notice: a removal's Undo (no
   // timeout) or a batch's "Added … Undo". A swipe's toast waits behind it rather than taking its Undo away.
-  const noticeAction = useRef<number | null>(null);
+  const noticeAction = useRef<{ id: number; dismissing?: boolean } | null>(null);
   const dismissNotice = useCallback((id?: number) => {
     if (id !== undefined && noticeId.current !== id) return;
     noticeId.current = null;
@@ -627,6 +627,9 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const acceptNoticeDismissal = useCallback((id: number) => {
     const shown = noticeShown.current;
     if (shown?.id === id) shown.dismissing = true;
+    // A removal's Undo has no notice timer, so it has no entry in noticeShown.
+    const action = noticeAction.current;
+    if (action?.id === id) action.dismissing = true;
   }, []);
 
   const putNotice = useCallback((next: Omit<EngineNotice, 'id'>, autoDismissMs: number | null) => {
@@ -634,10 +637,18 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     noticeTimer.current = null;
     const id = ++noticeSeq.current;
     noticeId.current = id;
-    setNotice({ ...next, id });
+    // A replacement is live before React unmounts the previous button. Check here,
+    // then dismiss a View pill before its callback can raise the next notice.
+    const act = next.onAction;
+    const onAction = act && (() => {
+      if (noticeId.current !== id || noticeShown.current?.dismissing || noticeAction.current?.dismissing) return;
+      if (next.brief) dismissNotice(id);
+      act();
+    });
+    setNotice({ ...next, id, onAction });
     noticeHold.current = next.keep && autoDismissMs != null ? id : null;
     noticeShown.current = autoDismissMs != null ? { id, next, ms: autoDismissMs, at: Date.now() } : null;
-    noticeAction.current = next.onAction && !next.keep ? id : null;
+    noticeAction.current = next.onAction && !next.keep ? { id } : null;
     if (autoDismissMs != null) {
       noticeTimer.current = setTimeout(() => dismissNotice(id), autoDismissMs);
     }

@@ -7,6 +7,8 @@ import { swipeDismisses } from '../../utils/viewNotice';
 import { useMotion } from './useMotion';
 
 const keys = new WeakMap<object, number>();
+// A Files sheet can reopen during the exit and mount the same Undo again.
+const accepted = new WeakSet<object>();
 let sequence = 0;
 
 interface SwipeNoticeProps {
@@ -14,7 +16,7 @@ interface SwipeNoticeProps {
   onDismiss: () => void;
   onAccept?: () => void;
   style?: StyleProp<ViewStyle>;
-  children: React.ReactNode;
+  children: (guard: (action: () => void) => () => void) => React.ReactNode;
 }
 
 /** A new occurrence gets its own native gesture, even if it has the same words and action. */
@@ -24,7 +26,7 @@ export function SwipeNotice({ identity, ...props }: SwipeNoticeProps) {
     key = ++sequence;
     keys.set(identity, key);
   }
-  return <SwipeNoticeGesture key={key} {...props} />;
+  return <SwipeNoticeGesture key={key} identity={identity} {...props} />;
 }
 
 type NoticeTitleAccessibility = Pick<TextProps, 'accessible' | 'accessibilityActions' | 'onAccessibilityAction'>;
@@ -39,11 +41,11 @@ export function noticeDismissAccessibility(onDismiss?: () => void): NoticeTitleA
   };
 }
 
-function SwipeNoticeGesture({ onDismiss, onAccept, style, children }: Omit<SwipeNoticeProps, 'identity'>) {
+function SwipeNoticeGesture({ identity, onDismiss, onAccept, style, children }: SwipeNoticeProps) {
   const { width } = useWindowDimensions();
   const { disabled, base, easing } = useMotion();
   const x = useSharedValue(0);
-  const leaving = useRef(false);
+  const [exiting, setExiting] = React.useState(() => accepted.has(identity));
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -52,27 +54,32 @@ function SwipeNoticeGesture({ onDismiss, onAccept, style, children }: Omit<Swipe
     };
   }, []);
 
+  // Android may have queued the press before the subtree was hidden or replaced.
+  const guard = (action: () => void) => () => {
+    if (mounted.current && !accepted.has(identity)) action();
+  };
   const pan = usePanGesture({
     runOnJS: true,
     activeOffsetX: [-12, 12],
     failOffsetY: [-12, 12],
     onUpdate: (e) => {
-      if (mounted.current && !disabled && !leaving.current && Math.abs(e.translationX) > Math.abs(e.translationY)) {
+      if (mounted.current && !disabled && !accepted.has(identity) && Math.abs(e.translationX) > Math.abs(e.translationY)) {
         x.value = e.translationX;
       }
     },
     onDeactivate: (e) => {
-      if (!mounted.current || leaving.current) return;
+      if (!mounted.current || accepted.has(identity)) return;
       if (e.canceled || !swipeDismisses(e.translationX, e.velocityX) || Math.abs(e.translationX) <= Math.abs(e.translationY)) {
         x.value = disabled ? 0 : withTiming(0, { duration: base, easing });
         return;
       }
-      leaving.current = true;
+      accepted.add(identity);
       onAccept?.();
       if (disabled) {
         onDismiss();
         return;
       }
+      setExiting(true);
       x.value = withTiming(Math.sign(e.translationX) * width, { duration: motion.duration.exit, easing });
       // A completed swipe still dismisses its own notice if its host closes during the exit.
       setTimeout(onDismiss, motion.duration.exit);
@@ -81,7 +88,13 @@ function SwipeNoticeGesture({ onDismiss, onAccept, style, children }: Omit<Swipe
   const animatedStyle = useAnimatedStyle(() => ({ transform: [{ translateX: x.value }] }));
   return (
     <GestureDetector gesture={pan}>
-      <Animated.View style={[style, animatedStyle]}>{children}</Animated.View>
+      <Animated.View
+        style={[style, animatedStyle]}
+        pointerEvents={exiting ? 'none' : 'auto'}
+        importantForAccessibility={exiting ? 'no-hide-descendants' : 'auto'}
+      >
+        {children(guard)}
+      </Animated.View>
     </GestureDetector>
   );
 }

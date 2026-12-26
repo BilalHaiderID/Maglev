@@ -17,6 +17,112 @@ const begin = (app, pan, e) => app.run(() => pan.onUpdate(e));
 const end = (app, pan, e) => app.run(() => pan.onDeactivate(e));
 const pause = (app, ms = 220) => app.run(() => new Promise((resolve) => setTimeout(resolve, ms)));
 
+/** Deliver a queued press after acceptance and replacement, then press the current Undo. */
+async function runQueuedPress(reduced) {
+  const app = mountHarness(reduced, { engine: { removeDownload: async () => ({ ok: true }) } });
+  const { NoticeHost } = app.use('components/ui/NoticeHost');
+  const { useEngineActions, useEngineNotice } = app.use('context/EngineContext');
+  let actions, notice;
+  const Screen = ({ hostKey }) => {
+    actions = useEngineActions();
+    notice = useEngineNotice().notice;
+    return app.React.createElement(NoticeHost, { key: hostKey });
+  };
+  const press = (label) => app.find('Pressable', (p) => p.accessibilityLabel === label).onPress;
+  const released = (id) => app.calls.some(([method, keys, leaving]) => method === 'setLeaving' && keys.includes('d:' + id) && !leaving);
+  await app.mount(app.React.createElement(Screen));
+  try {
+    let retries = 0;
+    await app.run(() => actions.showNotice({ message: 'Failed', actionLabel: 'Retry', onAction: () => retries++ }));
+    for (const e of [event(30), event(70, 100), event(90, 0, true)]) {
+      await end(app, gesture(app), e);
+      await app.run(press('Retry'));
+    }
+    assert.equal(retries, 3, 'rejected gestures leave the button active');
+    const retry = press('Retry');
+    await end(app, gesture(app), event(90));
+    await app.run(retry);
+    assert.equal(retries, 3, 'an accepted swipe rejects a queued Retry');
+    let views = 0;
+    await app.run(() => actions.showNotice({ message: 'Added', brief: true, actionLabel: 'View', onAction: () => views++ }));
+    const view = press('Added View');
+    await end(app, gesture(app), event(-90));
+    await app.run(view);
+    assert.equal(views, 0, 'an exiting View pill cannot navigate');
+
+    if (!reduced) await pause(app);
+    let undos = 0;
+    const hidden = () => actions.showNotice({
+      message: 'Message hidden.', keep: true, actionLabel: 'Undo',
+      onAction: () => { undos++; actions.dismissNotice(); },
+    }, 5000);
+    await app.run(hidden);
+    const stale = press('Undo');
+    await app.run(() => {
+      actions.showNotice({ message: 'Replacement failure', error: true });
+      stale();
+    });
+    assert.equal(undos, 0, 'a superseded handler must not dismiss the new error before commit');
+    assert.equal(notice.message, 'Replacement failure');
+    await app.run(() => actions.dismissNotice());
+    assert.equal(notice.message, 'Message hidden.', 'the displaced Undo still gets its turn');
+    await app.run(press('Undo'));
+    assert.equal(undos, 1);
+    if (!reduced) {
+      await app.run(hidden);
+      await end(app, gesture(app), event(-90));
+      await app.show(app.React.createElement(Screen, { hostKey: 'again' }));
+      const remounted = app.find('Pressable', (p) => p.accessibilityLabel === 'Undo');
+      if (remounted) await app.run(remounted.onPress);
+      assert.equal(undos, 1, 'remounting the host cannot reactivate an accepted Undo');
+      await pause(app);
+      assert.equal(notice, null);
+    }
+
+    const added = () => actions.showNotice({ message: 'Added', brief: true, actionLabel: 'View', onAction: () => { views++; hidden(); } });
+    await app.run(added);
+    const previousView = press('Added View');
+    await app.run(() => { added(); previousView(); });
+    assert.equal(views, 0, 'a superseded View callback cannot navigate');
+    const currentView = press('Added View');
+    await app.run(() => { currentView(); currentView(); });
+    assert.equal(views, 1, 'dismiss before navigation, even when View is pressed twice');
+    assert.equal(notice.message, 'Message hidden.', 'View leaves the notice raised by its action intact');
+    await app.run(press('Undo'));
+    assert.equal(undos, 2);
+
+    await app.run(() => actions.removeTransfers([], ['a']));
+    const oldUndo = press('Undo');
+    const oldAction = notice.onAction;
+    await end(app, gesture(app), event(90));
+    await app.run(oldUndo);
+    await app.run(oldAction);
+    assert.equal(released('a'), false, 'an exiting Undo leaves the removal scheduled');
+    if (!reduced) {
+      await app.run(hidden);
+      assert.equal(notice.actionLabel, 'Undo');
+      assert.notEqual(notice.message, 'Message hidden.', 'a kept notice waits through the exit');
+    }
+    await app.run(() => actions.removeTransfers([], ['b']));
+    const current = notice.id;
+    await app.run(oldUndo);
+    await app.run(oldAction);
+    if (!reduced) await pause(app);
+    assert.equal(released('b'), false, 'a stale Undo cannot restore the replacement');
+    assert.equal(notice.id, current);
+    await app.run(press('Undo'));
+    assert.equal(released('b'), true, 'the new Undo still works');
+    if (!reduced) {
+      assert.equal(notice.message, 'Message hidden.', 'the kept message follows both removals');
+      await app.run(press('Undo'));
+      assert.equal(undos, 3);
+    }
+    assert.equal(notice, null);
+  } finally {
+    await app.unmount();
+  }
+}
+
 async function runRoot(reduced) {
   const app = mountHarness(reduced, { fontScale: reduced ? 2 : 1 });
   const { React } = app;
@@ -139,20 +245,48 @@ async function runFound() {
     });
   };
   const draw = (open, offer) => React.createElement(Screen, { open, offer });
+  const checkCoveredAction = async (label) => {
+    const before = actions;
+    await app.run(app.find('IconButton', (p) => p.icon === 'filter').onPress);
+    const sheet = app.find('Sheet', (p) => p.visible && p.title === app.use('constants/copy').foundTray.sortAndFilter);
+    assert.ok(sheet, 'Filters is covering the Files message');
+    const covered = app.find('PressableScale', (p) => p.accessibilityLabel === label);
+    if (covered) {
+      assert.equal(covered.disabled, true, 'a covered ' + label + ' must be disabled');
+      assert.equal(covered.onPress, undefined);
+    }
+    assert.equal(actions, before, 'opening Filters must not revive an exiting ' + label);
+    await app.run(sheet.onClose);
+  };
   const right = event(90);
   await app.mount(draw(true, undo));
   try {
     const previous = gesture(app);
+    const oldUndo = app.find('PressableScale', (p) => p.accessibilityLabel === 'Undo').onPress;
     assert.ok(previous, 'Files Undo is swipeable');
     await begin(app, previous, right);
     await app.show(draw(true, sameUndo));
     await end(app, previous, right);
+    await app.run(oldUndo);
+    assert.equal(actions, 0, 'a replaced Files Undo is inert');
     await pause(app);
     assert.match(app.text, /Removed from list/, 'the replacement Undo still shows');
+    const undoPress = app.find('PressableScale', (p) => p.accessibilityLabel === 'Undo').onPress;
     await end(app, gesture(app), right);
+    await checkCoveredAction('Undo');
+    await app.show(draw(false, sameUndo));
+    await app.show(draw(true, sameUndo));
+    const remounted = app.find('PressableScale', (p) => p.accessibilityLabel === 'Undo');
+    if (remounted) await app.run(remounted.onPress);
+    assert.equal(actions, 0, 'reopening Files cannot revive an accepted Undo');
+    await app.run(undoPress);
     await pause(app);
     assert.doesNotMatch(app.text, /Removed from list/);
     assert.equal(actions, 0);
+
+    await app.show(draw(true, { ...undo }));
+    await app.run(app.find('PressableScale', (p) => p.accessibilityLabel === 'Undo').onPress);
+    assert.equal(actions, 1, 'the next Files Undo works even with the same text');
 
     const busy = { message: 'Reading page', busy: true };
     const first = { message: 'Retry download', actionLabel: 'Retry', onAction: () => actions++, keep: true };
@@ -160,10 +294,11 @@ async function runFound() {
     assert.match(app.text, /Retry download/, 'a completed note takes priority over a busy note');
     assert.ok(gesture(app));
     await end(app, gesture(app), event(-100));
+    await checkCoveredAction('Retry');
     await app.show(draw(false, sameUndo));
     await pause(app, 550);
     assert.equal(rootNotice, null, 'closing during the exit does not replay the dismissed note');
-    assert.equal(actions, 0);
+    assert.equal(actions, 1, 'closing with a swiped Retry must not run it');
 
     await app.show(draw(true, null));
     await app.run(() => say(busy, 0));
@@ -238,6 +373,8 @@ async function runDetail() {
 }
 
 (async () => {
+  await runQueuedPress(false);
+  await runQueuedPress(true);
   await runRoot(false);
   await runRoot(true);
   await runFound();

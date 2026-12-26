@@ -254,6 +254,7 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
     }, 150);
   };
   const wasListed = useRef<ReadonlySet<string>>(new Set());
+  const lineVisible = visible && !filterOpen && !testing && !keyboardUp;
   const undoNow = () => {
     wasListed.current = new Set(list.shown.map((i) => i.id));
     onUndo?.();
@@ -370,7 +371,7 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
     onNoteEnd(m);
   }, [onNoteEnd]);
   const told = useRef(new WeakSet<TrayNote>());
-  const inView = visible && !selecting && !undo && !filterOpen && !testing && !keyboardUp ? message : null;
+  const inView = lineVisible && !selecting && !undo ? message : null;
   useEffect(() => {
     if (!inView) return;
     if (!told.current.has(inView)) AccessibilityInfo.announceForAccessibility([inView.message, inView.actionLabel].filter(Boolean).join(' '));
@@ -381,7 +382,7 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
     return () => clearTimeout(t);
   }, [inView, endMessage, onNoteSeen]);
   const noticeFocusOpen = useRef(false);
-  noticeFocusOpen.current = visible && !filterOpen && !testing && !keyboardUp;
+  noticeFocusOpen.current = lineVisible;
   const focusAfterNotice = () => {
     const target = closeNode.current;
     if (target) focusOn(() => noticeFocusOpen.current && closeNode.current === target ? target : null, 1);
@@ -410,7 +411,7 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
           text: undo.message,
           live: true,
           end: { label: foundTray.undo, onPress: undoNow, nodeRef: undoNode },
-          dismiss: visible && !filterOpen && !testing && onUndoDismiss ? {
+          dismiss: lineVisible && onUndoDismiss ? {
             identity: undo,
             onDismiss: () => onUndoDismiss(undo),
             onAccessibilityDismiss: () => { onUndoDismiss(undo); focusAfterNotice(); },
@@ -464,7 +465,7 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
       ) : null}
       <View style={styles.above} onLayout={(e) => measure({ top: e.nativeEvent.layout.height })}>
         {some ? <FoundChips types={list.types} counts={list.counts} all={list.all} chosen={filters.types} onChange={setTypes} /> : null}
-        {line && !keyboardUp ? <FoundLine {...line} /> : null}
+        {line && !keyboardUp ? <FoundLine {...line} covered={!lineVisible} /> : null}
       </View>
       {/* Not measured with the part above: opening the reasons must not move the buttons. */}
       {left && left.total > 0 && !keyboardUp ? (
