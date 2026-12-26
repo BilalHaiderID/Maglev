@@ -114,7 +114,7 @@ async function verifyAccessibleRow() {
     assert.equal(row().accessibilityRole, 'checkbox');
     assert.equal(row().accessibilityState.checked, true);
     assert.equal(row().accessibilityActions, undefined);
-    const share = () => app.find('Pressable', (props) => props.accessibilityLabel === 'Share');
+    const share = () => app.find('Pressable', (props) => props.accessibilityLabel === 'Share selected files');
     const unfinishedRow = () => app.find('Pressable', (props) => props.accessibilityLabel?.startsWith(unfinished.path + ','));
     assert.equal(share().disabled, false);
     await app.run(() => unfinishedRow().onPress());
@@ -131,7 +131,91 @@ async function verifyAccessibleRow() {
     await app.unmount();
   }
 }
-verifyHandoff().then(verifyAccessibleRow).catch((error) => {
+async function verifyCompletedTorrentShare() {
+  const { createApp } = require('./lib/render-screen');
+  const selectedFile = { ...files.get(0), path: 'selected.txt' };
+  const mainFile = { ...selectedFile, index: 1, path: 'main.txt', length: 9, progressBytes: 9 };
+  const torrent = { id: 'torrent-id', name: 'Bundle', state: 'SEEDING', totalBytes: 17, progressBytes: 17, outputFolder: '/storage/emulated/0/Download/Maglev' };
+  const detail = { snapshot: torrent, files: [selectedFile, mainFile], peers: [], trackers: [] };
+  const app = createApp({
+    params: { id: torrent.id },
+    realUi: true,
+    engine: { shareFile: async () => ({ ok: true }), shareFiles: async () => ({ ok: true }) },
+    stubs: {
+      'components/ui/useMotion': { useMotion: () => ({ disabled: true }) },
+      'components/detail/useTorrentDetail': { useTorrentDetail: () => ({ detail, status: 'ready' }) },
+    },
+  });
+  const Screen = app.use('app/torrent/[id].tsx').default;
+  await app.mount(app.React.createElement(Screen));
+  try {
+    const button = (label) => app.find('Pressable', (props) => props.accessibilityLabel === label);
+    const shareButtons = () => app.all('Pressable').filter((props) => props.accessibilityLabel === 'Share');
+    const shareCalls = () => app.calls.filter(([method]) => method === 'shareFile' || method === 'shareFiles');
+    assert.equal(shareButtons().length, 1);
+    const normalRowHeight = button('Open folder').style[0].minHeight;
+    await app.run(() => button('Share').onPress());
+    assert.deepEqual(shareCalls(), [['shareFile', torrent.id, mainFile.index]]);
+    const row = app.find('Pressable', (props) => props.accessibilityLabel?.startsWith(selectedFile.path + ','));
+    await app.run(() => row.onAccessibilityAction({ nativeEvent: { actionName: 'selectFile' } }));
+
+    assert.equal(shareButtons().length, 0, 'The main-file Share is removed during selection');
+    assert.equal(button('Open folder').style[0].minHeight, normalRowHeight);
+    assert.equal(button('Open folder').style[0].alignSelf, 'stretch');
+    assert.ok(button('Open folder').onPress, 'Open folder stays available');
+    assert.ok(button('Open').onPress, 'Open stays available');
+    await app.run(() => button('Share selected files').onPress());
+
+    await app.run(() => button('Stop selecting').onPress());
+    assert.equal(shareButtons().length, 1);
+    await app.run(() => button('Share').onPress());
+    assert.deepEqual(shareCalls(), [
+      ['shareFile', torrent.id, mainFile.index],
+      ['shareFiles', torrent.id, [{ index: selectedFile.index, path: selectedFile.path, length: selectedFile.length }]],
+      ['shareFile', torrent.id, mainFile.index],
+    ]);
+  } finally {
+    await app.unmount();
+  }
+}
+
+async function verifyVideoChooser() {
+  const { createApp } = require('./lib/render-screen');
+  const app = createApp({
+    realUi: true,
+    sheets: ['Sheet'],
+    stubs: { 'components/ui/useMotion': { useMotion: () => ({ disabled: true }) } },
+  });
+  const { DoneActions } = app.use('components/detail/DoneActions.tsx');
+  const videos = [
+    { index: 0, path: 'episode-one.mkv', length: 8, included: true },
+    { index: 1, path: 'episode-two.mkv', length: 9, included: true },
+  ];
+  const actions = (selecting) => app.React.createElement(DoneActions, {
+    id: 'torrent-id', files: videos, selecting, onNotice() {},
+  });
+  await app.mount(actions(false));
+  try {
+    const sheet = () => app.find('Sheet');
+    const button = (label) => app.find('Pressable', (props) => props.accessibilityLabel === label);
+    await app.run(() => button('Share').onPress());
+    assert.equal(sheet().title, 'Share which file?');
+    assert.equal(sheet().visible, true);
+    await app.show(actions(true));
+    assert.equal(sheet().visible, false, 'Starting selection dismisses the video Share chooser');
+    await app.show(actions(false));
+    assert.equal(sheet().visible, false, 'Stopping selection does not restore the old Share chooser');
+    await app.show(actions(true));
+    await app.run(() => button('Open').onPress());
+    assert.equal(sheet().title, 'Open which file?');
+    assert.equal(sheet().visible, true, 'Open stays available during selection');
+    assert.equal(app.calls.some(([method]) => method === 'shareFile'), false);
+  } finally {
+    await app.unmount();
+  }
+}
+
+verifyHandoff().then(verifyCompletedTorrentShare).then(verifyAccessibleRow).then(verifyVideoChooser).catch((error) => {
   console.error(error);
   process.exitCode = 1;
 });

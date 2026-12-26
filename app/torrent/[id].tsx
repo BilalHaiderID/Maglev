@@ -1290,7 +1290,7 @@ export default function TorrentDetailScreen() {
 
       {/* One action block, like every transfer page: the main button (Play), then Open folder. A finished one is Open, then Share | Open folder. */}
       {filesGone ? null : allDone ? (
-        <DoneActions id={id} files={files} onNotice={showNotice} />
+        <DoneActions id={id} files={files} selecting={selection !== null} onNotice={showNotice} />
       ) : (
         <View style={[styles.block, { gap: spacing.sm }]}>
           {playTarget && playVisible(snap, playTarget) ? (
@@ -1598,6 +1598,7 @@ export default function TorrentDetailScreen() {
                       label="Share"
                       icon="share"
                       variant="secondary"
+                      accessibilityLabel="Share selected files"
                       compact={!stackSharePair}
                       onLabelWrap={stackSharePair ? undefined : onSharePairWrap}
                       inPair
