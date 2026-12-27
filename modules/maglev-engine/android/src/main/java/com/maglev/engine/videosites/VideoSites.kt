@@ -1023,7 +1023,7 @@ object VideoSites {
         } catch (t: Throwable) {
             if (logRun) logFirstEngineRun(t.message, acct)
             if (read.killing) throw VideoSitesException(CANCELLED, "Stopped.")
-            val e = classify(t.message, acct?.use, SignInSites.siteOf(read.url), read.url)
+            val e = classify(t.message, acct?.use, SignInSites.siteOf(read.url), read.url, VideoHosts.siteOf(VideoHosts.all(context), read.url) != null)
             // No network is the phone's problem, not the site's, and not the age of the built-in copy.
             if (e.code == FAILED && isOffline(context)) throw VideoSitesException(NETWORK, "Connect to the internet, then try again.")
             if (e.code == FAILED) {
@@ -1097,10 +1097,11 @@ object VideoSites {
             store(context, read.url, text)
             return Answer(text, SignInUse(false, "", null, false))
         }
+        // Tumblr can turn an account away from a post whose photos its public page still shows, so those are looked for too.
         val answer = try {
             ytdlp()
         } catch (e: VideoSitesException) {
-            if (e.code !in PHOTO_FALLBACK || read.killing) throw e
+            if (e.code !in PHOTO_FALLBACK && !(site == "Tumblr" && e.code == SIGN_IN_REFUSED) || read.killing) throw e
             if (site == "Reddit" && e.code !in setOf(NO_VIDEO, NOT_SUPPORTED, "SITE_NO_FORMAT")) throw e
             val photos = PhotoReader.read(VideoHosts.postLink(read.url), read.photoStop)
             // The lookup is its own request, which a Stop or the time limit can't break: check after it, even when it found nothing.
@@ -1433,12 +1434,13 @@ object VideoSites {
      * cookies [use] sent first, then only its `ERROR:` lines are read (the whole text when it has none, a crash with no
      * yt-dlp line); its `WARNING:` lines only say whether YouTube rotated the account cookies. [use] is null for a read
      * without your account; [linkSite] is the link's site, the answer for a sign-in error whose extractor isn't known, and
-     * [link] the link itself, which tells its own refusal from that of a page it leads to.
+     * [link] the link itself, which tells its own refusal from that of a page it leads to. [mediaSite] is true when the link
+     * is on Maglev's list of media sites.
      *
      * Unavailable is checked before the bare login words ("private video" is not a sign-in), but after yt-dlp's own
      * `--cookies` hint, so a private video offers your sign-in.
      */
-    fun classify(message: String?, use: AccountUse? = null, linkSite: String? = null, link: String? = null): VideoSitesException {
+    fun classify(message: String?, use: AccountUse? = null, linkSite: String? = null, link: String? = null, mediaSite: Boolean = false): VideoSitesException {
         val text = if (use != null) SignInRedact.scrub(message, use.cookies) else (message ?: "")
         val errorLines = linesOf(text, "ERROR:")
         val errors = if (errorLines.isEmpty()) listOf(text) else errorLines
@@ -1471,8 +1473,9 @@ object VideoSites {
             DRM_HINTS.any { m.contains(it) } -> failed(PROTECTED, "The site locks this video, so Maglev can't save it.")
             m.contains("rate-limited by youtube") ->
                 VideoSitesException(RATE_LIMITED, "YouTube is limiting this connection or account for up to an hour.", SignInSites.YOUTUBE, null, stale)
-            // The site is limiting this phone or account, which signing in doesn't change. A site nobody can name stays a failed read.
-            TOO_MANY in m && errorSite != null -> tooMany(errorSite, stale)
+            // The site is limiting this phone or account, which signing in doesn't change. Any page can answer "too many
+            // requests", so one that is neither on the list nor named by the reader stays a failed read, with Try again.
+            TOO_MANY in m && errorSite != null && (mediaSite || readerNames(errors, errorSite)) -> tooMany(errorSite, stale)
             m.contains("--cookies") -> signIn { it.contains("--cookies") }
             UNAVAILABLE_HINTS.any { m.contains(it) } -> failed(VIDEO_UNAVAILABLE, "It may be private, removed or blocked where you are.")
             UPCOMING_HINTS.any { m.contains(it) } -> failed(UPCOMING, "Try again once it's out.")
@@ -1484,8 +1487,8 @@ object VideoSites {
                 use == null -> VideoSitesException(MAY_NEED_LOGIN, MAY_NEED_LOGIN_MESSAGE, errorSite)
                 // Your account was there, so "not found" is the pin itself, and the account keeps its record.
                 errorSite == "pinterest.com" && PIN_GONE.containsMatchIn(m) -> failed(VIDEO_UNAVAILABLE, "It may be private, removed or blocked where you are.")
-                errorSite == "pinterest.com" -> VideoSitesException(SIGN_IN_REFUSED, "The site didn't accept your account for this post.", errorSite, null, stale)
-                else -> failed(BLOCKS_READER, BLOCKS_READER_MESSAGE)
+                // The post is closed to this account. Another account, or the same one later, may open it.
+                else -> VideoSitesException(SIGN_IN_REFUSED, "The site didn't accept your account for this post.", errorSite, null, stale)
             }
             else -> failed(FAILED, "Couldn't read this video. Try again.")
         }
@@ -1555,6 +1558,14 @@ object VideoSites {
         if (tag != "generic") return SignInSites.readsSite(tag, site)
         val id = plainReaderId(link ?: return false)
         return errors.any { it.startsWith("ERROR: [generic] $id: ") }
+    }
+
+    /** Whether a line of [errors] comes from a reader for [site] itself: a known one, or one that carries the site's name. */
+    private fun readerNames(errors: List<String>, site: String): Boolean {
+        if (extractorSite(errors) != null) return true
+        val tag = tagOf(errors) ?: return false
+        val name = site.substringBefore('.')
+        return SignInSites.readsSite(tag, site) || (name.length > 2 && tag.startsWith(name))
     }
 
     /** What yt-dlp's plain reader calls [url]: its last part, decoded, without a file ending (`_generic_id`). */

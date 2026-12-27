@@ -777,13 +777,13 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       const bare = (name) => new RegExp(vs2.match(new RegExp(name + ' = Regex\\("([^"]+)"\\)'))[1].replace(/\\\\/g, '\\'));
       check('too many requests is never an account matter: no refusal pattern holds 429, and it is read before every sign-in word',
         ['REFUSED', 'PIN_HIDDEN'].every((n) => !bare(n).test('http error 429: too many requests') && bare(n).test('http error 403: forbidden'))
-          && /TOO_MANY in m && errorSite != null/.test(vs2) && vs2.indexOf('TOO_MANY in m') < vs2.indexOf('m.contains("--cookies") -> signIn'));
+          && /TOO_MANY in m && errorSite != null && \(mediaSite \|\| readerNames\(errors, errorSite\)\)/.test(vs2) && vs2.indexOf('TOO_MANY in m') < vs2.indexOf('m.contains("--cookies") -> signIn'));
       check('a photo lookup told "too many requests" says that, not that the photos are closed to Maglev',
         /if \(code == 429\) stop\?\.limited = true/.test(pr) && (vs2.match(/read\.photoStop\.limited\) throw tooMany\(/g) || []).length === 2);
       check('a refusal from a page a post links to is not blamed on the post site: only its own reader, or the plain reader opening the shared link itself',
         /val errorSite = extractorSite\(errors\) \?: linkSite\?\.takeIf \{ it !in POSTS_THAT_LINK_OUT \|\| answeredItself\(errors, it, link\) \}/.test(vs2)
           && /if \(tag != "generic"\) return SignInSites\.readsSite\(tag, site\)[\s\S]{0,200}it\.startsWith\("ERROR: \[generic\] \$id: "\)/.test(vs2)
-          && vs2.includes('classify(t.message, acct?.use, SignInSites.siteOf(read.url), read.url)'));
+          && vs2.includes('classify(t.message, acct?.use, SignInSites.siteOf(read.url), read.url, VideoHosts.siteOf(VideoHosts.all(context), read.url) != null)'));
       check('a removed pin read with your account is unavailable, not an account matter',
         /errorSite == "pinterest\.com" && PIN_GONE\.containsMatchIn\(m\) -> failed\(VIDEO_UNAVAILABLE/.test(vs2));
       check('the extra look for a pin\'s other pictures gives a finished read up to a few seconds, not the whole photo limit',
