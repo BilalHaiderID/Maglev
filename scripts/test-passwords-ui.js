@@ -114,7 +114,15 @@ function check(name, fn) {
     };
     const native = {
       passwordsStatus: async () => state.statusUnavailable ? { ok: false, code: 'PW_BUSY' } :
-        ({ ok: true, oldClearPending: state.pending, oldClearReviewPending: state.review, oldClearSavedKnown: !state.unreadable, saved: state.current.length, never: state.never ?? 0, revision: 'revision' in state ? state.revision : 0, whyNot: null }),
+        ({ ok: true, oldClearPending: state.pending, oldClearReviewPending: state.review, oldClearSavedKnown: !state.unreadable, saved: state.current.length, never: state.never ?? 0, revision: 'revision' in state ? state.revision : 0, whyNot: state.dead ? 'PW_STORE_UNREADABLE' : null }),
+      // The native side reads the store again itself, so its answer doesn't depend on what the status said.
+      passwordsClearUnreadable: async () => {
+        state.deadCalls = (state.deadCalls ?? 0) + 1;
+        if (state.refuse) return state.refuse;
+        if (!state.dead) return { ok: false, code: 'PW_CLEAR_CHANGED' };
+        Object.assign(state, { dead: false, unreadable: false, current: [], never: 0, revision: 1, review: false, pending: state.unconfirmed ? null : true });
+        return state.unconfirmed ? { ok: false, code: 'PW_WRITE_FAILED', details: { clearUnconfirmed: true } } : { ok: true };
+      },
       passwordsClear: async (expectedRevision) => {
         state.clearCalls++;
         state.expectedRevision = expectedRevision;
@@ -282,6 +290,47 @@ function check(name, fn) {
     s.current.push('fresh'); s.revision++;
     assert.equal((await passwordBridge(s).bridge.passwordsApi.passwordsClear()).ok, true);
     assert.equal(s.clearCalls, 2);
+  });
+  const deadState = () => ({ ...clearState(), dead: true, unreadable: true });
+  await later('Clear says why it leaves a store that never opens again, and touches nothing', async () => {
+    for (const [pending, review] of [[false, false], [null, false], [true, false], [false, true]]) {
+      const s = { ...deadState(), pending, review };
+      const clear = passwordBridge(s).bridge.passwordsApi.passwordsClear;
+      for (let i = 0; i < 2; i++) assert.equal((await clear()).code, 'PW_STORE_UNREADABLE');
+      assert.equal(s.clearCalls + (s.deadCalls ?? 0), 0);
+      assert.deepEqual([...s.deleted, ...s.commands, ...s.reviewCalls], []);
+    }
+  });
+  await later('deleting a store that never opens again also takes the old copy, and a later save stays', async () => {
+    const s = deadState();
+    const api = passwordBridge(s).bridge.passwordsApi;
+    assert.equal((await api.passwordsClearUnreadable()).ok, true);
+    assert.deepEqual(s.deleted, ['browser.httpAuth']);
+    assert.deepEqual(s.commands, ['__maglev_clear_complete__']);
+    assert.deepEqual([s.pending, s.review, s.clearCalls], [false, false, 0]);
+    s.current.push('fresh'); s.revision++;
+    assert.equal((await api.passwordsClearUnreadable()).code, 'PW_CLEAR_CHANGED');
+    assert.deepEqual(s.current, ['fresh']);
+  });
+  await later('a refused deletion of an unreadable store leaves the old copy alone', async () => {
+    for (const code of ['PW_BUSY', 'PW_CLEAR_CHANGED', 'PW_UNLOCK_CANCELLED', 'PW_WRITE_FAILED']) {
+      const s = { ...deadState(), refuse: { ok: false, code } };
+      assert.equal((await passwordBridge(s).bridge.passwordsApi.passwordsClearUnreadable()).code, code);
+      assert.deepEqual([...s.deleted, ...s.commands], []);
+    }
+  });
+  await later('an unfinished deletion of an unreadable store is finished by a retry, without a second deletion', async () => {
+    for (const fault of ['failDelete', 'failAck', 'unconfirmed']) {
+      const s = { ...deadState(), [fault]: true };
+      const api = passwordBridge(s).bridge.passwordsApi;
+      assert.equal((await api.passwordsClearUnreadable()).code, 'PW_CLEAR_PARTIAL', fault);
+      s[fault] = false;
+      // The native side finishes its own marker when the status is read.
+      if (fault === 'unconfirmed') s.pending = true;
+      assert.equal((await api.passwordsClearUnreadable()).ok, true, fault);
+      assert.equal(s.deadCalls, 1);
+      assert.equal(s.values['browser.httpAuth'], undefined);
+    }
   });
   await later('missing review state cannot authorize a new deletion', async () => {
     for (const review of [undefined, null, 'false']) {
@@ -1066,11 +1115,12 @@ function check(name, fn) {
     }
   });
 
-  await later('an unreadable store offers a new read without suggesting or starting a clear', async () => {
+  await later('an unreadable store offers a new read, and deletes only after its own question', async () => {
     let reloads = 0, clears = 0;
+    const asked = [], replies = [];
     const data = { phoneApp: { set: false }, inCharge: 'maglev', whyNot: 'PW_STORE_UNREADABLE', canSave: false,
       oldClearSavedKnown: false, revision: 0, saved: 0, lost: 0, never: 0, undo: null };
-    const p = open('app/settings/passwords.tsx', { passwordsClear: async () => { clears++; return BUSY; } }, { modules: {
+    const p = open('app/settings/passwords.tsx', { passwordsClear: async () => { clears++; return BUSY; }, passwordsClearUnreadable: async () => { asked.push(1); return replies.shift(); } }, { modules: {
       'expo-file-system': {}, 'maglev-engine': { useWebViewAvailable: () => true }, UndoImport: names, picker: {}, logic: { phoneAppName: () => '' },
       usePasswords: { moveOldSignIns: async () => {}, usePasswordsStatus: () => ({ data, error: null, reload() { reloads++; } }) },
     } });
@@ -1081,11 +1131,55 @@ function check(name, fn) {
     banner.onAction();
     await settle();
     assert.equal(reloads, 1);
-    assert.equal(clears, 0);
-    assert(!banner.extraAction, 'Delete all cannot run without a readable revision');
-    assert.doesNotMatch(banner.body ?? '', /delete|clear/i);
-    assert(!p.all('Dialog').some((d) => d.props.visible && /delete all/i.test(d.props.title)));
+    const c = copy.page.unreadable;
+    const shown = () => p.one('Dialog', { title: c.askTitle }).visible;
+    assert.equal(shown(), false);
+    await p.tap(c.delete);
+    assert.equal(shown(), true);
+    assert.equal(asked.length, 0, 'nothing goes before the question is answered');
+    assert.match(c.askBody, /can't read/);
+    assert.match(c.askBody, /list of sites that never ask/);
+    assert.match(c.askBody, /can't undo/);
+    // Only busy: the question comes back, it isn't answered by the notice.
+    replies.push(BUSY);
+    await p.tap(c.action);
+    assert.equal(shown(), false);
+    p.failures.at(-1).retry();
+    assert.deepEqual([shown(), asked.length], [true, 1]);
+    // It opens again: nothing to try again, and the page reads.
+    replies.push({ ok: false, code: 'PW_CLEAR_CHANGED' });
+    await p.tap(c.action);
+    assert.equal(p.failures.at(-1), undefined);
+    assert.equal(reloads, 3);
+    // Gone, but the old copy isn't yet: a retry finishes that.
+    await p.tap(c.delete);
+    replies.push({ ok: false, code: 'PW_CLEAR_PARTIAL' }, { ok: true });
+    await p.tap(c.action);
+    p.failures.at(-1).retry();
+    await settle();
+    assert.deepEqual(p.notices, [c.done]);
+    assert.deepEqual([asked.length, reloads, clears], [4, 5, 0]);
     assert.equal(failure({ ok: false, code: 'PW_STORE_UNREADABLE' }).action, 'retry');
+  });
+
+  await later('Clear browsing data clears nothing while the passwords can\'t be read, says where to go, and clears the rest without them', async () => {
+    const cleared = [];
+    const p = open('components/browser/ClearHistorySheet.tsx', { passwordsClear: async () => ({ ok: false, code: 'PW_STORE_UNREADABLE' }) }, {
+      name: 'ClearHistorySheet', props: { visible: true, mode: 'browsing-data', onClose() {} }, modules: {
+        'maglev-engine': { clearBrowserData: async (what) => { cleared.push(what); return { ok: true }; }, clearSiteIcons: async () => {}, clearTabStates: async () => {} },
+        copy: { historyCopy: { sheet: { clear: 'Clear', retry: 'Try again', cancel: 'Cancel', ranges: {} } }, notices: { browser: { dataCleared: 'Cleared' } } },
+        PixelIcon: names, history: { clearHistoryRange: async () => { cleared.push('history'); } }, search: { clearSiteChecks() {} }, siteIcons: { forgetSiteIcons() {} },
+      } });
+    const box = () => p.all('PressableScale').at(-1).props;
+    box().onPress();
+    await p.tap('Clear');
+    assert.deepEqual(cleared, []);
+    assert.equal(p.one('Banner').title, copy.clear.unreadable);
+    assert.match(copy.clear.unreadable, /^Nothing was cleared.*can't read.*Settings → Browser → Passwords/);
+    box().onPress();
+    await p.tap('Try again');
+    assert.deepEqual(cleared, [{ cookies: true, cache: true }, 'history']);
+    assert.deepEqual(p.notices, ['Cleared']);
   });
 
   await later('a tap on the one that is in charge only by default stores it, and one that is stored is left alone', async () => {

@@ -29,6 +29,7 @@ const WRITE_FAILED = { ok: false, code: 'PW_WRITE_FAILED' } as const;
 const BUSY = { ok: false, code: 'PW_BUSY' } as const;
 const PARTIAL = { ok: false, code: 'PW_CLEAR_PARTIAL', message: "Passwords were removed, but clearing isn't finished. Check your saved passwords and try again." } as const;
 const CHANGED = { ok: false, code: 'PW_CLEAR_PARTIAL', message: 'Passwords were cleared, but newer passwords or exceptions may remain. Check them first. Clearing again removes all saved passwords and exceptions.' } as const;
+const UNREADABLE = { ok: false, code: 'PW_STORE_UNREADABLE' } as const;
 const REFUSED = { ok: false, code: 'PW_CLEAR_CHANGED' } as const;
 const UNCERTAIN = { ok: false, code: 'PW_CLEAR_PARTIAL', message: "A previous clear wasn't confirmed. Passwords may have been removed. Check them first. Clearing again removes all saved passwords and exceptions." } as const;
 
@@ -47,7 +48,7 @@ function inOrder<T>(work: () => Promise<T>): Promise<T> {
   return next;
 }
 
-type ClearState = { pending: boolean | null; review: boolean; saved: number | null; never: number | null; revision: number | null };
+type ClearState = { unreadable: boolean; pending: boolean | null; review: boolean; saved: number | null; never: number | null; revision: number | null };
 async function clearState(): Promise<ClearState | undefined> {
   try {
     const status = await source.passwordsStatus();
@@ -58,7 +59,7 @@ async function clearState(): Promise<ClearState | undefined> {
     if (typeof review !== 'boolean' || (review && pending !== false)) return undefined;
     const valid = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
     const known = status.oldClearSavedKnown === true;
-    return { pending, review, saved: known && valid(status.saved) ? status.saved : null,
+    return { unreadable: status.whyNot === 'PW_STORE_UNREADABLE', pending, review, saved: known && valid(status.saved) ? status.saved : null,
       never: known && valid(status.never) ? status.never : null,
       revision: known && valid(status.revision) ? status.revision : null };
   } catch {
@@ -107,6 +108,8 @@ function clearInOrder(): Promise<ClearReply> {
   return inOrder(async () => {
     const state = await clearState();
     if (!state) return followUp === 'retry' ? PARTIAL : BUSY;
+    // Nobody can review it, so trying again never helps here. passwordsClearUnreadable is the way out.
+    if (state.unreadable) return UNREADABLE;
     if (state.pending === true) return finishClear(state, { ok: true, removed: 0 });
 
     if (followUp && followUp !== 'retry' && (followUp.kind === 'warned' || followUp.kind === 'refused')) {
@@ -125,18 +128,39 @@ function clearInOrder(): Promise<ClearReply> {
 
     if (state.revision === null || state.saved === null || state.never === null) return BUSY;
     const result = await source.passwordsClear(state.revision);
-    if (!result.ok) {
-      if (result.details?.clearUnconfirmed === true) { followUp = 'retry'; return PARTIAL; }
-      if (result.code === 'PW_CLEAR_CHANGED') {
-        const current = await clearState();
-        followUp = { kind: 'refused', state: current ?? state };
-      }
+    if (!result.ok && result.code === 'PW_CLEAR_CHANGED') {
+      const current = await clearState();
+      followUp = { kind: 'refused', state: current ?? state };
       return result;
     }
+    return afterNativeClear(result);
+  }).catch(() => followUp === 'retry' ? PARTIAL : BUSY);
+}
+
+/** The steps after the native store is gone are the same for both ways to clear. */
+async function afterNativeClear(result: ClearReply): Promise<ClearReply> {
+  if (!result.ok) {
+    if (result.details?.clearUnconfirmed !== true) return result;
     followUp = 'retry';
-    const before = await clearState();
-    if (before?.pending !== true) return PARTIAL;
-    return finishClear(before, result);
+    return PARTIAL;
+  }
+  followUp = 'retry';
+  const before = await clearState();
+  if (before?.pending !== true) return PARTIAL;
+  return finishClear(before, result);
+}
+
+/**
+ * Deletes a store that Maglev can't read for good. The native side decides that from a new read, so nothing here has to be
+ * known first. Tried again after a deletion that wasn't finished, it only finishes that one.
+ */
+function clearUnreadable(): Promise<ClearReply> {
+  return inOrder(async () => {
+    const state = await clearState();
+    if (state && !state.unreadable && state.pending === true) return finishClear(state, { ok: true, removed: 0 });
+    if (state && !state.unreadable && state.review) return verifyClear(state, state, { ok: true, removed: 0 });
+    const result = await source.passwordsClearUnreadable();
+    return afterNativeClear(result.ok ? { ok: true, removed: 0 } : result);
   }).catch(() => followUp === 'retry' ? PARTIAL : BUSY);
 }
 
@@ -183,7 +207,8 @@ function clearPasswords(): ReturnType<PasswordsApi['passwordsClear']> {
   return work;
 }
 
-export const passwordsApi: PasswordsApi = { ...source, passwordsClear: clearPasswords };
+export const passwordsApi: PasswordsApi = { ...source, passwordsClear: clearPasswords,
+  passwordsClearUnreadable: () => (Platform.OS === 'android' ? clearUnreadable() : source.passwordsClearUnreadable()) };
 
 export function onPasswordEvent<K extends keyof PasswordEvents>(name: K, fn: (e: PasswordEvents[K]) => void): () => void {
   try {
