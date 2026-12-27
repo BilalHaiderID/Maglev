@@ -1,13 +1,16 @@
 # Tab thumbnails
 
-The tab overview can show a small picture of a regular web page that is still loaded. A page that cannot be checked keeps its title and local site identity. No file or website request is made for this feature.
+The tab overview shows a small picture of each page in a normal tab, also when the tab is no longer loaded. The picture is whatever the tab last showed. Private tabs and Maglev's own sign-in tabs never have one, and there are none while history is off.
+
+Android pauses a hidden WebView, so it can't be drawn later. Maglev draws a tab while it is in front and keeps the picture in memory. The model checks that a kept picture always belongs to the page the tab is on.
 
 | Action | Code | Rule |
 |---|---|---|
-| Request | BrowserScreen, TabWebView, MaglevBrowserView.applyProps | Only the foreground owner asks for the current live document while the overview is open. |
-| Inspect | PageThumbnail, PreviewProbe | Only an attached ordinary WebView with a committed page and a matching isolated main frame may proceed. |
-| Draw | PageThumbnail | After visual readiness, read only the WebView. Keep one bounded native bitmap per live tab, with at most three live tabs. |
-| Publish | PageThumbnail, TabThumbnailView | The same request and page must still pass after drawing. JS receives no pixels. |
-| Invalidate | MaglevBrowserView, PageThumbnail | Cancel and hide on document, permission, input, visibility, history or owner changes, including while callbacks are pending. |
+| Ask, Frame | MaglevBrowserView.requestThumbnail, PageThumbnail.request | The overview asks only the tab in front, and waits for WebView's next frame. A frame that comes after the page changed is ignored. |
+| Leave | MaglevBrowserView.pauseNow, PageThumbnail.leave | A tab is drawn, then paused, in one step on the UI thread. |
+| Navigate | PageThumbnail.discard | A new page drops the picture of the last one. |
+| Sleep, Wake | TabPictures.find | An unloaded tab keeps its picture and finds it by its address. It loads its page again when it wakes. |
+| Close | TabPictures.retain | A closed tab's picture goes. |
+| Clear | MaglevBrowserView.hideThumbnails | Clearing history or site data, or a shortage of memory, drops every picture. |
 
-The model covers a single outstanding request, one invalidation, and a late result. It abstracts the guards as one decision and cannot classify the content of arbitrary websites. Never treat an HTTPS URL alone as approval. On Android check a static public article, a page with a password field, private tabs, a reload, a menu opened during loading, switching apps and closing the overview during capture. Check with Site icons on and off.
+At most 4 MB is kept, about twenty pictures. The tab seen longest ago goes first. Nothing is written to disk or sent to JS. The model follows one tab; `TabPicturesTest` covers the size limit. On Android check a video page, a group, more tabs than stay loaded, a private tab, closing with Undo, clearing history, and Site icons on and off.

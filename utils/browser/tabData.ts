@@ -47,13 +47,12 @@ export type TabData = {
   passwordCharge?: ChargeEvent;
 };
 
-/** Only request the live document behind the tab card. Native checks it again before reading pixels. */
+/** The page a tab's picture may be drawn from: any page a normal tab shows. */
 export function previewDocument(tab: Tab, data: TabData, permitted: boolean): string {
   const p = data.page;
   if (!permitted || tab.state !== 'live' || tab.private !== false || !tab.url || p?.url !== tab.url ||
-      p.private !== false || p.session || !p.secure || !p.committed || p.loading || p.progress !== 100 ||
-      p.loadFailed || p.sslRefused || data.passwordFill || data.passwordCharge || data.blockedPage ||
-      data.loadError || data.loadRetrying || data.crashed || data.refused) return '';
+      p.private !== false || p.session || !p.committed || p.loadFailed || p.sslRefused ||
+      data.blockedPage || data.loadError || data.loadRetrying || data.crashed || data.refused) return '';
   return p.documentId || '';
 }
 

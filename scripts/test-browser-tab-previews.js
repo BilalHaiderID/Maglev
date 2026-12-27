@@ -64,19 +64,28 @@ async function run() {
     for (const patch of [{state:'asleep'}, {private:true}, {url:''}, {url:'https://next.test'}]) {
       assert.equal(check({...ordinary, ...patch}, {}), '');
     }
-    for (const flag of ['loadError','crashed','refused','passwordFill','passwordCharge','loadRetrying','blockedPage']) {
+    for (const flag of ['loadError','crashed','refused','loadRetrying','blockedPage']) {
       assert.equal(check(ordinary, {[flag]: true}), '');
     }
-    for (const patch of [{private:true}, {session:'private'}, {loading:true}, {committed:false}, {secure:false}, {loadFailed:true}, {sslRefused:true}, {progress:99}]) {
+    for (const patch of [{private:true}, {session:'private'}, {committed:false}, {loadFailed:true}, {sslRefused:true}]) {
       assert.equal(check(ordinary, {page: {...page, ...patch}}), '');
     }
+    for (const patch of [{loading:true, progress:60}, {secure:false}]) {
+      assert.equal(check(ordinary, {page: {...page, ...patch}}), 'doc1', 'any page the tab shows');
+    }
     props.previewDocuments = new Map(state.tabs.map(item => [item, 'doc-' + item.id]));
-    const previews = () => app.all('Thumbnail').map(p => p.documentId).sort();
+    const previews = () => app.all('Thumbnail').map(p => p.documentId ?? `${p.tabId} at ${p.address}`).sort();
     await app.mount(overview());
     assert.deepEqual(previews(), ['doc-ordinary', 'doc-remote'], 'no blank, sign-in or private preview');
     await app.show(overview({ ...state, tabs: state.tabs.map(item => ({ ...item })) }));
     assert.deepEqual(previews(), [], 'same tab ids cannot reuse document requests');
+    const asleep = { ...state, tabs: state.tabs.map(item => ({ ...item, state: 'asleep' })) };
+    await app.show(overview(asleep));
+    assert.deepEqual(previews(), ['ordinary at https://ordinary.test/article', 'remote at https://remote.test/article'],
+      'an unloaded tab asks for the picture drawn at its address, and never for a blank, sign-in or private one');
     prefs.privateBrowsing = true;
+    await app.show(overview(asleep));
+    assert.deepEqual(previews(), [], 'private mode hides the pictures of unloaded tabs too');
     await app.show(overview());
     assert.deepEqual(previews(), [], 'private mode removes every preview');
     prefs.privateBrowsing = false;

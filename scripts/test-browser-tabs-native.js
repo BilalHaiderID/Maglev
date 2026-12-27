@@ -129,68 +129,25 @@ check('popupAllowHosts and popupBlockHosts matched by suffix (PopupRules.hostLis
 if (failed) { console.error(`\n${failed} check(s) failed`); process.exit(1); }
 
 
-// Run the same isolated-world script Android installs. A page never supplies a positive decision itself.
+console.log('tab pictures');
 {
-  const assert = require('node:assert/strict');
-  const probe = read(`${base}/browser/PreviewProbe.kt`).split('"""')[1];
-  const exercise = (override = {}) => {
-    const sent = [];
-    const bridge = { postMessage: msg => sent.push(msg) };
-    const listeners = {};
-    const document = { readyState: 'complete', body: {}, title: 'Article', getElementsByTagName: () => [], querySelector: () => null,
-      addEventListener: (name, fn) => listeners[name] = fn };
-    let mutate;
-    const window = { addEventListener: (name, fn) => listeners[name] = fn };
-    window.top = window;
-    const location = { protocol: 'https:', href: 'https://example.org/article' };
-    const ctx = { document, window, location, MaglevPreview: bridge, localStorage: { length: 0 }, sessionStorage: { length: 0 },
-      MutationObserver: class { constructor(fn) { mutate = fn; } disconnect() {} observe() {} }, ...override };
-    require('node:vm').runInNewContext(probe, ctx);
-    const ask = cmd => bridge.onmessage({ data: cmd + ':7:' + location.href });
-    return { sent, document, ask, change: () => mutate(), listeners };
-  };
-  const safe = exercise();
-  safe.ask('check');
-  safe.ask('verify');
-  assert.deepEqual(safe.sent, ['ready', 'allow:7', 'verified:7']);
-  safe.change();
-  assert.equal(safe.sent.at(-1), 'drop:7');
-  const sensitive = exercise();
-  sensitive.document.querySelector = selector => selector.includes('input') ? {} : null;
-  sensitive.ask('check');
-  assert(!sensitive.sent.includes('allow:7'));
-  const after = exercise();
-  after.ask('check');
-  after.document.title = 'Account settings';
-  after.ask('verify');
-  assert(!after.sent.includes('verified:7'));
-  for (const element of [{localName: 'payment-panel'}, {localName: 'div', shadowRoot: {}}]) {
-    const host = exercise();
-    host.document.getElementsByTagName = () => [element];
-    host.ask('check');
-    assert(!host.sent.includes('allow:7'), 'shadow content is unknown');
-  }
-  const stored = exercise({ localStorage: { length: 1 } });
-  stored.ask('check');
-  assert(!stored.sent.includes('allow:7'));
   const capture = read(`${base}/browser/PageThumbnail.kt`);
-  assert(!/PixelCopy|Base64|FileOutputStream|\.compress\(|Log\.|loadUrl|evaluateJavascript/.test(capture));
-  assert(capture.includes('postVisualStateCallback') && capture.includes('view.draw('));
-  assert(capture.includes('JS_INJECTION_IN_FRAME_AND_WORLD'));
-  assert(capture.includes('sender !== installed') && capture.includes('postDelayed'));
-  assert(view.includes('owner === previewOwner') && view.includes('owner.started') &&
-    view.includes('previewOwner = navigation?.takeIf') && view.includes('!request.isRedirect') &&
-    view.includes('request.requestHeaders?.keys?.none') && view.includes('HttpAuthRules.sameAddress(view.url, mainRequestUrl)'));
-  assert(capture.includes('installed?.let { current(it, generation) }'));
-  assert(/onRenderProcessGone[\s\S]{1,170}thumbnail.refuse\(\)[\s\S]{1,85}recreateAfterCrash/.test(view));
-  assert(view.includes('TabThumbnailView.wanted('));
-  assert(mod.includes('View(TabThumbnailView::class)') && mod.includes('Prop("previewDocument")'));
-  assert(view.includes('!fromPrivate()') && view.includes('thumbnail.cancel()'));
+  const drawing = body('previewable');
+  check('the page itself is never asked or judged',
+    !/addWebMessageListener|addJavaScriptOnEvent|evaluateJavascript|getCookie|cookieManager/.test(capture + drawing));
+  check('private and sign-in tabs never have a picture', drawing.includes('!fromPrivate()') && drawing.includes('mediaInspection') && drawing.includes('privateSession == null'));
+  check('only the document the tab shows', drawing.includes('document == documentId') && drawing.includes('!navigationPending') && drawing.includes('pageCommitted'));
+  // A hidden WebView is paused and draws nothing, so asking it leaves an empty card.
+  check('only the tab in front is asked', view.includes('active && TabThumbnailView.wanted(previewDocument)'));
+  check('a tab is drawn before it is paused', /thumbnail\.leave\(webView, previewDocument\)\s*webView\.onPause\(\)/.test(pn));
+  check('a frame that comes late is ignored', capture.includes('if (requestId == generation) draw('));
+  check('an unloaded tab keeps its picture', /thumbnail\.cancel\(\)/.test(body('tearDown')) && !/discard/.test(body('tearDown')));
+  check('a new page drops it', /override fun onPageStarted[\s\S]{1,160}thumbnail\.discard\(\)/.test(view));
+  check('closing the tab or clearing history drops it', mod.includes('TabPictures.retain(ids)') && /AsyncFunction\("clearTabStates"\)[\s\S]{1,120}hideThumbnails\(\)/.test(mod));
 }
-
-const card = read(`${base}/browser/TabThumbnailView.kt`);
-check('only mounted card views subscribe to memory cleanup',
-  card.includes('registerComponentCallbacks') && card.includes('unregisterComponentCallbacks') &&
-  /onTrimMemory[^{\n]*MaglevBrowserView.hideThumbnails/.test(card));
+const pictures = read(`${base}/browser/TabPictures.kt`);
+check('pictures stay in memory and go when memory is short',
+  pictures.includes('registerComponentCallbacks') && pictures.includes('unregisterComponentCallbacks') &&
+  /if \(short\) MaglevBrowserView\.hideThumbnails\(\)/.test(pictures) && !/\bFile\b|OutputStream|\.compress\(|Log\./.test(pictures));
 if (failed) process.exit(1);
 console.log('\nall browser tabs native checks passed');

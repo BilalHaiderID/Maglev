@@ -1913,7 +1913,8 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   // the pages behind it. Hiding them while it is open keeps focus inside the list.
   const behindSwitcher = hiddenWhen(switcherOpen);
   const previewDocuments = new Map<Tab, string>();
-  if (switcherOpen && showPages && isOwner && tabsState && prefs.saveHistory && !prefs.privateBrowsing) {
+  // Also while the list is closed: a tab is drawn as you leave it, because a hidden page can't be.
+  if (showPages && isOwner && tabsState && prefs.saveHistory && !prefs.privateBrowsing) {
     for (const item of liveTabs(tabsState)) {
       const document = previewDocument(item, getData(item.id), !signInForTab(item.id));
       if (document) previewDocuments.set(item, document);

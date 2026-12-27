@@ -1,22 +1,33 @@
 -------------------------- MODULE TabThumbnails --------------------------
 CONSTANT DESIGN
-VARIABLES step, current, allowed, pixels
-vars == <<step, current, allowed, pixels>>
-Init == /\ step = "idle" /\ current = TRUE /\ allowed \in BOOLEAN /\ pixels = "none"
-Request == /\ step = "idle" /\ step' = "inspect" /\ UNCHANGED <<current, allowed, pixels>>
-Inspect == /\ step = "inspect" /\ step' = IF allowed \/ DESIGN = "unchecked" THEN "ready" ELSE "end"
-           /\ UNCHANGED <<current, allowed, pixels>>
-Draw == /\ step = "ready" /\ step' = "drawn"
-        /\ pixels' = IF current \/ DESIGN = "late" THEN "pending" ELSE "none"
-        /\ UNCHANGED <<current, allowed>>
-Publish == /\ step = "drawn" /\ step' = "end"
-           /\ pixels' = IF current /\ pixels = "pending" THEN "visible" ELSE "none"
-           /\ UNCHANGED <<current, allowed>>
-Invalidate == /\ current /\ current' = FALSE
-              /\ pixels' = IF DESIGN = "retained" THEN pixels ELSE "none"
-              /\ UNCHANGED <<step, allowed>>
-Next == Request \/ Inspect \/ Draw \/ Publish \/ Invalidate \/ (step = "end" /\ UNCHANGED vars)
+VARIABLES tab, page, private, asked, kept
+vars == <<tab, page, private, asked, kept>>
+
+\* asked and kept hold the page they belong to. 0 is none.
+Init == /\ tab = "front" /\ page = 1 /\ private \in BOOLEAN /\ asked = 0 /\ kept = 0
+Drawable == ~private \/ DESIGN = "private"
+
+\* The overview opens over the tab in front and waits for WebView's next frame.
+Ask == /\ tab = "front" /\ Drawable /\ asked = 0 /\ asked' = page /\ UNCHANGED <<tab, page, private, kept>>
+Frame == /\ asked # 0 /\ asked' = 0 /\ kept' = asked /\ UNCHANGED <<tab, page, private>>
+\* Another tab comes to the front. This one is drawn and paused in one step.
+Leave == /\ tab = "front" /\ tab' = "hidden" /\ asked' = 0
+         /\ kept' = IF Drawable THEN page ELSE kept /\ UNCHANGED <<page, private>>
+Return == /\ tab = "hidden" /\ tab' = "front" /\ UNCHANGED <<page, private, asked, kept>>
+Navigate == /\ tab \in {"front", "hidden"} /\ page < 3 /\ page' = page + 1
+            /\ asked' = IF DESIGN = "late" THEN asked ELSE 0
+            /\ kept' = IF DESIGN = "retained" THEN kept ELSE 0 /\ UNCHANGED <<tab, private>>
+\* At most three tabs stay loaded. A sleeping tab has no WebView and loads its page again when it wakes.
+Sleep == /\ tab = "hidden" /\ tab' = "asleep" /\ UNCHANGED <<page, private, asked, kept>>
+Wake == /\ tab = "asleep" /\ tab' = "front" /\ kept' = 0 /\ UNCHANGED <<page, private, asked>>
+Close == /\ tab # "closed" /\ tab' = "closed" /\ asked' = 0
+         /\ kept' = IF DESIGN = "leaked" THEN kept ELSE 0 /\ UNCHANGED <<page, private>>
+\* History or site data is cleared, or memory runs short.
+Clear == /\ kept' = 0 /\ asked' = 0 /\ UNCHANGED <<tab, page, private>>
+Next == Ask \/ Frame \/ Leave \/ Return \/ Navigate \/ Sleep \/ Wake \/ Close \/ Clear
 Spec == Init /\ [][Next]_vars
-CheckedBeforeDrawing == pixels # "none" => allowed
-OnlyCurrent == pixels # "none" => current
+
+NeverPrivate == private => kept = 0
+OnlyCurrent == kept # 0 => kept = page
+ClosedIsGone == tab = "closed" => kept = 0
 =============================================================================

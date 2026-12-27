@@ -814,7 +814,6 @@ internal class MainRequests {
         var started = false
         var early: Hit? = null
         var approvedReload = false
-        var previewChallenged = false
     }
 
     data class Hit(val url: String, val headers: Map<String, String>)

@@ -412,9 +412,11 @@ The open tab switcher reads normal tabs in one batch for the list and its group 
 
 ### Browser tab thumbnails
 
-The optional `MaglevBrowserView.previewDocument` prop names the document requested by the foreground tab overview. Empty or absent cancels the request. `TabThumbnailView.documentId` uses the same native document identifier on the card. Only the exact live WebView can supply its picture. Unknown documents, sign-in and private pages, unsafe inputs and unsupported WebViews show the ordinary card fallback. Site icons is independent.
+`MaglevBrowserView.previewDocument` names the document of a normal tab that may be drawn. It is empty for private and sign-in tabs, for a page that failed, and while history is off. Native draws the tab in front when the overview opens, and again just before the tab is paused.
 
-The [thumbnail model](../specs/tab-thumbnails/) covers late results and disposal. A document-start script in an isolated world checks for sensitive elements only on request and watches for changes during capture. It reports decisions, never page text. A small software canvas reads the rendered WebView alone. Pictures stay in native memory while the overview is open. Nothing goes to JS, disk, logs, backups or a network service. The checks reduce exposure but cannot determine the meaning of arbitrary text or images on the web.
+`TabThumbnailView` takes `tabId` with `documentId` for a loaded tab, or with `address` for one that is no longer loaded. It shows the picture kept for that tab only when the document or the address is the one that was drawn, and is transparent otherwise. Site icons is independent.
+
+Pictures stay in native memory, 4 MB in all. `retainTabStates` also drops those of closed tabs, and `clearTabStates` drops them all. A new page, clearing site data and low memory drop them too. Nothing goes to JS, disk, logs, backups or a network service. See the [thumbnail model](../specs/tab-thumbnails/).
 
 ### Browser filter lists
 

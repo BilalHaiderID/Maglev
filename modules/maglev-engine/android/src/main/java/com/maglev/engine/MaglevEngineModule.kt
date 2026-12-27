@@ -17,6 +17,7 @@ import com.maglev.engine.browser.HistoryWipe
 import com.maglev.engine.browser.MaglevBrowserView
 import com.maglev.engine.browser.SiteIcons
 import com.maglev.engine.browser.StreamLinkRefresh
+import com.maglev.engine.browser.TabPictures
 import com.maglev.engine.browser.TabThumbnailView
 import com.maglev.engine.browser.TabStates
 import com.maglev.engine.browser.WebViewSupport
@@ -291,6 +292,7 @@ class MaglevEngineModule : Module() {
                 context?.let { HistoryWipe.wipeIfArmed(it) }
                 // Maglev is closing; drop the slept tabs' page states saved so far.
                 TabStates.clear()
+                MaglevBrowserView.hideThumbnails()
             }
         }
 
@@ -1101,6 +1103,7 @@ class MaglevEngineModule : Module() {
         // Keep only the saved page states of these tabs (every tab that still exists). JS calls it on each tab change.
         AsyncFunction("retainTabStates") { ids: List<String>, promise: Promise ->
             TabStates.retain(ids)
+            TabPictures.retain(ids)
             promise.resolve(null)
         }
 
@@ -1184,6 +1187,8 @@ class MaglevEngineModule : Module() {
         }
         View(TabThumbnailView::class) {
             Prop("documentId") { view: TabThumbnailView, id: String? -> view.documentId = id.orEmpty() }
+            Prop("tabId") { view: TabThumbnailView, id: String? -> view.tabId = id.orEmpty() }
+            Prop("address") { view: TabThumbnailView, url: String? -> view.address = url.orEmpty() }
         }
     }
 

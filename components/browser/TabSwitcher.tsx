@@ -284,10 +284,10 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
   };
 
   const previewFor = (tab: Tab) => {
-    if (!prefs.saveHistory || prefs.privateBrowsing || tab.private !== false || tab.state !== 'live' ||
-        isBlank(tab) || !canGroup(tab.id)) return null;
+    if (!prefs.saveHistory || prefs.privateBrowsing || tab.private !== false || isBlank(tab) || !canGroup(tab.id)) return null;
+    if (tab.state !== 'live') return <TabThumbnail tabId={tab.id} address={tab.url} />;
     const document = previewDocuments?.get(tab);
-    return document ? <TabThumbnail documentId={document} /> : null;
+    return document ? <TabThumbnail tabId={tab.id} documentId={document} /> : null;
   };
 
   const renderTab = (item: Tab) => (
