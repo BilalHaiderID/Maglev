@@ -1224,13 +1224,33 @@ class VideoSitesTest {
         val done = PlaylistQueue.finishUndoWith(
             q = q,
             snap = emptyMap(),
-            remove = { _, _, _ -> removeCalled = true; mapOf("ok" to true) },
+            remove = { _, _, _, _ -> removeCalled = true; mapOf("ok" to true) },
             retryDelay = {},
-            commit = { _, _ -> commitCalled = true },
+            commit = { _, _, _ -> commitCalled = true },
         )
         assertFalse(done)
         assertFalse(removeCalled)
         assertFalse(commitCalled)
+    }
+
+    @Test fun finishUndoNeedsACompleteSnapshotForTheEntryKind() {
+        val q = makeQueue("queue-undo-torrent", batch = true, entryCount = 1, kind = "torrent", state = "undoing")
+        q.getJSONArray("entries").getJSONObject(0)
+            .put("result", "added").put("downloadId", "hash").put("transferInstance", "instance")
+        val incomplete = listOf(mapOf("ok" to true), mapOf("ok" to true, "torrents" to listOf(mapOf("name" to "missing ID"))))
+        for (snap in incomplete) assertFalse(PlaylistQueue.finishUndoWith(
+            q, snap, remove = { _, _, _, _ -> error("incomplete data cannot establish ownership") },
+            retryDelay = {}, commit = { _, _, _ -> error("incomplete data cannot settle the receipt") },
+        ))
+        assertTrue(PlaylistQueue.finishUndoWith(
+            q, mapOf("ok" to true, "torrents" to emptyList<Any>()),
+            remove = { _, _, _, _ -> error("absent row cannot authorize deletion") },
+            retryDelay = {}, commit = { removed, unconfirmed, status ->
+                assertEquals(PlaylistQueue.UndoStatus.INCOMPLETE, status)
+                assertTrue(removed.isEmpty())
+                assertEquals(1, unconfirmed.size)
+            },
+        ))
     }
 
     @Test fun settleTreatsRefreshedFlagAsDuplicateEvenWithEmptySnap() {

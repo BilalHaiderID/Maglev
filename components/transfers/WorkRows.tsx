@@ -91,7 +91,9 @@ export function useWorkRows(work: VideoWork): WorkRow[] {
       let line: string;
       const extra: string[] = [];
       let failedCount = 0;
-      if (q.batch) {
+      if (q.state === 'undoIncomplete') {
+        line = BC.summaryUndoIncomplete;
+      } else if (q.batch) {
         const c = q.counts;
         const failed = (c?.failed ?? 0) + (c?.timeout ?? 0);
         line = BC.summary(c?.added ?? 0, q.total, failed);
@@ -117,15 +119,16 @@ export function useWorkRows(work: VideoWork): WorkRow[] {
         failedCount = q.entries.filter((e) => (e.result === 'failed' || e.result === 'timeout') && !blocksRetry(e.code)).length;
       }
       // Only a finished list runs its failed videos again where it is; a stopped or full one is started over from its screen.
-      const reopen = reselectPost(q);
+      const reopen = q.state === 'undoIncomplete' ? null : reselectPost(q);
       if (reopen) extra.push(C.oldSelection);
       const canRetryFailed = !reopen && !q.batch && q.state === 'done' && failedCount > 0;
       const buttons: RowButton[] = [];
+      if (q.state === 'undoIncomplete' && q.undoRetryable) buttons.push({ label: C.tryAgain, variant: 'secondary', onPress: () => void work.undo(q.id, true) });
       if (canRetryFailed) buttons.push({ label: C.tryAgainFailed(failedCount), variant: 'secondary', onPress: () => void work.retryFailed(q.id) });
-      if (!reopen && canTryWithAccount(q)) buttons.push({ label: signInCopy.queueTryWithAccount, variant: 'secondary', onPress: () => void work.tryWithAccount(q.id) });
+      if (q.state !== 'undoIncomplete' && !reopen && canTryWithAccount(q)) buttons.push({ label: signInCopy.queueTryWithAccount, variant: 'secondary', onPress: () => void work.tryWithAccount(q.id) });
       if (buttons.length === 0) buttons.push({ label: C.showDetails, variant: 'secondary', onPress: () => openQueue(q.id) });
       // Remove would forget the saved batch that Undo needs, so it waits for the window to end.
-      if (!canUndo) buttons.push({ label: workRowCopy.remove, variant: 'ghost', onPress: () => void work.dismiss(q.id) });
+      if (!canUndo && !q.undoRetryable) buttons.push({ label: workRowCopy.remove, variant: 'ghost', onPress: () => void work.dismiss(q.id) });
       rows.push({
         key: 'q:' + q.id,
         working: false,

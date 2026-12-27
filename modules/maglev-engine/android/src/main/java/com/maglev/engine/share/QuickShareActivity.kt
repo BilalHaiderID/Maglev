@@ -621,15 +621,39 @@ class QuickShareActivity : Activity() {
         ui.postDelayed(closeBar, QuickShareBar.showMs(this))
     }
 
-    /** Undo on the bar: the job goes at whatever state it reached, then "Canceled" for a moment. Nothing is posted. */
+    /** A post queue may still be removing transfers after the worker accepts Undo. */
     private fun undo() {
         val id = barJob ?: return
         barJob = null
-        val app = applicationContext
-        worker.execute { VideoJobs.cancel(app, id) }
         ui.removeCallbacks(closeBar)
-        bar?.show(QuickShareText.BAR_CANCELLED, null, emptyList())
-        ui.postDelayed(closeBar, QuickShareBar.CANCELLED_MS)
+        bar?.show(QuickShareText.BAR_UNDO_PENDING, null, emptyList())
+        ui.postDelayed(closeBar, QuickShareBar.showMs(this))
+        val app = applicationContext
+        worker.execute {
+            val result = try {
+                VideoJobs.cancel(app, id)
+            } catch (t: Exception) {
+                Log.w(TAG, "share Undo failed: ${t.javaClass.simpleName}")
+                mapOf("ok" to false)
+            }
+            ui.post {
+                if (isFinishing || isDestroyed) return@post
+                ui.removeCallbacks(closeBar)
+                if (result["ok"] == true) {
+                    val title = if (result["pending"] == true) QuickShareText.BAR_UNDO_PENDING else QuickShareText.BAR_CANCELLED
+                    bar?.show(title, null, emptyList())
+                    ui.postDelayed(closeBar, QuickShareBar.CANCELLED_MS)
+                } else {
+                    val rowRemoved = (result["details"] as? Map<*, *>)?.get("row_removed") == true
+                    val retry = !rowRemoved && result["code"] !in setOf("STALE_TRANSFER", "NOT_FOUND", "INVALID_STATE")
+                    if (retry) barJob = id
+                    val open = QuickShareBar.Action(QuickShareText.OPEN) { launchApp("maglev://from/notification") }
+                    val actions = if (retry) listOf(QuickShareBar.Action(QuickShareText.UNDO) { undo() }, open) else listOf(open)
+                    bar?.show(QuickShareText.BAR_UNDO_FAILED, result["message"] as? String, actions)
+                    ui.postDelayed(closeBar, QuickShareBar.showMs(this))
+                }
+            }
+        }
     }
 
     /** The title the sending app put with the link (the YouTube app does), shown until the read brings the real one. */

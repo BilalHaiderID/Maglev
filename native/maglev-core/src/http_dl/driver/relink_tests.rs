@@ -1544,14 +1544,14 @@ async fn duplicate_racing_starts_claim_one_name() {
 async fn duplicate_replacement_is_bound_to_file_and_state() {
     let dir = tmp("duplicate-replace");
     let d = build(&dir, &["wifi_only"]);
-    let url = "https://example.test/fresh?signature=private";
+    let url = "https://example.test/fresh?signature=synthetic-query-712";
     let mut opts = json!({"name":"a.bin", "sort":false, "duplicate_action":"replace"});
     let check = |o: &Value| d.download_conflict(url, &o.to_string()).unwrap()["conflict"].clone();
     let file = dir.join("a.bin");
     std::fs::write(&file, b"first").unwrap();
     let hit = check(&opts);
     assert_eq!(hit["state"], "file");
-    assert!(!hit.to_string().contains("private"));
+    assert!(!hit.to_string().contains("synthetic-query-712"));
     opts["duplicate_ticket"] = hit["ticket"].clone();
     std::fs::write(&file, b"second").unwrap();
     assert_eq!(d.add(url, &opts.to_string()).unwrap_err().code, ErrorCode::Duplicate);
@@ -3836,7 +3836,7 @@ async fn download_again_leaves_the_part_of_another_older_row() {
     side.set_single_pos(1000);
     side.save(&side_path).unwrap();
     let d = read_as_older(d, &dir);
-    d.retry("dl_a").unwrap();
+    d.redownload("dl_a", &rec(&d).transfer_instance.unwrap()).unwrap();
     assert_eq!(std::fs::read(&part).unwrap(), vec![7u8; LEN]);
     assert_eq!(Sidecar::load(&side_path).map(|sc| sc.held()), Some(1000));
     assert!(rec(&d).keep_pending, "the new download takes a free name");
