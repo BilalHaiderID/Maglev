@@ -898,7 +898,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
   /** The page is still on the screen here, so its picture is taken before the list covers it. */
   const openSwitcher = () => {
-    view()?.picturePage();
+    void view()?.picturePage();
     setSwitcherOpen(true);
   };
   const selectTab = useCallback(
@@ -2288,7 +2288,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
           }}
           activeId={activeId}
           onSelect={(id) => {
-            view()?.picturePage();
+            void view()?.picturePage();
             selectTab(id);
           }}
           onOpenGroup={() => {
