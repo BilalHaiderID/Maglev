@@ -54,8 +54,24 @@ class VideoSiteInfoTest {
             }"""))
         }
         assertEquals(listOf("picture+de-m4a", "audio-de-m4a"), VideoSiteInfo.build(withSound("m4a", "mp4a.40.2"), "de").options.map { it.id })
-        assertEquals(listOf("audio-de-flac"), VideoSiteInfo.build(withSound("flac", "flac"), "de").options.map { it.id })
-        assertEquals(listOf("audio-de-m3u8"), VideoSiteInfo.build(withSound("m3u8", "mp4a.40.2", "m3u8_native"), "de").options.map { it.id })
+        val opusStream = withSound("m3u8", "opus", "m3u8_native")
+        opusStream.getJSONArray("formats").remove(0)
+        assertEquals(listOf("audio-en"), VideoSiteInfo.build(opusStream, "de").options.map { it.id })
+
+        val plain = withSound("flac", "flac")
+        val stream = withSound("m3u8", "mp4a.40.2", "m3u8_native")
+        for ((read, preferred) in listOf(plain to "audio-de-flac", stream to "audio-de-m3u8")) {
+            assertEquals(listOf("picture+en", "audio-en"), VideoSiteInfo.build(read, "de").options.map { it.id })
+            read.getJSONArray("formats").remove(0)
+            assertEquals(listOf(preferred), VideoSiteInfo.build(read, "de").options.map { it.id })
+        }
+        val originalCombined = withSound("m4a", "mp4a.40.2")
+        val picture = originalCombined.getJSONArray("formats").getJSONObject(0)
+        picture.put("acodec", "mp4a.40.2").put("language", "en")
+        assertEquals(listOf("picture", "audio-en"), VideoSiteInfo.build(originalCombined, "de").options.map { it.id })
+        val locked = withSound("m4a", "mp4a.40.2")
+        locked.getJSONArray("formats").getJSONObject(3).put("has_drm", true)
+        assertEquals(listOf("picture+en", "audio-en"), VideoSiteInfo.build(locked, "de").options.map { it.id })
 
         val combined = JSONObject(read.toString())
         combined.getJSONArray("formats").put(JSONObject("""{

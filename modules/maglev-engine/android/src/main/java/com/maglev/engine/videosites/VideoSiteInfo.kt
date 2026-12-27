@@ -553,8 +553,8 @@ object VideoSiteInfo {
 
     /**
      * The quality list of a trimmed read, as utils/videoSites.ts builds it. [phoneLanguage] ("en") is set when the
-     * Sound language setting is "Phone's language": a usable track in that language is used when available, else
-     * the original. [support] is what this phone decodes (`CodecProbe.get`): each
+     * Sound language setting is "Phone's language": a usable track in that language is used when available without
+     * losing the only known video option. [support] is what this phone decodes (`CodecProbe.get`): each
      * height takes the picture it plays best and a height with nothing it can play is marked [Option.wontPlay]; null
      * counts every format as playable.
      */
@@ -598,26 +598,31 @@ object VideoSiteInfo {
         val plainSounds = all.filter {
             kindOf(it.f) == Kind.AUDIO && !(str(it.f, "format_id") ?: "").endsWith("-drc") && audioCodecOf(it.f) in setOf("mp3", "flac", "wav")
         }
-        // Opus alone is a source for the audio ladder but cannot give the card a row. Prefer a phone-language
-        // track only if that sound can appear in a card row, otherwise leave the original selection in place.
+        val videos = all.filter {
+            kindOf(it.f) == Kind.VIDEO && pictureJoins(str(it.f, "vcodec"), str(it.f, "dynamic_range")) && shortEdge(it.f) != null
+        }
         val phone = phoneLanguage?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         fun baseLang(c: Cand) = (str(c.f, "language") ?: "").trim().lowercase().substringBefore('-')
         val groupCount = referenceAudio.map { (str(it.f, "language") ?: "").trim().lowercase() to description(it) }.distinct().size
-        val phonePool = if (phone != null && groupCount > 1) {
-            val rowSounds = savableAudio + plainSounds + streams.filter { kindOf(it.f) == Kind.AUDIO } +
-                (singleFiles + pictureStreams).filter { (shortEdge(it.f) ?: 0) <= MAX_VIDEO_HEIGHT }
-            referenceAudio.filter { lead ->
-                baseLang(lead) == phone && !description(lead) && rowSounds.any { sameSound(it, lead) }
-            }
-        } else {
-            emptyList()
-        }
-        val phoneLead = phonePool.maxByOrNull { rankOf(it) ?: Double.NEGATIVE_INFINITY }
         val defaultLead = if (originalLead != null && originalLead in all &&
             savableAudio.none { sameSound(it, originalLead) } && streams.none { sameSound(it, originalLead) }) {
             savableAudio.filter { description(it) == description(originalLead) }
                 .maxByOrNull { rankOf(it) ?: Double.NEGATIVE_INFINITY } ?: originalLead
         } else originalLead
+        // Opus can supply the audio ladder but cannot make a Quick card row on its own.
+        val phoneLead = if (phone != null && groupCount > 1) {
+            val joinablePicture = videos.any { (shortEdge(it.f) ?: 0) <= MAX_VIDEO_HEIGHT }
+            val combined = (singleFiles + pictureStreams).filter { (shortEdge(it.f) ?: 0) <= MAX_VIDEO_HEIGHT }
+            fun hasVideo(lead: Cand): Boolean = combined.any { sameSound(it, lead) } ||
+                (joinablePicture && savableAudio.any { sameSound(it, lead) })
+            val originalHasVideo = defaultLead?.let(::hasVideo) == true
+            val streamSounds = streams.filter { kindOf(it.f) == Kind.AUDIO && streamSavable(it.f) }
+            val rowSounds = savableAudio + plainSounds + streamSounds + combined
+            referenceAudio.filter { lead ->
+                baseLang(lead) == phone && !description(lead) && rowSounds.any { sameSound(it, lead) } &&
+                    (!originalHasVideo || hasVideo(lead))
+            }.maxByOrNull { rankOf(it) ?: Double.NEGATIVE_INFINITY }
+        } else null
         val selectedLead = phoneLead ?: defaultLead
         val stereoSource = if (selectedLead == null) emptyList() else savableAudio.filter { sameSound(it, selectedLead) }
         val stereo = stereoSource.filter { (num(it.f, "audio_channels") ?: 2.0) <= 2 }
@@ -625,9 +630,6 @@ object VideoSiteInfo {
         val audio = best(audioPool)
         val lowest = smallest(audioPool)
         val smallAudio = if (audio != null && lowest != null && quality(lowest) <= quality(audio) * 0.75) lowest else audio
-        val videos = all.filter {
-            kindOf(it.f) == Kind.VIDEO && pictureJoins(str(it.f, "vcodec"), str(it.f, "dynamic_range")) && shortEdge(it.f) != null
-        }
         val selectedLanguage = (str(selectedLead?.f ?: JSONObject(), "language") ?: "").trim().lowercase()
         val selectedRank = selectedLead?.let(::rankOf)
         val selectedDescription = selectedLead?.let(description) ?: false
