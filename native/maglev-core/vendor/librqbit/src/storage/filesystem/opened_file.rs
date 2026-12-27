@@ -166,6 +166,9 @@ struct OpenedFileLocked {
     fd: Option<File>,
     #[cfg(unix)]
     version: Option<FileVersion>,
+    /// A changed version after a failed write can identify the retry target, never authorize deletion.
+    #[cfg(unix)]
+    retry_only: bool,
     #[cfg(windows)]
     tried_marking_sparse: bool,
 }
@@ -197,6 +200,8 @@ impl OpenedFile {
                 #[cfg(unix)]
                 version: FileVersion::read(&f),
                 fd: Some(f),
+                #[cfg(unix)]
+                retry_only: false,
                 #[cfg(windows)]
                 tried_marking_sparse: false,
             }),
@@ -218,6 +223,8 @@ impl OpenedFile {
                 fd: None,
                 #[cfg(unix)]
                 version: None,
+                #[cfg(unix)]
+                retry_only: false,
                 #[cfg(windows)]
                 tried_marking_sparse: false,
             }),
@@ -233,6 +240,54 @@ impl OpenedFile {
         #[cfg(unix)]
         {
             state.version = None;
+        }
+    }
+
+    /// Only used on storage taken out of service. Never pin an unlinked file while waiting for space.
+    #[cfg(unix)]
+    pub fn detach_after_failure(&self) {
+        let mut state = self.file.write();
+        if let Some(file) = state.fd.take() {
+            if state.version.is_some() && FileVersion::read(&file) != state.version {
+                state.version = None;
+                state.retry_only = true;
+            }
+        }
+    }
+
+    /// Lazy skipped members may have no prior version. Lost evidence for a previously
+    /// tracked member is different and cannot be treated as a new selection.
+    #[cfg(unix)]
+    pub fn check_for_retry(&self) -> anyhow::Result<()> {
+        let state = self.file.read();
+        if state.version.is_some() || state.retry_only {
+            Self::check_selected_locked(&state, &state.path, true)?;
+        }
+        Ok(())
+    }
+
+    /// Keep the version of an exclusive creation even if another member fails later.
+    /// An existing occupant never becomes new deletion proof on a failed retry.
+    #[cfg(unix)]
+    pub fn open_for_retry(&self, max_len: u64) -> anyhow::Result<File> {
+        let mut state = self.file.write();
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true);
+        match options.open(&state.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let file = options.create_new(true).open(&state.path).map_err(super::MemberAccessDenied::classify)?;
+                state.version = FileVersion::read(&file);
+                state.retry_only = false;
+                Ok(file)
+            }
+            Ok(file) => {
+                let actual = FileVersion::read(&file).ok_or(crate::storage::StaleSelectedFile)?;
+                if actual.size > max_len || state.version.as_ref().map_or(state.retry_only, |v| v != &actual) {
+                    return Err(crate::storage::StaleSelectedFile.into());
+                }
+                Ok(file)
+            }
+            Err(e) => Err(super::MemberAccessDenied::classify(e)),
         }
     }
 
@@ -261,6 +316,7 @@ impl OpenedFile {
                     #[cfg(unix)]
                     {
                         g.version = FileVersion::read(&file);
+                        g.retry_only = false;
                     }
                     g.fd = Some(file);
                     return Ok(());
@@ -295,20 +351,23 @@ impl OpenedFile {
         let file = state.fd.as_ref().ok_or(Error::FsFileIsNone)?;
         let known = state.version.is_some() && FileVersion::read(file) == state.version;
         let result = write(file);
-        state.version = if known && result.is_ok() { FileVersion::read(file) } else { None };
+        let after = known.then(|| FileVersion::read(file)).flatten();
+        if state.version.is_some() && (after.is_none() || (result.is_err() && after != state.version)) {
+            state.retry_only = true;
+        }
+        state.version = after;
         result
     }
 
-    /// A skipped, unopened file can be absent. A present file must match both the open
-    /// descriptor and its last known version. In particular, this never opens a replacement.
+    /// Only failed storage retains a version without a descriptor. Ordinary close clears both.
     pub fn check_selected(&self, path: &std::path::Path) -> anyhow::Result<()> {
         let state = self.file.read();
-        Self::check_selected_locked(&state, path).map(|_| ())
+        Self::check_selected_locked(&state, path, false).map(|_| ())
     }
 
     pub fn remove_selected(&self, path: &std::path::Path) -> anyhow::Result<()> {
         let mut state = self.file.write();
-        let named = Self::check_selected_locked(&state, path)?;
+        let named = Self::check_selected_locked(&state, path, false)?;
         if named {
             std::fs::remove_file(path)?;
         }
@@ -331,7 +390,7 @@ impl OpenedFile {
     }
 
     fn check_selected_locked(
-        state: &OpenedFileLocked, path: &std::path::Path,
+        state: &OpenedFileLocked, path: &std::path::Path, for_retry: bool,
     ) -> anyhow::Result<bool> {
         use crate::storage::StaleSelectedFile;
 
@@ -354,14 +413,14 @@ impl OpenedFile {
         };
         #[cfg(unix)]
         if let Some(named) = FileVersion::from_metadata(metadata) {
-            if state.version.as_ref() == Some(&named)
-                && state.fd.as_ref().and_then(FileVersion::read).as_ref() == Some(&named)
+            if (for_retry || !state.retry_only) && state.version.as_ref() == Some(&named)
+                && state.fd.as_ref().is_none_or(|file| FileVersion::read(file).as_ref() == Some(&named))
             {
                 return Ok(true);
             }
         }
         #[cfg(not(unix))]
-        let _ = metadata;
+        let _ = (metadata, for_retry);
         Err(StaleSelectedFile.into())
     }
 
@@ -499,4 +558,26 @@ mod tests {
             super::pwrite_all_unvectored,
         );
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn partial_write_retry_rejects_replacement_even_of_same_length() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("member");
+    let member = OpenedFile::new(path.clone(), File::create_new(&path)?);
+    let err = member.modify(false, |file| -> anyhow::Result<()> {
+        file.pwrite_all(0, b"partial")?;
+        Err(std::io::Error::from_raw_os_error(nix::libc::ENOSPC).into())
+    }).unwrap_err();
+    assert_eq!(err.downcast_ref::<std::io::Error>().unwrap().raw_os_error(), Some(nix::libc::ENOSPC));
+    member.detach_after_failure();
+    assert!(member.check_selected(&path).is_err(), "partial progress is not deletion proof");
+    drop(member.open_for_retry(16)?);
+    std::fs::rename(&path, dir.path().join("original"))?;
+    std::fs::write(&path, b"another")?;
+    assert!(member.open_for_retry(16).is_err(), "retry adopted a replacement");
+    assert!(member.remove_selected(&path).is_err());
+    assert_eq!(std::fs::read(&path)?, b"another");
+    Ok(())
 }

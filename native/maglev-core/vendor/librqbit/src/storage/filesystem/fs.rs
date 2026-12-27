@@ -131,6 +131,14 @@ impl TorrentStorage for FilesystemStorage {
         return resize(&f.lock_or_open(false)?);
     }
 
+    #[cfg(unix)]
+    fn detach_after_failure(&self) -> bool {
+        for file in &self.opened_files {
+            file.detach_after_failure();
+        }
+        true
+    }
+
     fn check_selected_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
         self.opened_files
             .get(file_id)
@@ -186,6 +194,18 @@ impl TorrentStorage for FilesystemStorage {
         let mut files = Vec::<OpenedFile>::new();
         // MAGLEV PATCH (hunk 25): only included files are created and opened here.
         let only_files: Option<Vec<usize>> = shared.init_only_files.lock().clone();
+        #[cfg(unix)]
+        if !self.opened_files.is_empty() {
+            if let Some(indices) = &only_files {
+                for &idx in indices {
+                    self.opened_files.get(idx).context("no such file")?.check_for_retry()?;
+                }
+            } else {
+                for prior in &self.opened_files {
+                    prior.check_for_retry()?;
+                }
+            }
+        }
         for (idx, file_details) in metadata.file_infos.iter().enumerate() {
             let mut full_path = self.output_folder.clone();
             let relative_path = &file_details.relative_filename;
@@ -209,6 +229,11 @@ impl TorrentStorage for FilesystemStorage {
                 continue;
             }
             std::fs::create_dir_all(full_path.parent().context("bug: no parent")?)?;
+            #[cfg(unix)]
+            if shared.options.allow_overwrite && let Some(prior) = self.opened_files.get(idx) {
+                files.push(OpenedFile::new(full_path, prior.open_for_retry(file_details.len)?));
+                continue;
+            }
             let f = if shared.options.allow_overwrite {
                 OpenOptions::new()
                     .create(true)

@@ -105,6 +105,8 @@ pub(crate) struct ManagedTorrentLocked {
     pub(crate) paused: bool,
     /// Blocks resume and file selection changes until checked removal settles.
     pub(crate) notice_removal: bool,
+    /// Detached file versions from a failed live transfer. No open handles.
+    pub(crate) failed_files: Option<crate::type_aliases::FileStorage>,
     pub(crate) state: ManagedTorrentState,
     pub(crate) only_files: Option<Vec<usize>>,
 }
@@ -149,6 +151,27 @@ pub struct TorrentMetadata {
 }
 
 impl TorrentMetadata {
+    /// Initial checking resizes included files. Neither restore nor retry may cut a longer file.
+    pub(crate) fn check_member_lengths(&self, folder: &Path, only: Option<&[usize]>) -> anyhow::Result<()> {
+        let selected = only.map(|v| v.iter().copied().collect::<HashSet<_>>());
+        for (idx, file) in self.file_infos.iter().enumerate() {
+            if file.attrs.padding || selected.as_ref().is_some_and(|ids| !ids.contains(&idx)) {
+                continue;
+            }
+            match std::fs::metadata(folder.join(&file.relative_filename)) {
+                Ok(m) if m.is_file() && m.len() > file.len => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::FileTooLarge, "saved file exceeds torrent length",
+                    ).into());
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(crate::storage::filesystem::MemberAccessDenied::classify(e)),
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(
         info: ValidatedTorrentMetaV1Info<ByteBufOwned>,
         torrent_bytes: Bytes,
@@ -418,39 +441,21 @@ impl ManagedTorrent {
         self.live()
     }
 
-    fn stop_with_error(&self, error: anyhow::Error) {
+    fn stop_with_error(&self, error: anyhow::Error, origin: &Arc<TorrentStateLive>) {
         let mut g = self.locked.write();
-
-        match g.state.take() {
-            ManagedTorrentState::Live(live) => {
-                if let Err(err) = live.pause() {
-                    warn!(
-                        id = self.shared.id,
-                        info_hash = ?self.shared.info_hash,
-                        "error pausing live torrent during fatal error handling: {err:#}",
-                    );
-                }
+        // A queued error can arrive after pause, removal or a later resume.
+        if !matches!(&g.state, ManagedTorrentState::Live(live) if Arc::ptr_eq(live, origin)) {
+            return;
+        }
+        g.failed_files = match origin.pause() {
+            Ok(paused) => paused.files.detach_after_failure().then_some(paused.files),
+            Err(err) => {
+                warn!(id = self.shared.id, "error stopping failed torrent: {err:#}");
+                None
             }
-            ManagedTorrentState::Error(e) => {
-                warn!(
-                    id = self.shared.id,
-                    info_hash = ?self.shared.info_hash,
-                    "bug: torrent already was in error state when trying to stop it. Previous error was: {e:#}",
-                );
-            }
-            ManagedTorrentState::None => {
-                warn!(
-                    id = self.shared.id,
-                    info_hash = ?self.shared.info_hash,
-                    "bug: torrent encountered in None state during fatal error handling"
-                )
-            }
-            _ => {}
         };
-
+        g.state = ManagedTorrentState::Error(error);
         self.state_change_notify.notify_waiters();
-
-        g.state = ManagedTorrentState::Error(error)
     }
 
     /// peer_rx: the peer stream. If start_paused=false, must be set.
@@ -553,7 +558,7 @@ impl ManagedTorrent {
                     g.state = ManagedTorrentState::Live(live.clone());
                     t.state_change_notify.notify_waiters();
 
-                    spawn_fatal_errors_receiver(t, rx, token);
+                    spawn_fatal_errors_receiver(t, Arc::downgrade(&live), rx, token);
                     if let Some(peer_rx) = peer_rx {
                         spawn_peer_adder(&live, peer_rx);
                     }
@@ -561,14 +566,24 @@ impl ManagedTorrent {
                 }
                 ManagedTorrentState::Error(_) => {
                     let metadata = t.metadata.load_full().expect("TODO");
+                    metadata.check_member_lengths(t.output_folder(), g.only_files.as_deref())?;
                     *t.shared.init_only_files.lock() = g.only_files.clone(); // MAGLEV PATCH (hunk 25)
+                    let files = match g.failed_files.take() {
+                        Some(mut files) => {
+                            if let Err(err) = files.init(t.shared(), &metadata) {
+                                // An earlier exclusive create may have succeeded before a later open failed.
+                                g.failed_files = Some(files);
+                                return Err(err);
+                            }
+                            files
+                        }
+                        None => t.shared.storage_factory.create_and_init(t.shared(), &metadata)?,
+                    };
                     let initializing = Arc::new(TorrentStateInitializing::new(
                         t.shared.clone(),
                         metadata.clone(),
                         g.only_files.clone(),
-                        t.shared
-                            .storage_factory
-                            .create_and_init(t.shared(), &metadata)?,
+                        files,
                         true,
                     ));
                     g.state = ManagedTorrentState::Initializing(initializing.clone());
@@ -640,6 +655,7 @@ impl ManagedTorrent {
         let files = match &g.state {
             ManagedTorrentState::Paused(paused) => &paused.files,
             ManagedTorrentState::Live(live) => &live.files,
+            ManagedTorrentState::Error(_) => g.failed_files.as_ref().ok_or(StaleSelectedFile)?,
             _ => return Err(StaleSelectedFile.into()),
         };
         let mut included = g.only_files.clone().unwrap_or_else(|| (0..metadata.file_infos.len()).collect());
@@ -894,6 +910,7 @@ pub type ManagedTorrentHandle = Arc<ManagedTorrent>;
 
 fn spawn_fatal_errors_receiver(
     state: &Arc<ManagedTorrent>,
+    origin: Weak<TorrentStateLive>,
     rx: tokio::sync::oneshot::Receiver<anyhow::Error>,
     token: CancellationToken,
 ) {
@@ -911,7 +928,7 @@ fn spawn_fatal_errors_receiver(
                 Err(_) => return Ok(()),
             };
             if let Some(state) = state.upgrade() {
-                state.stop_with_error(e);
+                if let Some(origin) = origin.upgrade() { state.stop_with_error(e, &origin); }
             } else {
                 warn!(
                     ?id,
@@ -972,4 +989,221 @@ impl Drop for NoticeRemoval<'_> {
     fn drop(&mut self) {
         self.0.locked.write().notice_removal = false;
     }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whole_delete_after_fatal_write_checks_original_included_files() -> anyhow::Result<()> {
+    use crate::{AddTorrent, AddTorrentOptions, SessionOptions};
+    use sha1w::{ISha1, Sha1};
+
+    use std::os::unix::fs::MetadataExt;
+    fn held(path: &Path) -> bool {
+        let expected = std::fs::metadata(path).unwrap();
+        std::fs::read_dir("/dev/fd").or_else(|_| std::fs::read_dir("/proc/self/fd")).unwrap()
+            .flatten().filter_map(|f| f.file_name().to_str()?.parse::<i32>().ok())
+            .any(|fd| {
+                let mut stat = std::mem::MaybeUninit::<nix::libc::stat>::uninit();
+                // SAFETY: fstat writes the whole structure on success. A closed fd fails.
+                unsafe {
+                    if nix::libc::fstat(fd, stat.as_mut_ptr()) != 0 { return false; }
+                    let m = stat.assume_init();
+                    (m.st_dev as u64, m.st_ino as u64) == (expected.dev(), expected.ino())
+                }
+            })
+    }
+    // One shared piece and an empty final member. Directory enumeration cannot change the indices.
+    let mut torrent = b"d4:infod5:filesld6:lengthi16384e4:pathl3:oneeed6:lengthi16384e4:pathl3:twoeed6:lengthi16384e4:pathl5:threeeed6:lengthi0e4:pathl5:emptyeee4:name4:test12:piece lengthi65536e6:pieces20:".to_vec();
+    let mut hash = Sha1::new();
+    hash.update(&[1u8; 3 * 16384]);
+    torrent.extend_from_slice(&hash.finish());
+    torrent.extend_from_slice(b"ee");
+    for case in [
+        "retry_changed_before_write", "retry_long", "retry_combined", "retry_swapped", "retry_empty_long", "retry_short", "skip_long",
+        "delete", "retry", "replaced", "edited", "unlinked", "retry_missing",
+        "retry_added", "retry_empty", "retry_failed",
+    ] {
+        let replaced = matches!(case, "replaced" | "edited");
+        let dir = tempfile::tempdir()?;
+        for name in ["one", "two", "three"] {
+            std::fs::write(dir.path().join(name), [1u8; 16384])?;
+        }
+        let empty = dir.path().join("empty");
+        if case == "retry_empty" {
+            std::fs::write(&empty, [])?;
+        }
+
+        let session = Session::new_with_opts(
+            dir.path().to_owned(),
+            SessionOptions {
+                listen: None,
+                dht: None,
+                disable_local_service_discovery: true,
+                disable_trackers: true,
+                ..Default::default()
+            },
+        ).await?;
+        let handle = session.add_torrent(
+            AddTorrent::from_bytes(torrent.clone()),
+            Some(AddTorrentOptions {
+                only_files: (case != "retry_empty").then_some(vec![0, 2]),
+                output_folder: Some(dir.path().to_string_lossy().into_owned()),
+                overwrite: true,
+                paused: false,
+                ..Default::default()
+            }),
+        ).await?.into_handle().unwrap();
+        timeout(Duration::from_secs(10), handle.wait_until_initialized()).await??;
+        let paths = handle.with_metadata(|m| {
+            [0, 1, 2].map(|i| dir.path().join(&m.file_infos[i].relative_filename))
+        })?;
+        let [first, skipped, last] = paths;
+        // A negative offset fails without changing the original descriptor's version.
+        let live = handle.live().unwrap();
+        assert!(held(&first));
+        if case == "retry_changed_before_write" {
+            std::fs::write(&first, [6u8; 16384])?;
+            // Ensure deterministic invalidation even on coarse timestamp filesystems.
+            std::fs::File::open(&first)?.set_modified(std::time::UNIX_EPOCH)?;
+        }
+        let err = live.files.pwrite_all_vectored(0, u64::MAX, [
+            std::io::IoSlice::new(b"x"), std::io::IoSlice::new(b"y")
+        ]).unwrap_err();
+        handle.stop_with_error(err, &live);
+        assert!(matches!(handle.stats().state, TorrentStatsState::Error));
+        assert!(!held(&first) && !held(&skipped) && !held(&last), "failed files pin disk space after unlink");
+        assert!(handle.remove_files_data(&HashSet::from([0])).is_err());
+        if case == "retry_changed_before_write" {
+            std::fs::rename(&first, dir.path().join("changed"))?;
+            std::fs::write(&first, [7u8; 16384])?;
+            assert!(session.unpause(&handle).await.is_err(), "retry adopted a different file");
+            let refused = session.remove_for_good(handle.id().into(), true, || panic!("revoked")).await;
+            assert!(refused.unwrap_err().is::<StaleSelectedFile>());
+            assert_eq!(std::fs::read(&first)?, [7u8; 16384]);
+            session.remove_for_good(handle.id().into(), false, || Ok(())).await?;
+            session.stop().await;
+            continue;
+        }
+        if case == "retry_empty" {
+            std::fs::remove_file(&empty)?;
+            session.unpause(&handle).await?;
+            timeout(Duration::from_secs(10), handle.wait_until_initialized()).await??;
+            assert_eq!(std::fs::metadata(&empty)?.len(), 0);
+            session.remove_for_good(handle.id().into(), false, || Ok(())).await?;
+            session.stop().await;
+            continue;
+        }
+        if matches!(case, "retry_long" | "retry_empty_long" | "skip_long") {
+            let (path, index, bytes) = if case == "retry_empty_long" {
+                (&empty, 3, vec![7u8])
+            } else {
+                (&skipped, 1, vec![7u8; 16385])
+            };
+            std::fs::write(path, &bytes)?;
+            if case == "skip_long" {
+                session.unpause(&handle).await?;
+                timeout(Duration::from_secs(10), handle.wait_until_initialized()).await??;
+            } else {
+                session.update_only_files(&handle, &HashSet::from([0, index, 2])).await?;
+                let retry = session.unpause(&handle).await;
+                if retry.is_ok() {
+                    timeout(Duration::from_secs(10), handle.wait_until_initialized()).await??;
+                }
+                assert_eq!(std::fs::metadata(path)?.len(), bytes.len() as u64, "{case}");
+                assert!(retry.is_err(), "{case}");
+            }
+            assert_eq!(std::fs::read(path)?, bytes);
+            session.remove_for_good(handle.id().into(), false, || Ok(())).await?;
+            session.stop().await;
+            continue;
+        }
+        if matches!(case, "retry_failed" | "retry_combined" | "retry_swapped") {
+            if case != "retry_failed" {
+                std::fs::remove_file(&first)?;
+            }
+            std::fs::remove_file(&skipped)?;
+            std::fs::create_dir(&skipped)?;
+            session.update_only_files(&handle, &HashSet::from([0, 1, 2])).await?;
+            assert!(session.unpause(&handle).await.is_err());
+            session.update_only_files(&handle, &HashSet::from([0, 2])).await?;
+            std::fs::remove_dir(&skipped)?;
+            std::fs::write(&skipped, [1u8; 16384])?;
+            assert!(!held(&first) && !held(&last));
+            if case == "retry_swapped" {
+                // A different empty file must not inherit proof of our exclusive creation.
+                assert_eq!(std::fs::metadata(&first)?.len(), 0);
+                std::fs::rename(&first, dir.path().join("original"))?;
+                std::fs::write(&first, [])?;
+                assert!(session.unpause(&handle).await.is_err());
+                let rejected = session.remove_for_good(handle.id().into(), true, || panic!("revoked")).await;
+                assert!(rejected.unwrap_err().is::<StaleSelectedFile>());
+                assert!(first.exists() && last.exists());
+                session.remove_for_good(handle.id().into(), false, || Ok(())).await?;
+                session.stop().await;
+                continue;
+            }
+        }
+        if matches!(case, "retry_added" | "retry_short") {
+            if case == "retry_short" {
+                std::fs::write(&skipped, [1u8; 100])?;
+            }
+            session.update_only_files(&handle, &HashSet::from([0, 1, 2])).await?;
+            session.unpause(&handle).await?;
+            timeout(Duration::from_secs(10), handle.wait_until_initialized()).await??;
+            assert!(held(&skipped), "normal retry opens newly included files");
+            session.remove_for_good(handle.id().into(), false, || Ok(())).await?;
+            session.stop().await;
+            continue;
+        }
+        let foreign = if replaced { &last } else { &skipped };
+        if case != "edited" {
+            std::fs::remove_file(foreign)?;
+        }
+        let replacement = if case == "edited" { vec![2; 16385] } else { vec![2; 16384] };
+        std::fs::write(foreign, &replacement)?;
+        if matches!(case, "unlinked" | "retry_missing") {
+            std::fs::remove_file(&last)?;
+        }
+        if matches!(case, "retry" | "retry_missing" | "retry_combined") {
+            session.unpause(&handle).await?;
+            timeout(Duration::from_secs(10), handle.wait_until_initialized()).await??;
+            assert!(held(&first) && held(&last), "normal retry restores missing files");
+            let resumed = handle.live().unwrap();
+            assert!(!Arc::ptr_eq(&live, &resumed));
+            handle.stop_with_error(anyhow::anyhow!("late error"), &live);
+            assert!(Arc::ptr_eq(&handle.live().unwrap(), &resumed));
+            handle.stop_with_error(anyhow::anyhow!("new failure"), &resumed);
+            assert!(matches!(handle.stats().state, TorrentStatsState::Error));
+            assert!(!held(&first) && !held(&last));
+        }
+
+        let id = handle.id();
+        if replaced {
+            assert!(session.unpause(&handle).await.is_err());
+            assert!(matches!(handle.stats().state, TorrentStatsState::Error));
+        } else {
+            let blocked = session.remove_for_good(id.into(), true, || anyhow::bail!("abort")).await;
+            assert_eq!(blocked.unwrap_err().to_string(), "abort");
+        }
+        let mut callbacks = 0;
+        let result = session.remove_for_good(id.into(), true, || {
+            callbacks += 1;
+            Ok(())
+        }).await;
+        assert_eq!(callbacks, usize::from(!replaced));
+        if replaced {
+            assert!(result.unwrap_err().is::<StaleSelectedFile>());
+            assert!(session.get(id.into()).is_some());
+            assert!(first.exists());
+            session.remove_for_good(id.into(), false, || Ok(())).await?;
+        } else {
+            result?;
+            assert!(!first.exists());
+            assert!(!last.exists());
+        }
+        assert_eq!(std::fs::read(foreign)?, replacement);
+        assert!(session.get(id.into()).is_none());
+        session.stop().await;
+    }
+    Ok(())
 }

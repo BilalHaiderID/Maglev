@@ -1767,25 +1767,7 @@ impl Session {
         // Even a paused handle sizes its included files during initialization.
         // Check the saved destination before opening storage, including on the next boot.
         if opts.restore_hash.is_some() {
-            self.spawner.block_in_place(|| -> std::io::Result<()> {
-                for (idx, file) in metadata.file_infos.iter().enumerate() {
-                    if file.attrs.padding || only_files.as_ref().is_some_and(|ids| !ids.contains(&idx)) {
-                        continue;
-                    }
-                    match std::fs::metadata(output_folder.join(&file.relative_filename)) {
-                        Ok(m) if m.is_file() && m.len() > file.len => {
-                            return Err(std::io::Error::new(
-                                std::io::ErrorKind::FileTooLarge,
-                                "saved file exceeds torrent length",
-                            ));
-                        }
-                        Ok(_) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e),
-                    }
-                }
-                Ok(())
-            }).map_err(crate::storage::filesystem::MemberAccessDenied::classify)?;
+            self.spawner.block_in_place(|| metadata.check_member_lengths(&output_folder, only_files.as_deref()))?;
         }
 
         let (managed_torrent, metadata) = {
@@ -1848,6 +1830,7 @@ impl Session {
                 locked: RwLock::new(ManagedTorrentLocked {
                     paused: opts.paused,
                     notice_removal: false,
+                    failed_files: None,
                     state: ManagedTorrentState::Initializing(initializing),
                     only_files,
                 }),
@@ -1955,17 +1938,23 @@ impl Session {
 
         // Never reconstruct storage from a path after the handle is gone. A new
         // descriptor would silently accept a replacement as the original file.
-        let state = removed.with_state_mut(|state| state.take());
+        let (state, failed_files) = {
+            let mut g = removed.locked.write();
+            (g.state.take(), g.failed_files.take())
+        };
         if let ManagedTorrentState::Initializing(init) = &state {
             let _ = init.files.take();
         }
         if let Some((_guard, included)) = checked {
-            let ManagedTorrentState::Paused(paused) = state else {
-                return Err(TorrentFilesUnconfirmed.into());
+            let files = match state {
+                ManagedTorrentState::Paused(paused) => paused.files,
+                ManagedTorrentState::Error(_) => failed_files.ok_or(TorrentFilesUnconfirmed)?,
+                _ => return Err(TorrentFilesUnconfirmed.into()),
             };
+            let metadata = removed.metadata.load_full().ok_or(TorrentFilesUnconfirmed)?;
             for index in included {
-                let path = &paused.metadata.file_infos[index].relative_filename;
-                paused.files.remove_selected_file(index, path).context(TorrentFilesUnconfirmed)?;
+                let path = &metadata.file_infos[index].relative_filename;
+                files.remove_selected_file(index, path).context(TorrentFilesUnconfirmed)?;
             }
         }
 

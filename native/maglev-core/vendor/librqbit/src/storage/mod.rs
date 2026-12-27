@@ -170,6 +170,11 @@ pub trait TorrentStorage: Send + Sync {
     /// Remove a file from the storage. If not supported, or it doesn't matter, just return Ok(())
     fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()>;
 
+    /// Drop all handles. Only storage with version checks can be retained for recovery.
+    fn detach_after_failure(&self) -> bool {
+        false
+    }
+
     /// Checks the local bytes without opening or modifying the named file.
     fn check_selected_file(&self, _file_id: usize, _filename: &Path) -> anyhow::Result<()> {
         Err(StaleSelectedFile.into())
@@ -223,6 +228,10 @@ impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
 
     fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
         (**self).remove_file(file_id, filename)
+    }
+
+    fn detach_after_failure(&self) -> bool {
+        (**self).detach_after_failure()
     }
 
     fn check_selected_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {

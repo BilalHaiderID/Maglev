@@ -39,3 +39,8 @@ modules/maglev-engine/android/src/main/java/com/maglev/engine/service/StorageHea
 modules/maglev-engine/android/src/main/java/com/maglev/engine/service/StorageGuard.kt
 modules/maglev-engine/android/src/main/java/com/maglev/engine/service/NewsCompletions.kt
 modules/maglev-engine/android/src/main/java/com/maglev/engine/service/RemovalQueue.kt
+native/maglev-core/vendor/librqbit/src/torrent_state/mod.rs
+native/maglev-core/vendor/librqbit/src/session.rs
+native/maglev-core/vendor/librqbit/src/storage/mod.rs
+native/maglev-core/vendor/librqbit/src/storage/filesystem/opened_file.rs
+native/maglev-core/vendor/librqbit/src/storage/filesystem/fs.rs
