@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
 const source = fs.readFileSync('app/add-download.tsx', 'utf8');
-const from = source.indexOf('const readSite = useCallback(');
+const from = source.indexOf('const showReadError = useCallback(');
 const to = source.indexOf('  // Update now:', from);
 assert(from >= 0 && to > from);
 const closeFrom = source.indexOf('const close = useCallback(');
@@ -15,15 +15,18 @@ const effectTo = source.indexOf('  }, [cancelRead]);', effectFrom) + '  }, [canc
 assert(effectFrom >= 0 && effectTo > effectFrom);
 const code = ts.transpileModule(source.slice(effectFrom, effectTo) + source.slice(closeFrom, closeTo) + source.slice(from, to) + '\n({ submit, close })', { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
 
-async function scenario({ privateAtStart = true, slow = false, direct = false, photos = false, repeat = false, failure = false, playlist = false, music = false, nextLink = false, delayedClose = false, lookup = null } = {}) {
+async function scenario({ privateAtStart = true, slow = false, direct = false, photos = false, repeat = false, failure = false, playlist = false, music = false, nextLink = false, delayedClose = false, lookup = null, ended = null } = {}) {
   const calls = [], pushes = [], stats = [], peeks = [], phases = [];
-  let checks = 0, releaseLookup, unmount;
+  const codes = [];
+  let checks = 0, probes = 0, releaseLookup, unmount;
   const noop = () => {};
   const setters = Object.fromEntries(['Phase','PageRead','Peek','StreamAllowLan','StreamItem','Probe','BaseName','Site','OptionId','SoundOverride','SignInUse','SiteCode','SiteDetails','NoVideo','NotAFile','ReaderOld','ErrorView','SignInLink','Message','DetectedPrivate'].map(x => ['set' + x, noop]));
   const ctx = {
-    ...setters, setPhase: p => phases.push(p), useCallback: fn => fn, useEffect: fn => { unmount = fn(); }, privateOpen: false, token: { current: 0 }, urlRef: { current: '' },
+    ...setters, setPhase: p => phases.push(p), setSiteCode: c => codes.push(c),
+    isNoVideoError: () => false, errorEndsHere: () => false, errorOffersBrowser: () => false, offersReaderUpdate: () => false, linkKind: () => 'page',
+    videoReadErrorTitle: () => '', videoSiteErrorMessage: () => '', isPostLink: () => false, useCallback: fn => fn, useEffect: fn => { unmount = fn(); }, privateOpen: false, token: { current: 0 }, urlRef: { current: '' },
     readIdRef: { current: null }, linkHeadersRef: { current: {} }, privateLinkRef: { current: false }, allowLanRef: {},
-    handed: { current: { url: '', page: '', file: false } }, leftRef: { current: false }, streamQualityRef: { current: 'best' },
+    handed: { current: { url: 'https://example.test/page', page: '', file: ended !== null, ended, details: ended ? { site: 'example.test' } : null } }, leftRef: { current: false }, streamQualityRef: { current: 'best' },
     Promise, setTimeout: slow ? (fn, ms) => ms === 5000 ? setTimeout(fn, 0) : setTimeout(fn, ms) : setTimeout, clearTimeout,
     CHECK_ALONE_MS: 5000, PAGE_READ_MS: 20000, PAGE_READ_KEEPS: new Set(),
     cancelRead: noop, resetState: noop, leave: noop, normalizeIncoming: x => x, isTorrentSource: () => false,
@@ -32,7 +35,7 @@ async function scenario({ privateAtStart = true, slow = false, direct = false, p
     getLinkHeaders: async () => delayedClose ? await new Promise(resolve => { releaseLookup = resolve; }) : lookup ? await lookup() : ({ private: privateAtStart && checks++ === 0 }),
     privateReadMode: (mode, priv) => priv && mode !== 'on' ? 'off' : mode,
     streamKindOfLink: () => null, probeStream: noop,
-    probeUrl: async () => slow ? new Promise(resolve => setTimeout(() => resolve({ ok: true, name: 'file' }), 25)) : failure ? ({ ok: false, code: 'NOT_A_FILE' }) : ({ ok: true, name: 'file' }),
+    probeUrl: async () => ++probes && slow ? new Promise(resolve => setTimeout(() => resolve({ ok: true, name: 'file' }), 25)) : failure ? ({ ok: false, code: 'NOT_A_FILE' }) : ({ ok: true, name: 'file' }),
     probeErrorView: () => ({ expired: false }),
     mayBeReaderPage: () => true, afterCheck: () => 'page', isEngineStopped: () => false,
     loadPlaybackSupport: async () => null, buildVideoSiteInfo: () => ({ photos: photos ? [{}] : [], options: [{ id: 'v' }] }),
@@ -48,7 +51,7 @@ async function scenario({ privateAtStart = true, slow = false, direct = false, p
   await pending;
   if (repeat) await app.submit('https://example.test/page', false, true, 'on');
   if (nextLink) await app.submit('https://example.test/other');
-  return { calls, pushes, stats, peeks, phases, headers: ctx.linkHeadersRef.current };
+  return { codes, probes, calls, pushes, stats, peeks, phases, headers: ctx.linkHeadersRef.current };
 }
 (async () => {
   for (const slow of [false, true]) {
@@ -79,6 +82,17 @@ async function scenario({ privateAtStart = true, slow = false, direct = false, p
   assert.equal(song.phases.at(-1), 'input', 'Back from music options returns to the input screen');
   const next = await scenario({ nextLink: true });
   assert.deepEqual(next.calls.map(x => x.mode), ['off', undefined], 'a different link can return to the regular profile');
+  // Download options read the page, and the server is asked here, once. When it names no file, that read's ending is shown.
+  const named = await scenario({ ended: 'SITE_NEEDS_LOGIN' });
+  assert.deepEqual([named.probes, named.calls.length, named.phases.at(-1)], [1, 0, 'ready'], 'a file the server names late is offered');
+  const unnamed = await scenario({ ended: 'SITE_NEEDS_LOGIN', failure: true });
+  assert.deepEqual([unnamed.probes, unnamed.calls.length, unnamed.codes.at(-1), unnamed.phases.at(-1)], [1, 0, 'SITE_NEEDS_LOGIN', 'error'], 'no file: the read says what it met');
+  for (const [end, path] of [['PLAYLIST', '/choose-videos'], ['PHOTOS', '/download-options']]) {
+    const x = await scenario({ ended: end, failure: true });
+    assert.deepEqual([x.probes, x.calls.length, x.pushes[0]?.pathname, x.pushes[0]?.params.private, x.pushes[0]?.params.file], [1, 0, path, '1', undefined], end);
+  }
+  const again = await scenario({ ended: 'READ_TIMEOUT', failure: true, repeat: true });
+  assert.equal(again.calls.length, 1, 'Try again reads the page again');
   const regular = await scenario({ privateAtStart: false });
   assert.notEqual(regular.calls[0]?.mode, 'off', 'regular reading keeps its existing account mode');
   const cookieSource = fs.readFileSync('modules/maglev-engine/src/MaglevCookies.ts', 'utf8');

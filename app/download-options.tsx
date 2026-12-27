@@ -353,10 +353,18 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       dropLimit();
       if (readIdRef.current === readId) readIdRef.current = null;
       refreshingRef.current = false;
-      // Add a link asks the server for the file again and shows it. `file=1` there means the page was read already.
-      const endOnFile = () => {
+      // Add a link asks the server for the file and shows it. `file=1` there means the page was read already, and `ended` how
+      // that read ended: it is shown when the server names no file after all.
+      const endOnFile = (ended: string, details?: VideoSiteErrorDetails | null) => {
         if (!file || quiet) return false;
-        router.replace({ pathname: '/add-download', params: { url, from: 'share', file: '1', ...(privateOpen ? { private: '1' } : {}) } });
+        router.replace({
+          pathname: '/add-download',
+          params: {
+            url, from: 'share', file: '1', ended,
+            ...(details?.site ? { endedSite: details.site } : {}), ...(details?.source ? { endedSource: details.source } : {}),
+            ...(privateOpen ? { private: '1' } : {}),
+          },
+        });
         return true;
       };
       const fail = (code: string, details?: VideoSiteErrorDetails | null) => {
@@ -376,14 +384,15 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
         setPhase('error');
       };
       if (timedOut) {
-        if (!endOnFile()) fail('READ_TIMEOUT');
+        if (!endOnFile('READ_TIMEOUT')) fail('READ_TIMEOUT');
         return;
       }
       if (!res.ok) {
-        if (endOnFile()) return;
         // The engine ends a read at the limit itself (CANCELLED): nothing else cancels a read this screen still waits for.
         const limitHit = res.code === 'CANCELLED';
-        fail(limitHit ? 'READ_TIMEOUT' : (res.code ?? 'SITE_FAILED'), limitHit ? null : res.details);
+        const code = limitHit ? 'READ_TIMEOUT' : (res.code ?? 'SITE_FAILED');
+        const details = limitHit ? null : res.details;
+        if (!endOnFile(code, details)) fail(code, details);
         return;
       }
       let parsed: { _type?: string; formats?: unknown; [READ_WITH_ACCOUNT]?: boolean } | null = null;
@@ -395,12 +404,12 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       // An automatic retry also reports used. Only native code can mark a handoff as explicitly requested.
       const consent = privateOpen && !!takeOver && res.signIn?.used === true && res.signIn.explicit === true;
       if (privateOpen && !consent && accountModeRef.current !== 'on' && (res.signIn?.used || parsed?.[READ_WITH_ACCOUNT])) {
-        if (!endOnFile()) fail('SITE_FAILED');
+        if (!endOnFile('SITE_FAILED')) fail('SITE_FAILED');
         return;
       }
       // A playlist goes to Choose videos: its picker has its own quality row.
       if (parsed?._type === 'playlist') {
-        if (endOnFile()) return;
+        if (endOnFile('PLAYLIST')) return;
         router.replace({ pathname: '/choose-videos', params: { url, ...(privateOpen ? { private: '1' } : {}) } });
         return;
       }
@@ -408,11 +417,12 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       const support = await loadPlaybackSupport();
       if (mine !== token.current) return;
       const built = parsed ? buildVideoSiteInfo(parsed, {}, support) : null;
+      const none = !Array.isArray(parsed?.formats) || parsed.formats.length === 0;
+      const nothing = none ? 'SITE_NO_VIDEO' : 'SITE_NO_FORMAT';
       // Pictures are no video, so they don't replace a file.
-      if (!built?.options.length && endOnFile()) return;
+      if (!built?.options.length && endOnFile(built?.photos.length ? 'PHOTOS' : nothing)) return;
       if (!parsed || !built || (built.options.length === 0 && built.photos.length === 0)) {
-        const none = !Array.isArray(parsed?.formats) || parsed.formats.length === 0;
-        fail(none ? 'SITE_NO_VIDEO' : 'SITE_NO_FORMAT');
+        fail(nothing);
         return;
       }
       const previous = previousTiles.current;

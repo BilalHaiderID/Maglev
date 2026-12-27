@@ -383,7 +383,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       keepsKt.includes('VideoSites.READER_FAILED') && keepsKt.includes('VideoSites.RESTORE_PENDING') &&
       /errCode = codeShown\(r\.code, viaPage = via == "page"\)/.test(flow) &&
       /val code = errCode[\s\S]{0,500}VideoErrorSteps\.of\(code\)/.test(flow));
-    check('Add a link titles a blocked read "This site is blocking Maglev", not a bad link', /res\.code === 'SITE_BLOCKS_READER' \|\| \(page && res\.code === 'SITE_FAILED'\) \? videoReadErrorTitle\(res\.code, false, false, page\)/.test(addSrc) && /phase === 'error' && noVideo\)[\s\S]{0,300}title=\{errorView\?\.title \?\? empty\.addDownload\.badLink\.title\}/.test(addSrc));
+    check('Add a link titles a blocked read "This site is blocking Maglev", not a bad link', /code === 'SITE_BLOCKS_READER' \|\| \(page && code === 'SITE_FAILED'\) \? videoReadErrorTitle\(code, false, false, page\)/.test(addSrc) && /phase === 'error' && noVideo\)[\s\S]{0,300}title=\{errorView\?\.title \?\? empty\.addDownload\.badLink\.title\}/.test(addSrc));
     // An album link from Add a link reads on Choose videos: its error takes the code's title and steps (Browser, no Try again).
     const choose = read('app/choose-videos.tsx');
     const errBlock = choose.slice(choose.indexOf("if (phase === 'error') {"), choose.indexOf('const header = ('));
@@ -693,12 +693,16 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     check('the share card asks what comes first before it shows how a read without a video ended',
       (card.match(/via == "page" && [^\n]*host\.readOver\(/g) ?? []).length === 4 && /host\.readOver\(says = false\)/.test(card) && /QuickShareAdd\.shownOf\(said, /.test(act));
     check('Download during the read hands the file the card knows to the job, which adds it when no video is found',
-      /file = if \(reading\) host\.knownFile\(\) else null/.test(card) && (jobs.match(/addKnownFile\(c, id\)/g) ?? []).length === 4);
+      /file = if \(reading\) host\.knownFile\(\) else null/.test(card) && (jobs.match(/addKnownFile\(c, id[,)]/g) ?? []).length === 4);
+    check('JSON, a script, XML or text is not saved as the media when the page could not be read, and the job keeps it for Try again',
+      /addKnownFile\(c, id, notRead = timedOut\.get\(\) \|\| ReaderSites\.notRead\(e\.code\)\) -> Unit/.test(jobs) && /if \(file == null \|\| \(notRead && isPageData\(c, j\)\)\) return false/.test(jobs) &&
+      /val unread = file && \(timedOut\.get\(\) \|\| ReaderSites\.notRead\(x\.code\)\)/.test(batch) && /then == ReaderSites\.Then\.PAGE && failIfSiteStopped\(c, qid, eid, url\)\) Unit/.test(batch));
+    check('More options during a slow check hands on that the server may still name a file', /val file = \([^\n]*\) && \(host\.knownFile\(\) != null \|\| host\.asking\(\)\)/.test(card));
     check('a playlist never replaces a file, on the card and in its job', /is Result\.Playlist -> \{[^}]*if \(via == "page" && host\.readOver\(says = true\)\) return/.test(card) &&
       /if \(trimmed\.optString\("_type"\) == "playlist"\) \{\s*if \(addKnownFile\(c, id\)\) return false/.test(jobs));
     check('Download before the server answered: the job asks it once when the read found no video',
       /askFile = reading && host\.asking\(\)/.test(card) && /if \(askFile\) j\.put\("askFile", true\)/.test(jobs) &&
-      /private fun addKnownFile\(c: Context, id: String\): Boolean \{\s*askForFile\(c, id\)/.test(jobs) && /QuickShareAdd\.askServer\(url, ASK_MS, mayBePage = false\) as\? QuickShareAdd\.Answer\.File/.test(jobs));
+      /private fun addKnownFile\(c: Context, id: String, notRead: Boolean = false\): Boolean \{\s*askForFile\(c, id\)/.test(jobs) && /QuickShareAdd\.askServer\(url, ASK_MS, mayBePage = false\) as\? QuickShareAdd\.Answer\.File/.test(jobs));
     const named = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickShareAdd.kt').match(/internal fun addNamed\([\s\S]*?return opts\n/)?.[0] ?? '';
     check('every job keeps from the tap on whether private browsing was open, and its file never gets the normal session then',
       /worker\.execute \{[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*val noSession = keepPrivate \|\| runCatching \{ LinkSignIn\.heldBack\(app\) \}\.getOrDefault\(true\)\s*val id = VideoJobs\.create\(/.test(card) && /askFile = askFile, noSession = noSession,/.test(card) &&
@@ -2060,7 +2064,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     const { empty } = await import('../constants/copy.ts');
     const { isSignInCode, privateReadMode } = await import('../utils/signIn.ts');
     const { isEngineStopped } = await import('../utils/addErrorNotice.ts');
-    const pageCallbacks = addReader.slice(addReader.indexOf('const readSite = useCallback('), addReader.indexOf('  // Update now:'));
+    const pageCallbacks = addReader.slice(addReader.indexOf('const showReadError = useCallback('), addReader.indexOf('  // Update now:'));
     const errorCards = addReader.slice(addReader.indexOf("  if (phase === 'error' && noVideo)"), addReader.indexOf('  // ---------- Ready: a video page'));
     const pageJs = ts.transpileModule(addCode.slice(0, addCode.indexOf('const updateReaderAndRetry')) + pageCallbacks +
       "function renderError() { const { phase, errorView, siteCode, noVideo, notAFile } = state; " + errorCards +

@@ -517,13 +517,13 @@ class QuickVideoFlow(
      * `YouTapMoreOptions`: Download options in Maglev. A read still running goes with it: its hold moves to a holder id
      * the screen takes over (`maglev://download-options?url=&holder=`), so the read is never read twice and never
      * left running. If the screen never takes it, the 3-minute limit lets the read go. A finished read waits in the
-     * read cache with its time, which the screen checks for age. A file the server named meanwhile goes along as `file=1`:
-     * the screen ends on it when the read finds no video. With `private=1` private browsing held the browser's sign-in back at
+     * read cache with its time, which the screen checks for age. `file=1` goes along when the server named a file meanwhile, or
+     * hasn't answered yet: a read that finds no video then ends on Add a link, which asks the server, once. With `private=1` private browsing held the browser's sign-in back at
      * this tap: the read goes on without your account, and all that the screen saves is private.
      */
     fun moreOptions() {
         if (leaving || phase !in ACTION_PHASES) return
-        val file = (phase == Phase.READING || phase == Phase.SLOW) && host.knownFile() != null
+        val file = (phase == Phase.READING || phase == Phase.SLOW) && (host.knownFile() != null || host.asking())
         leaving = true
         clocks(false)
         val link = url
