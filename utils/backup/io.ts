@@ -242,7 +242,10 @@ export async function collectBackup(opts: ExportOptions = {}): Promise<Backup> {
   }, opts);
 }
 
-export type SaveOutcome = { ok: true; fileName: string; count: number } | { cancelled: true } | { ok: false; folder: boolean; reason?: 'transfers' | 'empty'; partialFile?: true; partialFileName?: string };
+export type SaveOutcome =
+  | { ok: true; fileName: string; count: number; omittedDownloadLinks?: number }
+  | { cancelled: true }
+  | { ok: false; folder: boolean; reason?: 'transfers' | 'empty'; partialFile?: true; partialFileName?: string };
 
 // Android can return the same document with or without its tree prefix.
 function destinationId(uri: string): string {
@@ -299,7 +302,11 @@ export async function exportBackup(opts: ExportOptions = {}): Promise<SaveOutcom
     const savedName = owned.name;
     owned = undefined;
     kvSet(LAST_BACKUP_KEY, String(Date.now()));
-    return { ok: true, fileName: savedName, count: backup.torrents.length + backup.downloads.length };
+    const { omittedDownloadLinks } = backup;
+    return {
+      ok: true, fileName: savedName, count: backup.torrents.length + backup.downloads.length,
+      ...(omittedDownloadLinks ? { omittedDownloadLinks } : {}),
+    };
   } catch {
     if (owned) {
       try { await owned.delete(); }

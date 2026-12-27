@@ -1310,6 +1310,9 @@ export const backupCopy = {
   exportDone: 'Backup saved',
   /** The file name goes in the body with break points after each dash and dot, so a narrow screen wraps it between words, not inside one. */
   exportDoneName: (name: string) => name.replace(/([-.])/g, '$1\u{200b}'),
+  exportOmittedDownloads: (n: number) => n === 1
+    ? '1 download link was left out of this backup.'
+    : `${n} download links were left out of this backup.`,
   exportFailed: "Couldn't save the backup",
   exportFailedFolder: "That folder isn't there any more. Pick another one.",
   exportEmpty: "There's nothing to back up in this selection. Choose another category.",

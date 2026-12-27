@@ -31,7 +31,7 @@ export default function BackupSettings() {
   const { colors } = useTheme();
   const s = useMemo(() => makeStyles(colors), [colors]);
   const [step, setStep] = useState<Step>({ kind: 'idle' });
-  const [message, setMessage] = useState<{ tone: 'success' | 'danger'; text: string; body?: string } | null>(null);
+  const [message, setMessage] = useState<{ tone: 'success' | 'warning' | 'danger'; text: string; body?: string } | null>(null);
   const [lastAt, setLastAt] = useState(getLastBackupAt);
   const [includeStats, setIncludeStatsState] = useState(getIncludeStats);
   const [exportParts, setExportParts] = useState<BackupPart[]>(standardParts);
@@ -85,7 +85,13 @@ export default function BackupSettings() {
       if ('cancelled' in res) return;
       if (res.ok) {
         setLastAt(getLastBackupAt());
-        setMessage({ tone: 'success', text: copy.exportDone, body: copy.exportDoneName(res.fileName) });
+        const fileName = copy.exportDoneName(res.fileName);
+        const omitted = res.omittedDownloadLinks;
+        setMessage({
+          tone: omitted ? 'warning' : 'success',
+          text: copy.exportDone,
+          body: omitted ? `${fileName}\n${copy.exportOmittedDownloads(omitted)}` : fileName,
+        });
       } else {
         const body = res.partialFile ? `A partial file${res.partialFileName ? ` (${res.partialFileName})` : ''} may remain in the chosen folder. It may contain readable data; remove it if you do not want to keep it.`
           : res.reason === 'empty' ? copy.exportEmpty : res.reason === 'transfers' ? copy.exportTransfersFailed
@@ -344,9 +350,13 @@ function Done({ st, starting, onStart, onClose }: { st: Extract<Step, { kind: 'd
   const router = useRouter();
   const r = st.result;
   const lines: string[] = [];
-  const incomplete = r.historyFailed || r.statsFailed || r.torrentsFailed > 0 || r.downloadsFailed > 0 || st.failedParts.length > 0;
+  const incomplete = r.historyFailed || r.historySkipped > 0 || r.statsFailed || r.torrentsFailed > 0 ||
+    r.downloadsFailed > 0 || r.downloadsExpired > 0 || st.failedParts.length > 0;
   if (r.historyFailed) lines.push("Browsing history couldn't be fully restored. Some pages may already have been added.");
-  else if (st.parts.includes('history')) lines.push(`Browsing history: ${r.historyAdded} added${r.historySkipped ? `, ${copy.skipped(r.historySkipped)}` : ''}.`);
+  else if (st.parts.includes('history')) {
+    lines.push(`Browsing history: ${r.historyAdded} added.`);
+    if (r.historySkipped) lines.push(`${r.historySkipped} skipped because the visit dates were invalid or more than 90 days ago.`);
+  }
   if (r.statsFailed) lines.push("Stats couldn't be fully restored. Some data may already have been restored.");
   for (const part of st.failedParts) lines.push(`${copy.parts[part]} couldn't be fully restored.`);
   if (r.torrentsAdded + r.torrentsSkipped + r.torrentsFailed > 0) {

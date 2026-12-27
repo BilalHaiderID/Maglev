@@ -3,6 +3,7 @@
  */
 import { SETTINGS_SCHEMA_VERSION, type MaglevSettings } from '../../modules/maglev-engine/src/MaglevSettings.types.ts';
 import type { StatsSection } from '../stats/store.ts';
+import { retainedHistory } from './history.ts';
 import { checkedWatches } from '../watch/logic.ts';
 import { isPhotoName } from '../videoSiteRefresh.ts';
 import type { DownloadSnapshot, Snapshot } from '../../modules/maglev-engine/src/MaglevEngine.types.ts';
@@ -348,14 +349,16 @@ export async function buildBackup(deps: ExportDeps, opts: ExportOptions = {}): P
     downloads.push(download);
   }
   if (selected.has('history') && !deps.readHistory) throw new Error('History is unavailable');
-  const history = selected.has('history') ? sanitizeHistory(await deps.readHistory!()) : undefined;
+  const pages = selected.has('history') ? sanitizeHistory(await deps.readHistory!()) : undefined;
+  const created = deps.now();
+  const history = pages && retainedHistory(pages, created);
   const parts = [...selected];
   const stats = section ? safeStats(section, { torrents, downloads, parts }) : undefined;
   return {
     format: BACKUP_FORMAT,
     v: BACKUP_VERSION,
     app: deps.appVersion,
-    created: deps.now(),
+    created,
     settings: selected.has('settings') && deps.settings ? scrubSecrets(stripDeviceBound(deps.settings)) : null,
     prefs,
     torrents,

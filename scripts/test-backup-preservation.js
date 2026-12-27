@@ -170,6 +170,36 @@ test('overflow fails the whole history transaction and local pages survive resta
   assert.equal((await restore('history', {}, { history: [page(1)] })).historyAdded, 1);
 });
 
+test('an expired visit still on disk is neither exported nor removed from local history', async (t) => {
+  const f = fixture(t);
+  const then = Date.now() - 91 * 86400000;
+  const store = createHistoryStore(f.history, () => ({ saveHistory: true, clearHistoryOnClose: false }));
+  await store.init(then);
+  await store.recordVisit({ url: 'https://retention.example/path', title: 'Old' }, then);
+  assert.equal((await f.io.exportBackup({ parts: ['history'] })).reason, 'empty');
+  assert.equal(f.files.length, 0);
+  await store.recordVisit({ url: 'https://current.example/path', title: 'Current' });
+  assert.equal((await f.io.exportBackup({ parts: ['history'] })).ok, true);
+  assert.doesNotMatch(f.files.at(-1).written, /retention.example/);
+  const parsed = require('../utils/backup/migrate.ts').parseBackup(f.files.at(-1).written);
+  assert.equal((await fixture(t).io.applyBackup(parsed.backup, new Set(['history']))).historyAdded, 1);
+  assert.equal(f.db.prepare('SELECT count(*) AS n FROM pages').get().n, 2);
+});
+
+test('a stream without a saved page keeps its expired receipt and never starts', async (t) => {
+  const f = fixture(t);
+  const stream = { id: 'dl_a', name: 'example.mp4', state: 'paused', privateTab: false, stream: true,
+    backupLinkWhole: true, urlDisplay: 'https://example.test/file.m3u8' };
+  f.engine.listTorrents = async () => ({ ok: true, torrents: [], downloads: [stream] });
+  assert.equal((await f.io.exportBackup({ parts: ['downloads'] })).ok, true);
+  const parsed = require('../utils/backup/migrate.ts').parseBackup(f.files.at(-1).written);
+  const dest = fixture(t);
+  dest.engine.listTorrents = async () => ({ ok: true, torrents: [], downloads: [] });
+  const result = await dest.io.applyBackup(parsed.backup, new Set(['downloads']));
+  assert.equal(result.downloadsExpired, 1);
+  assert.equal(result.downloadsAdded + result.downloadsQueued + result.downloadsFailed, 0);
+});
+
 test('history receipt reports expired and future rows without crediting them as restored', async (t) => {
   const { db, restore } = fixture(t);
   const now = Date.now();
@@ -1616,6 +1646,33 @@ test('a backup refuses ambiguous or unproved ordinary download addresses', async
   assert.equal(JSON.parse(file.written).omittedDownloadLinks, 1);
   assert.doesNotMatch(file.written, /synthetic|example\.invalid/);
 
+});
+
+test('a successful mixed backup reports media links it could not include', async (t) => {
+  const source = fixture(t);
+  source.seed(K.browser, { desktopMode: true });
+  source.engine.listTorrents = async () => ({
+    ok: true,
+    torrents: [],
+    downloads: [{
+      id: 'dl_a', name: 'example.mp4', state: 'paused', privateTab: false,
+      fromRead: true, pageUrl: 'https://omitted.example/watch', backupPageWhole: false,
+      urlDisplay: 'https://omitted.example/file', backupLinkWhole: false,
+    }],
+  });
+  const receipt = await source.io.exportBackup({ parts: ['browser', 'downloads'] });
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.count, 0);
+  const written = source.files.at(-1).written;
+  assert.doesNotMatch(written, /omitted\.example/);
+  const parsed = require('../utils/backup/migrate.ts').parseBackup(written);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.backup.omittedDownloadLinks, 1);
+  const receiver = fixture(t);
+  receiver.engine.listTorrents = async () => ({ ok: true, torrents: [], downloads: [] });
+  const result = await receiver.io.applyBackup(parsed.backup, new Set(['downloads']));
+  assert.equal(result.downloadsFailed, 1);
+  assert.equal(receipt.omittedDownloadLinks, 1);
 });
 
 test('restore leaves future local fields on disk and applies independent preferences', async t => {

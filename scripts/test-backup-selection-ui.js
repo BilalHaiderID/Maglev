@@ -153,6 +153,21 @@ function screen({ storedStats = false, restore } = {}) {
     assert.match(banner.props.body, /read/i, 'explain that it may contain readable data');
     assert.match(banner.props.body, /partial-backup\.json/, 'name the file that could not be removed');
   }
+  for (const { omittedDownloadLinks, tone, expected } of [
+    { omittedDownloadLinks: undefined, tone: 'success' },
+    { omittedDownloadLinks: 1, tone: 'warning', expected: '1 download link was left out of this backup.' },
+    { omittedDownloadLinks: 2, tone: 'warning', expected: '2 download links were left out of this backup.' },
+  ]) {
+    const complete = screen();
+    const fileName = 'saved-backup.json';
+    complete.setSave({ ok: true, fileName, count: 0, omittedDownloadLinks });
+    await complete.press(complete.button(copy.exportAction(standard.length)));
+    const banner = complete.find('Banner', (p) => p.title === copy.exportDone);
+    assert(banner, 'the backup is still reported as saved');
+    assert.equal(banner.props.tone, tone);
+    const name = copy.exportDoneName(fileName);
+    assert.equal(banner.props.body, expected ? name + '\n' + expected : name);
+  }
   {
     const preparing = screen();
     let release;
@@ -543,15 +558,35 @@ function screen({ storedStats = false, restore } = {}) {
       if (failures.historyFailed) assert.match(lines, /history.*couldn.t.*restore/i);
       if (failures.statsFailed) assert.match(lines, /stats.*couldn.t.*restore/i);
     }
+    const expired = screen();
+    expired.setPick({ ok: true, result: { ok: true, backup: {
+      ...backup, parts: ['downloads'], downloads: [{ url: 'https://example.test/file.m3u8', video: { kind: 'video', page: null } }],
+    } } });
+    expired.setApply({ ...result, downloadsExpired: 1 });
+    await expired.press(expired.find('ListRow', (p) => p.title === copy.restore.title));
+    await expired.press(expired.button(copy.restoreAction));
+    assert(expired.find('Banner', (p) => p.tone === 'warning' && p.title === 'Restore incomplete'));
+    assert.match(expired.rows('Text').flatMap((n) => n.props.children).join(' '), /link expired/i);
+
     const complete = screen();
     const file = { ...backup, settings: null, prefs: {}, parts: ['history'], stats: undefined };
     complete.setPick({ ok: true, result: { ok: true, backup: file } });
-    complete.setApply({ ...result, historyAdded: 2, historySkipped: 1 });
+    complete.setApply({ ...result, historyAdded: 2, historySkipped: 0 });
     await complete.press(complete.find('ListRow', (p) => p.title === copy.restore.title));
     complete.change(copy.parts.history, true);
     await complete.press(complete.button(copy.restoreAction));
     assert(complete.find('Banner', (p) => p.tone === 'success' && p.title === copy.doneTitle));
-    assert.match(complete.rows('Text').flatMap((n) => n.props.children).join(' '), /history.*2.*added.*1.*skipped/i);
+    assert.match(complete.rows('Text').flatMap((n) => n.props.children).join(' '), /history.*2.*added/i);
+    const skipped = screen();
+    skipped.setPick({ ok: true, result: { ok: true, backup: file } });
+    skipped.setApply({ ...result, historyAdded: 2, historySkipped: 1 });
+    await skipped.press(skipped.find('ListRow', (p) => p.title === copy.restore.title));
+    skipped.change(copy.parts.history, true);
+    await skipped.press(skipped.button(copy.restoreAction));
+    const receipt = skipped.rows('Text').flatMap((n) => n.props.children).join(' ');
+    assert.doesNotMatch(receipt, /already here/i);
+    assert.match(receipt, /history.*2.*added.*1.*skipped.*visit/i);
+    assert(skipped.find('Banner', (p) => p.tone === 'warning' && p.title === 'Restore incomplete'));
     const { parseBackup } = require('../utils/backup/migrate.ts');
     for (const prefs of [{ [format.PREF_KEYS.clipboard]: { on: true } }, {}]) {
       const incomplete = screen();

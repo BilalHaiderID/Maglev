@@ -14,15 +14,20 @@ type HistoryWriter = {
   tx(fn: (t: Pick<HistoryDb, 'run'>) => Promise<HistoryRestoreReceipt>): Promise<HistoryRestoreReceipt>;
 };
 
+// Never write a visit into a backup that would reject it at the same instant.
+export function retainedHistory(rows: readonly BackupHistoryEntry[], now: number): BackupHistoryEntry[] {
+  const cutoff = historyCutoff(now);
+  return rows.filter(({ firstVisited, lastVisited }) =>
+    lastVisited >= cutoff && lastVisited <= now && firstVisited <= lastVisited);
+}
+
 /** Insert retained pages together without replacing any visit already on this phone. */
 export async function insertHistory(
   db: HistoryWriter,
   rows: readonly BackupHistoryEntry[],
   now: number = Date.now(),
 ): Promise<HistoryRestoreReceipt> {
-  const cutoff = historyCutoff(now);
-  const retained = rows.filter(({ firstVisited, lastVisited }) =>
-    lastVisited >= cutoff && lastVisited <= now && firstVisited <= lastVisited);
+  const retained = retainedHistory(rows, now);
   const skipped = rows.length - retained.length;
   if (retained.length === 0) return { added: 0, skipped };
   return db.tx(async (t) => {

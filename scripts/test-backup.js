@@ -141,8 +141,8 @@ async function main() {
   // Independent selection must also avoid reading excluded stores.
   const reads = [];
   const historyRows = [
-    { url: 'https://user:password@example.com/path?token=PRIVATE_TOKEN#fragment', title: 'PRIVATE_TITLE', firstVisited: 10, lastVisited: 20, visits: 1 },
-    { url: 'https://private.example/secret', title: 'Private', firstVisited: 10, lastVisited: 20, visits: 1, private: true },
+    { url: 'https://user:password@example.com/path?token=PRIVATE_TOKEN#fragment', title: 'PRIVATE_TITLE', firstVisited: deps.now() - 1, lastVisited: deps.now(), visits: 1 },
+    { url: 'https://private.example/secret', title: 'Private', firstVisited: deps.now() - 1, lastVisited: deps.now(), visits: 1, private: true },
   ];
   const selectedDeps = { ...deps, readPref: (key) => { reads.push(key); return prefs[key]; },
     torrentData: async () => { throw new Error('unselected torrent was read'); },
@@ -177,6 +177,12 @@ async function main() {
   const noHistory = await E.buildBackup(selectedDeps, { parts: ['settings'] });
   check('history is not collected without an explicit export selection', !reads.includes('history') && !('history' in noHistory));
   const historyBackup = await E.buildBackup(selectedDeps, { parts: ['history'] });
+  const cutoff = deps.now() - 90 * 86400000;
+  const timed = await E.buildBackup({ ...selectedDeps, readHistory: async () => [
+    ['expired', cutoff - 1, cutoff - 1], ['boundary', cutoff - 2, cutoff],
+    ['future', deps.now(), deps.now() + 1], ['reversed', deps.now(), cutoff],
+  ].map(([path, firstVisited, lastVisited]) => ({url: 'https://example.com/' + path, firstVisited, lastVisited, visits: 1})) }, { parts: ['history'] });
+  check('export only includes pages eligible for restore at creation time', timed.history.length === 1 && timed.history[0].url === 'https://example.com/boundary');
   const historyText = E.serializeBackup(historyBackup);
   check('history export is explicit, excludes private rows and strips sensitive address and title data', reads.includes('history') && !/PRIVATE_TOKEN|PRIVATE_TITLE|password|private\.example|fragment/.test(historyText) && historyBackup.history?.length === 1);
   const pages = F.sanitizeHistory([
@@ -852,8 +858,8 @@ async function main() {
   const trackBackup = await E.buildBackup({...deps, requireWholeDownloadLinks: true,
     downloads: [vid({pageUrl: secretTrack}), vid({pageUrl: publicTrack, name: 'See ' + secretTrack})],
     readHistory: async () => [
-      {url: secretTrack, title: secretTrack, firstVisited: 1, lastVisited: 1, visits: 1},
-      {url: publicTrack, title: 'Public', firstVisited: 1, lastVisited: 1, visits: 1},
+      {url: secretTrack, title: secretTrack, firstVisited: deps.now(), lastVisited: deps.now(), visits: 1},
+      {url: publicTrack, title: 'Public', firstVisited: deps.now(), lastVisited: deps.now(), visits: 1},
     ],
   }, {parts: ['downloads', 'history']});
   const trackText = E.serializeBackup(trackBackup);
