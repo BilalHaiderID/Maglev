@@ -114,6 +114,8 @@ impl Downloads {
             #[cfg(test)]
             list_writes_test: AtomicU32::new(0),
             #[cfg(test)]
+            list_write_limit_test: AtomicU32::new(u32::MAX),
+            #[cfg(test)]
             stop_sync_test: Mutex::new(None),
             #[cfg(test)]
             sync_fails_test: Mutex::new(None),
@@ -395,6 +397,13 @@ impl Downloads {
         self.save_record(None).0
     }
 
+    /// Notify the phone when its encrypted link set needs refreshing.
+    fn note_kept_links(&self, print: u64) {
+        if std::mem::replace(&mut *self.kept_print.lock(), print) != print {
+            self.kept_gen.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
     /// When acknowledging an add, the receipt is captured from the exact record written by this save.
     pub(super) fn save_record(&self, added: Option<(&str, &str)>) -> (bool, Option<String>) {
         // One save at a time, snapshot and write together: two saves racing would let an older list land after a newer
@@ -428,9 +437,7 @@ impl Downloads {
         } else {
             Some(inner)
         };
-        if std::mem::replace(&mut *self.kept_print.lock(), print) != print {
-            self.kept_gen.fetch_add(1, Ordering::SeqCst);
-        }
+        self.note_kept_links(print);
         if !self.write_snapshot(downloads, &news) {
             if let Some(inner) = held.as_mut() {
                 for id in assigned {
@@ -449,11 +456,31 @@ impl Downloads {
         (true, receipt)
     }
 
+    /// The caller holds SAVE_LOCK then inner. The transfer and completion record change together.
+    pub(super) fn commit_redownload(&self, inner: &mut Inner, next: DlRecord) -> Result<(), EngineError> {
+        let id = next.id.as_str();
+        let mut news = inner.news.clone();
+        news.remove(id);
+        news.register(id, false, "h");
+        let records = inner.records.values().map(|row| persisted(if row.id == id { &next } else { row })).collect();
+        if !self.write_snapshot(records, &news) {
+            return Err(crate::transfer_instance::not_saved());
+        }
+        inner.news = news;
+        inner.news_cache = None;
+        inner.news_dirty = false;
+        inner.records.insert(id.to_string(), next);
+        self.note_kept_links(kept_print(&inner.records));
+        Ok(())
+    }
+
     /// The caller holds SAVE_LOCK and supplies receipts from the same snapshot as the records.
     /// Replacement and name claims already hold inner, so this writer never locks it.
     pub(super) fn write_snapshot(&self, downloads: Vec<DlRecord>, news: &crate::news::Book) -> bool {
         #[cfg(test)]
-        self.list_writes_test.fetch_add(1, Ordering::Relaxed);
+        if self.list_writes_test.fetch_add(1, Ordering::Relaxed) >= self.list_write_limit_test.load(Ordering::Relaxed) {
+            return false;
+        }
         #[derive(Serialize)]
         struct Saved<'a> {
             #[serde(flatten)]

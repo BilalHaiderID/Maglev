@@ -3265,6 +3265,96 @@ fn transfer_instance_link_refuses_missing_stale_and_finished_notice_instances() 
 }
 
 #[test]
+fn download_again_first_save_restores_the_new_transfer_and_completion_record() {
+    // A current-thread runtime leaves the probe queued until we drive it.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let id = "dl_original";
+    for (case, blocked, writes, expected, restored) in [
+        ("offline", &["offline"][..], 1, State::Paused(PauseReason::Offline), State::Paused(PauseReason::Offline)),
+        ("ready", &[][..], 1, State::Resolving, State::Queued),
+        ("refused", &[][..], 0, State::Finished, State::Finished),
+    ] {
+        let dir = tmp(&format!("again-first-{case}"));
+        let d = manager(&rt, &dir, blocked);
+        put(&d, id, State::Finished, |r| {
+            r.name = "original.bin".into();
+            r.size = Some(100);
+            r.held = 100;
+        });
+        d.inner.lock().news.register(id, true, "h");
+        assert!(d.save());
+        let before = d.inner.lock().records[id].transfer_instance.clone().unwrap();
+        let old_key = d.inner.lock().news.key(id).unwrap().to_owned();
+        d.list_writes_test.store(0, Ordering::Relaxed);
+        d.list_write_limit_test.store(writes, Ordering::Relaxed);
+        let result = d.redownload(id, &before);
+        assert_eq!(result.is_ok(), writes == 1, "{case}");
+        let disk = parse_store(&std::fs::read(dir.join(STORE_FILE)).unwrap());
+        let row = &disk.records[0];
+        assert_eq!(row.state, expected, "{case}: first durable state");
+        assert_eq!(row.held, if writes == 1 { 0 } else { 100 });
+        assert_eq!(row.paused_tag.as_deref(), blocked.first().copied());
+        let token = row.transfer_instance.as_deref().unwrap();
+        let key = disk.news.key(id).unwrap();
+        assert_eq!(token != before, writes == 1);
+        assert_eq!(key != old_key, writes == 1);
+        {
+            let inner = d.inner.lock();
+            assert_eq!(inner.records[id].state, expected);
+            assert_eq!(inner.records[id].transfer_instance.as_deref(), Some(token));
+            assert_eq!(inner.news.key(id), Some(key));
+            assert_eq!(inner.live[id].task.is_some(), expected == State::Resolving);
+        }
+        drop(d);
+        let reopened = manager(&rt, &dir, blocked);
+        assert_eq!(reopened.state_of(id), Some(restored), "{case}: restart");
+        assert_eq!(reopened.inner.lock().records[id].transfer_instance.as_deref(), Some(token));
+        assert_eq!(reopened.inner.lock().news.key(id), Some(key));
+        if writes == 0 {
+            reopened.redownload(id, token).unwrap();
+            assert_eq!(reopened.state_of(id), Some(State::Resolving));
+            assert_eq!(reopened.redownload(id, token).unwrap_err().code, ErrorCode::StaleTransfer);
+        }
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn download_again_refreshes_a_kept_link_only_after_saving() {
+    let (rt, dir) = (rt(), tmp("again-kept-link"));
+    let d = manager(&rt, &dir, &["offline"]);
+    let id = "dl_original";
+    let link = "https://cdn.test/file.bin?token=fixture";
+    put(&d, id, State::Finished, |row| {
+        row.name = "file.bin".into();
+        row.url = link.into();
+        row.keep_link = true;
+    });
+    assert!(d.save());
+    let token = d.inner.lock().records[id].transfer_instance.clone().unwrap();
+    let first = d.kept_links_since(-1);
+    assert_eq!(first["links"], json!({}));
+    let generation = first["gen"].as_i64().unwrap();
+    d.list_write_limit_test.store(0, Ordering::Relaxed);
+    assert!(d.redownload(id, &token).is_err());
+    assert!(d.kept_links_since(generation).get("links").is_none());
+    d.list_write_limit_test.store(u32::MAX, Ordering::Relaxed);
+    d.redownload(id, &token).unwrap();
+    let update = d.kept_links_since(generation);
+    assert_eq!(update["links"][id], link);
+    assert!(!std::fs::read_to_string(dir.join(STORE_FILE)).unwrap().contains("token="));
+    let links = serde_json::from_value(update["links"].clone()).unwrap();
+    drop(d);
+    set_kept_links(&dir, links);
+    let reopened = manager(&rt, &dir, &["offline"]);
+    assert_eq!(reopened.state_of(id), Some(State::Paused(PauseReason::Offline)));
+    assert_eq!(reopened.inner.lock().records[id].url, link);
+    drop(reopened);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn transfer_instance_link_download_again_rotates_across_restore() {
     let (rt, dir) = (rt(), tmp("instance-download-again"));
     let d = manager(&rt, &dir, &["offline"]);

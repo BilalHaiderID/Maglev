@@ -465,65 +465,50 @@ impl Downloads {
     pub fn redownload(self: &Arc<Self>, id: &str, instance: &str) -> Result<Admitted, EngineError> {
         let tag = top_block(&self.blocked_for(id)).cloned();
         let token = crate::transfer_instance::new().ok_or_else(crate::transfer_instance::not_saved)?;
-        let save = manager::SAVE_LOCK.lock();
-        let refusal = std::cell::RefCell::new(Some(crate::transfer_instance::stale()));
-        let saved = std::cell::RefCell::new(None);
-        let stepped = self.step_unsaved(id, tag.as_deref(), None, |inner| {
-            let Some(rec) = inner.records.get(id) else { return false };
-            if crate::transfer_instance::require(rec.transfer_instance.as_deref(), instance).is_err() {
-                return false;
-            }
-            if rec.state != State::Finished {
-                refusal.replace(Some(EngineError::new(ErrorCode::InvalidState, "Only a finished download can start over.")));
-                return false;
-            }
-            if !rec.name.is_empty() && final_path(Path::new(&rec.folder), &rec.name).exists() {
-                refusal.replace(Some(EngineError::new(ErrorCode::InvalidState, "The file is still there")));
-                return false;
-            }
-            let records = inner.records.values().filter(|row| row.id != id).map(persisted).collect::<Vec<_>>();
-            refusal.replace(None);
-            saved.replace(Some((records, inner.news.clone())));
-            true
-        }, |rec, live| {
-            let (mut records, news) = saved.take()?;
-            let mut next = rec.clone();
-            if let Err(event) = Self::reset_partial(&mut next) {
-                refusal.replace(Some(storage_error(&event)));
-                return None;
-            }
-            next.transfer_instance = Some(token);
-            next.timing.reset();
-            next.validator = None;
-            next.size = None;
-            next.resumable = false;
-            next.split_off = false;
-            next.boost_off = false;
-            next.mux_needed = false;
-            next.mux_progress = None;
-            next.notice = None;
-            next.status = None;
-            if let Some(stream) = next.stream.as_mut() {
-                stream.segments_done = 0;
-                stream.segments_total = 0;
-            }
-            records.push(persisted(&next));
-            if !self.write_snapshot(records, &news) {
-                return None;
-            }
-            *rec = next;
-            live.acct = Some(0);
-            live.stopped = None;
-            Some(match &tag {
-                Some(tag) => Event::UserRedownloadBlocked(reason_for_tag(tag)),
-                None => Event::UserRedownload,
-            })
-        });
-        drop(save);
-        if stepped.is_none() {
-            return Err(refusal.into_inner().unwrap_or_else(crate::transfer_instance::not_saved));
+        let _save = manager::SAVE_LOCK.lock();
+        let mut inner = self.inner.lock();
+        let mut next = inner.records.get(id).cloned().ok_or_else(crate::transfer_instance::stale)?;
+        crate::transfer_instance::require(next.transfer_instance.as_deref(), instance)?;
+        if next.state != State::Finished {
+            return Err(EngineError::new(ErrorCode::InvalidState, "Only a finished download can start over."));
         }
-        self.save();
+        if !next.name.is_empty() && final_path(Path::new(&next.folder), &next.name).exists() {
+            return Err(EngineError::new(ErrorCode::InvalidState, "The file is still there"));
+        }
+        Self::reset_partial(&mut next).map_err(|event| storage_error(&event))?;
+        next.transfer_instance = Some(token);
+        next.timing.reset();
+        next.validator = None;
+        next.size = None;
+        next.resumable = false;
+        next.split_off = false;
+        next.boost_off = false;
+        next.mux_needed = false;
+        next.mux_progress = None;
+        next.notice = None;
+        next.status = None;
+        if let Some(stream) = next.stream.as_mut() {
+            stream.segments_done = 0;
+            stream.segments_total = 0;
+        }
+
+        // After a restart the new instance must already be waiting or ready to probe.
+        let event = match &tag {
+            Some(tag) => Event::UserRedownloadBlocked(reason_for_tag(tag)),
+            None => Event::UserRedownload,
+        };
+        let (state, effects) = step(next.state, event);
+        self.set_record_state(&mut next, state, tag.as_deref());
+        self.commit_redownload(&mut inner, next)?;
+        let live = inner.live.entry(id.to_string()).or_default();
+        live.sidecar_changed();
+        live.acct = Some(0);
+        live.stopped = None;
+        live.bps = 0;
+        live.stalled = false;
+        if effects.contains(&Effect::Probe) {
+            self.start_task(live, id, true);
+        }
         Ok(Admitted::GO)
     }
 

@@ -329,3 +329,12 @@ loses that record. Unknown, preexisting and replaced directories stay put.
 The model assumes an empty-directory removal and checks eligibility at the
 identity check. It assumes no rename between creation and the first
 identity record or between the final check and removal.
+
+## Restart during Download again
+
+After the file is confirmed absent, the first saved list that carries the new
+transfer instance must also carry its new completion record and its paused or
+resolving state. Restore queues a resolving download. A failed first write
+leaves the old finished record intact. `DownloadAgainSave` checks this cut in
+`Downloads::redownload`. Its split variant writes the instance before the
+transition and restores a finished row if the process stops between saves.

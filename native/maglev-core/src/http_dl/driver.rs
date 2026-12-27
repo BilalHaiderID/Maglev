@@ -2002,6 +2002,9 @@ pub struct Downloads {
     /// How often the whole list was written.
     #[cfg(test)]
     list_writes_test: AtomicU32,
+    /// Refuse later list writes so a test can reopen the first durable snapshot.
+    #[cfg(test)]
+    list_write_limit_test: AtomicU32,
     /// Runs once just before the part file of a stopped download is synced, so a test can look at the disk at that moment
     /// or make the card slow.
     #[cfg(test)]

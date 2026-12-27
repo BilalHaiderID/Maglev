@@ -519,6 +519,29 @@ impl Downloads {
         Some((state, effects))
     }
 
+    /// Apply the machine's state to a record. Download again uses a copy until its first save succeeds.
+    pub(super) fn set_record_state(&self, rec: &mut DlRecord, next: State, tag: Option<&str>) {
+        let before = rec.state;
+        rec.state = next;
+        match next {
+            State::Paused(PauseReason::User) => rec.paused_tag = Some("user".to_string()),
+            State::Paused(PauseReason::Storage) => {
+                rec.paused_tag = Some(self.storage_tag(rec, tag));
+            }
+            State::Paused(_) => {
+                if before != next || tag.is_some() {
+                    rec.paused_tag = tag.map(str::to_string).or_else(|| rec.paused_tag.clone());
+                }
+            }
+            _ => rec.paused_tag = None,
+        }
+        if matches!(next, State::Downloading | State::Queued | State::Resolving | State::Verifying | State::Finished) {
+            rec.error = None;
+            rec.page_on_resume = false;
+            rec.unproven_whole = false;
+        }
+    }
+
     /// `dispatch_guarded` without its save, and whether the list has one owed. Only for a rule pass, which moves many
     /// downloads and saves once at its end (`govern.rs`): what it decides, the next start decides again. Anything else
     /// has to be on disk before it goes on, or before it answers.
@@ -541,7 +564,6 @@ impl Downloads {
         live.sidecar_changed();
         let before = rec.state;
         let (next, effects) = step(before, ev);
-        rec.state = next;
         // Audio-extraction downloads always hold in Verifying with mux_needed = true until Kotlin finishes or removes them.
         if rec.extract_audio && next == State::Verifying {
             rec.mux_needed = true;
@@ -553,18 +575,7 @@ impl Downloads {
         // Count what the stretch that is ending downloaded, before the effects touch `held`.
         account_leave(rec, live, before, self.metered.load(Ordering::Relaxed));
 
-        match next {
-            State::Paused(PauseReason::User) => rec.paused_tag = Some("user".to_string()),
-            State::Paused(PauseReason::Storage) => {
-                rec.paused_tag = Some(self.storage_tag(rec, tag));
-            }
-            State::Paused(_) => {
-                if before != next || tag.is_some() {
-                    rec.paused_tag = tag.map(str::to_string).or_else(|| rec.paused_tag.clone());
-                }
-            }
-            _ => rec.paused_tag = None,
-        }
+        self.set_record_state(rec, next, tag);
         if next == State::Finished {
             rec.allowed_anyway = false;
         }
@@ -591,11 +602,6 @@ impl Downloads {
                 if let Some(why) = rec.wait_for {
                     rec.error = Some(why.info(rec.status));
                 }
-            }
-            State::Downloading | State::Queued | State::Resolving | State::Verifying | State::Finished => {
-                rec.error = None;
-                rec.page_on_resume = false;
-                rec.unproven_whole = false;
             }
             _ => {}
         }
@@ -673,11 +679,6 @@ impl Downloads {
         // A debrid child is a delivered file. Its parent and temporary parts never count.
         if final_state == State::Finished && before != State::Finished {
             inner.news_dirty |= inner.news.finish(id, &self.staging, &self.session_dir, Path::new(&rec.folder));
-        } else if before == State::Finished && final_state != State::Finished && final_state != State::Gone {
-            // Explicit redownload of a missing file reuses the row id, unlike retry.
-            inner.news.remove(id);
-            inner.news.register(id, false, "h");
-            inner.news_dirty = true;
         }
         if final_state == State::Gone {
             inner.news.remove(id);
