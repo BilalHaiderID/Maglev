@@ -68,7 +68,8 @@ code { font: 0.9em/1.5 ui-monospace, 'SF Mono', Menlo, Consolas, monospace; colo
 .links { display: none; align-items: center; gap: 2px; }
 .menu { position: static; }
 .menu summary { list-style: none; cursor: pointer; }
-.menu .faq summary::-webkit-details-marker { display: none; }
+.menu summary::-webkit-details-marker { display: none; }
+.top summary > * { pointer-events: none; }
 .menu summary { font-weight: 700; color: var(--text); }
 .menu[open] summary { color: var(--text); background: var(--card); }
 .menu nav { position: absolute; right: var(--gutter); top: calc(100% + 8px); display: grid; min-width: 200px; max-width: calc(100vw - 2 * var(--gutter)); padding: 6px; background: var(--card); border: 1px solid var(--hairline); border-radius: 12px; }
@@ -610,17 +611,18 @@ details[open] > summary .chev { transform: rotate(180deg); }
   .hero:has(.showcase) .grid-bg { mask-image: linear-gradient(transparent 18%, black 54%, transparent 98%); }
   .showcase { position: relative; margin-top: 18px; isolation: isolate; }
   .showcase::before {
-    content: ''; position: absolute; inset: 54px 0 4px; z-index: -1;
-    background: radial-gradient(ellipse at 12% 36%, var(--cyan), transparent 56%),
-                radial-gradient(ellipse at 94% 65%, var(--lime), transparent 52%);
+    content: ''; position: absolute; inset: 54px 0 4px; z-index: -1; pointer-events: none;
+    background: radial-gradient(ellipse 65% 35% at 12% 41%, var(--cyan), transparent),
+                radial-gradient(ellipse 62% 34% at 94% 63%, var(--lime), transparent);
     mask-image: radial-gradient(circle at 2px 2px, black 1px, transparent 1.6px);
     mask-size: 7px 7px;
-    opacity: .48;
+    opacity: .36;
   }
   .reel {
     --frame: clamp(196px, min(60vw, 28svh), 276px);
     display: flex; gap: 12px; padding: 4px calc((100% - var(--frame)) / 2);
-    overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain;
+    overflow-x: auto; overflow-y: hidden;
+    scroll-snap-type: x mandatory; overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
   .reel::-webkit-scrollbar { display: none; }
