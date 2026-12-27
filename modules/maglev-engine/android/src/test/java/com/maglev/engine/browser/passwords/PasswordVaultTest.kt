@@ -312,6 +312,64 @@ class PasswordVaultTest {
         assertFalse(file.oldClearing)
     }
 
+    @Test fun aStoreThatNeverOpensAgainCanBeDeletedAndSavingWorksRightAfter() {
+        for (damage in listOf<() -> Unit>({ crypto.loseListKey() }, { file.bytes = byteArrayOf(9, 9, 9) })) {
+            save("one")
+            vault.neverAdd("https://bank.example")
+            damage()
+            restart()
+            val late = vault.expect(anna(), Secret("late"), PasswordVault.BY_PAGE)
+            assertEquals(PwCode.STORE_UNREADABLE, codeOf { save("two") })
+            vault.clearUnreadable()
+            assertNull(file.bytes)
+            assertTrue(crypto.states.isEmpty())
+            assertFalse(crypto.hasListKey)
+            assertTrue("the old list may go, and is never imported", vault.oldClearPending())
+            assertEquals(PwCode.OFFER_GONE, codeOf { vault.put(late) })
+            assertTrue(vault.never().isEmpty())
+            save("two")
+            restart()
+            assertEquals("two", word(vault.list().single().id))
+            vault.clear(vault.summary().rev)
+        }
+    }
+
+    @Test fun deletingAnUnreadableStoreLooksAtTheFileAndNotAtTheCachedList() {
+        save("one")
+        assertEquals(1, vault.list().size)
+        file.bytes = byteArrayOf(9, 9, 9)
+        vault.clearUnreadable()
+        assertNull(file.bytes)
+        assertTrue(vault.list().isEmpty())
+    }
+
+    @Test fun aStoreThatOpensOrIsOnlyBusyIsNeverDeletedAsUnreadable() {
+        val id = save("one").id
+        val before = file.bytes!!.clone()
+        val changes = mutableListOf<Long>()
+        vault = PasswordVault(file, crypto, { clock }) { changes += it }
+        crypto.busy = true
+        assertEquals(PwCode.BUSY, codeOf { vault.clearUnreadable() })
+        assertTrue(changes.isEmpty())
+        crypto.busy = false
+        assertEquals(PwCode.CLEAR_CHANGED, codeOf { vault.clearUnreadable() })
+        assertEquals("the page reads again", listOf(vault.summary().rev), changes)
+        assertArrayEquals(before, file.bytes)
+        assertFalse(file.oldClearing || file.oldCleared)
+        assertEquals("one", word(id))
+    }
+
+    @Test fun anUnfinishedDeletionOfAnUnreadableStoreIsFinishedLikeAClear() {
+        file.bytes = byteArrayOf(9, 9, 9)
+        file.finishFails = true
+        assertEquals(PwCode.WRITE_FAILED, codeOf { vault.clearUnreadable() })
+        assertNull(file.bytes)
+        file.finishFails = false
+        save("new")
+        assertTrue(vault.oldClearPending())
+        assertEquals(1, vault.list().size)
+    }
+
     @Test fun theRevisionGoesOnAfterAClear() {
         save("one")
         val before = vault.summary().rev

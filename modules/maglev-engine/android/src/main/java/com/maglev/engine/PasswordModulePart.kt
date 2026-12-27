@@ -74,6 +74,7 @@ internal fun ModuleDefinitionBuilder.passwordListFunctions(context: () -> Contex
     AsyncFunction("passwordsClear") { revision: Double, promise: Promise -> reply(context(), promise) {
         clear(checkedRevision(revision))
     } }
+    AsyncFunction("passwordsClearUnreadable") { promise: Promise -> reply(context(), promise) { clearUnreadable(); null } }
     AsyncFunction("passwordsFinishClearReview") { revision: Double, promise: Promise -> reply(context(), promise) {
         finishClearReview(checkedRevision(revision))
         null

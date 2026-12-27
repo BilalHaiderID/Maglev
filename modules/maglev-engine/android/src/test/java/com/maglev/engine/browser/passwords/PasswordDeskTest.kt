@@ -967,8 +967,40 @@ class PasswordDeskTest {
         store.bytes = byteArrayOf(1, 2, 3)
         crypto.screenLock = false
         val status = desk.status(true)
-        assertEquals(PwCode.NO_SCREEN_LOCK.wire, status["whyNot"])
+        assertEquals("a screen lock would not help", PwCode.STORE_UNREADABLE.wire, status["whyNot"])
         assertEquals(false, status["oldClearSavedKnown"])
+    }
+
+    @Test fun anUnreadableStoreIsDeletedAfterTheUnlockAndAlsoWithNoScreenLock() = run {
+        store.bytes = byteArrayOf(1, 2, 3)
+        during = { fail(PwCode.UNLOCK_CANCELLED) }
+        assertEquals(PwCode.UNLOCK_CANCELLED, code { desk.clearUnreadable() })
+        assertNotNull(store.bytes)
+        during = { crypto.fresh = true }
+        desk.clearUnreadable()
+        assertNull(store.bytes)
+        assertEquals(listOf(UnlockFor.DELETE_ALL, UnlockFor.DELETE_ALL), whys)
+        assertEquals(true, desk.status(true)["canSave"])
+        assertEquals(true, desk.status(true)["oldClearPending"])
+
+        store.bytes = byteArrayOf(1, 2, 3)
+        crypto.screenLock = false
+        val noLock = PasswordVault(store, crypto)
+        reopenedDesk(noLock).clearUnreadable()
+        assertNull(store.bytes)
+        assertEquals(PwCode.NO_SCREEN_LOCK.wire, reopenedDesk(noLock).status(true)["whyNot"])
+    }
+
+    @Test fun aStoreThatOpensAgainDuringTheUnlockIsKept() = run {
+        PasswordVault(store, crypto).add(Account(shop, null, "anna"), Secret("synthetic"))
+        val good = store.bytes!!
+        store.bytes = byteArrayOf(1, 2, 3)
+        assertEquals(PwCode.STORE_UNREADABLE.wire, desk.status(true)["whyNot"])
+        during = { store.bytes = good; crypto.fresh = true }
+        assertEquals(PwCode.CLEAR_CHANGED, code { desk.clearUnreadable() })
+        assertArrayEquals(good, store.bytes)
+        assertFalse(store.oldClearing)
+        assertEquals(1, desk.status(true)["saved"])
     }
 
     @Test fun clearDoesNotDiscardTheStoreIfItsMigrationMarkerCannotBeWritten() = run {
