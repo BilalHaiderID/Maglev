@@ -707,13 +707,15 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     check('the card never looks at private browsing on the main thread, because a phone without profiles keeps it in a file',
       card.split('LinkSignIn.heldBack(app)').slice(0, -1).every((before) => before.lastIndexOf('worker.execute {') > Math.max(before.lastIndexOf('\n    fun '), before.lastIndexOf('\n    private fun '))));
     check('the card reads without your account while private browsing is open, and so does a read it hands on then',
-      /val how = modeFor\(mode, LinkSignIn\.heldBack\(app\)\)/.test(card) && !/VideoSites\.read(?:Playlist)?\([^\n]*, mode\)/.test(card) &&
+      /val privateRead = LinkSignIn\.heldBack\(app\)\s*val how = modeFor\(mode, privateRead\)/.test(card) && !/VideoSites\.read(?:Playlist)?\([^\n]*, mode\)/.test(card) &&
+      /VideoSites\.readPlaylist\(app, link, 1, h, how\)/.test(card) && /VideoSites\.read\(app, link, h, fresh, null, how, privateRead = privateRead\)/.test(card) &&
       /if \(noSession\) VideoSites\.leaveAccountOut\(cardHolder\)\s*VideoSites\.handOver\(cardHolder, holderOf\(id\)\)/.test(jobs) &&
       /if \(held\) VideoSites\.leaveAccountOut\(h\)\s*if \(VideoSites\.handOver\(h, options\)\)/.test(card) &&
       /if \(read\.mode != SIGN_IN_AUTO \|\| read\.accountOut\) throw e/.test(read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/VideoSites.kt')));
     check('every screen the card opens on the link is told that private browsing was open',
       !/host\.launch\("maglev:\/\/(?:download-options|choose-videos)/.test(card) && (card.match(/launchLink\("(?:download-options|choose-videos)"/g) ?? []).length === 5 &&
-      /val held = LinkSignIn\.heldBack\(app\)\s*ui\.post \{ if \(!host\.gone\(\)\) host\.launch\("maglev:\/\/\$screen\?url=" \+ Uri\.encode\(link\) \+ more\(held\) \+ VideoJobs\.privateParam\(held\), link\) \}/.test(card));
+      /launchLink\("download-options", link, keepPrivate = completed\?\.privateRead == true\)/.test(card) &&
+      /val held = keepPrivate \|\| LinkSignIn\.heldBack\(app\)\s*ui\.post \{ if \(!host\.gone\(\)\) host\.launch\("maglev:\/\/\$screen\?url=" \+ Uri\.encode\(link\) \+ more\(held\) \+ VideoJobs\.privateParam\(held\), link\) \}/.test(card));
     check('a video, a sound and a post saved by a private job keep their site out of Stats, and remember a read made with your account',
       (jobs.match(/noSite = hidden, account = account/g) ?? []).length === 3 && /val hidden = j\.optBoolean\("noSession"\)/.test(jobs) &&
       /if \(j\.optBoolean\("noSession"\)\) privatePostSpec\(/.test(jobs) && /if \(noSession\) privatePostSpec\(/.test(card));
