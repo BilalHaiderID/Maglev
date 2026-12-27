@@ -1,6 +1,7 @@
 package com.maglev.engine.videosites.signin
 
 import android.content.Context
+import com.maglev.engine.videosites.VideoSites
 import com.maglev.engine.videosites.VideoWork
 import org.json.JSONArray
 import org.json.JSONObject
@@ -103,6 +104,7 @@ object SignInGrants {
 
     /** Park existing consent without letting an ended queue use it. Site and queue revocations still remove it. */
     fun parkQueue(c: Context, queueId: String) = synchronized(SignInFiles.lock) {
+        VideoSites.listAnswers.drop(queueId)
         val items = read(c)
         val active = items.filter { it.optString("queue") == queueId && it.optBoolean("active", true) }
         if (active.isNotEmpty()) {
@@ -131,6 +133,7 @@ object SignInGrants {
     internal fun revokeLocked(c: Context, site: String) {
         generation = java.util.UUID.randomUUID().toString()
         SignInFiles.invalidateReadGeneration()
+        VideoSites.listAnswers.clear()
         val items = read(c)
         val kept = items.filter { it.optString("site") != site }
         if (kept.size != items.size) write(c, kept)
@@ -145,6 +148,7 @@ object SignInGrants {
      * Returns whether there was one.
      */
     fun revokeQueue(c: Context, queueId: String): Boolean = synchronized(SignInFiles.lock) {
+        VideoSites.listAnswers.drop(queueId)
         val items = read(c)
         val kept = items.filter { it.optString("queue") != queueId }
         if (kept.size != items.size) {

@@ -32,6 +32,35 @@ class CompletedPrivateOptionsTest {
         assertNotNull(pending.take(replacement, url, true, 303))
     }
 
+    @Test fun aPrivateListReadsItsPostOnceUntilSomethingEndsIt() {
+        var open = true
+        val lists = VideoSites.ListAnswers({ generation }, { "post" }, { open })
+        fun ticket(list: String = "q", link: String = url) = requireNotNull(lists.ticket(list, link))
+        lists.keep(ticket(), answer, 100)
+        assertSame(answer, lists.find(ticket(), 200)?.answer)
+        assertNull(lists.find(ticket(link = "https://example.test/other"), 200))
+        assertNull(lists.find(ticket(list = "other"), 200))
+        assertNull(lists.find(ticket(), 100L + VideoSites.FRESH_MS))
+        // Another list ending leaves it alone.
+        lists.drop("other")
+        assertNotNull(lists.find(ticket(), 200))
+        // Its own end, the account taken back and private browsing closing each drop it, also for a read still running.
+        for (end in listOf({ lists.drop("q") }, { lists.clear() }, { generation++; Unit })) {
+            lists.keep(ticket(), answer, 100)
+            val running = ticket()
+            end()
+            assertNull(lists.find(ticket(), 200))
+            lists.keep(running, answer, 150)
+            assertNull(lists.find(ticket(), 200))
+        }
+        open = false
+        assertNull(lists.ticket("q", url))
+        open = true
+        // Links that need cookies kept elsewhere are read again.
+        lists.keep(ticket(), VideoSites.Answer("{}", answer.signIn, keepsCookies = true), 100)
+        assertNull(lists.find(ticket(), 200))
+    }
+
     @Test fun publicOtherPageExpiredAndCancelledClaimsCannotReuseTheAnswer() {
         assertNull(pending.take(issue(), url, false, 300))
         assertNull(pending.take(issue(), "https://example.test/other", true, 300))

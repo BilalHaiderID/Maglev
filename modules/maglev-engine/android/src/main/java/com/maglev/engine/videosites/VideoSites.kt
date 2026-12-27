@@ -2,6 +2,7 @@ package com.maglev.engine.videosites
 
 import android.content.Context
 import android.util.Log
+import com.maglev.engine.browser.PrivateProfiles
 import com.maglev.engine.share.LinkSignIn
 import com.maglev.engine.util.OwnNetwork
 import com.maglev.engine.videosites.signin.Cookie
@@ -132,6 +133,53 @@ object VideoSites {
             cards.clear()
         }
     }
+
+    /**
+     * The last answer of each private list, so the photos of one post are not each read again with your account: every such
+     * read is one more your account is seen making. In memory only and for that list and link alone. It goes when the list
+     * ends, when the account choice behind it is taken back, and when private browsing closes; an answer still on its way
+     * then is not kept either. Without private browsing open nothing is kept, and each photo is read by itself.
+     */
+    internal class ListAnswers(
+        private val currentGeneration: () -> Long = SignInFiles::readCacheGeneration,
+        private val currentPostGeneration: () -> String = SignInGrants::postGeneration,
+        private val privateOpen: () -> Boolean = { PrivateProfiles.anyOpen() || PrivateMarker.anyOpen() },
+    ) {
+        internal class Ticket(val list: String, val url: String, val drops: Long, val generation: Long, val postGeneration: String)
+        internal class Entry(val ticket: Ticket, val answer: Answer, val readAt: Long)
+        private val kept = LinkedHashMap<String, Entry>()
+        private var drops = 0L
+
+        /** Taken before a read of [url] for [list]; null while private browsing is closed. The count is read first, so a close after the look still counts. */
+        fun ticket(list: String, url: String): Ticket? {
+            val ticket = synchronized(this) { Ticket(list, url, drops, currentGeneration(), currentPostGeneration()) }
+            return ticket.takeIf { privateOpen() }
+        }
+
+        private fun valid(t: Ticket): Boolean = t.generation == currentGeneration() && t.postGeneration == currentPostGeneration()
+
+        @Synchronized fun find(ticket: Ticket, now: Long): Entry? =
+            kept[ticket.list]?.takeIf { it.ticket.url == ticket.url && valid(it.ticket) && now - it.readAt in 0 until FRESH_MS }
+
+        @Synchronized fun keep(ticket: Ticket, answer: Answer, now: Long) {
+            if (ticket.drops != drops || !valid(ticket) || answer.keepsCookies) return
+            kept.remove(ticket.list)
+            if (kept.size >= 4) kept.remove(kept.keys.first())
+            kept[ticket.list] = Entry(ticket, answer, now)
+        }
+
+        @Synchronized fun drop(list: String) {
+            drops++
+            kept.remove(list)
+        }
+
+        @Synchronized fun clear() {
+            drops++
+            kept.clear()
+        }
+    }
+
+    internal val listAnswers = ListAnswers()
 
     /** What a read with your account sent. [cookies] are what [classify] scrubs out of yt-dlp's text. */
     class AccountUse(val site: String, val source: SignInSource, val cookies: List<Cookie>)
@@ -814,6 +862,8 @@ object VideoSites {
         }
         val key = joinKey(clean, mode, queueId, startSource) + (if (memoryOnly) "\u0000private" else "") +
             (accountGeneration?.let { "\u0000account-$it" } ?: "")
+        // Only a post's own link: a video in it is read by its place, once.
+        val listTicket = queueId?.takeIf { memoryOnly && mode == SIGN_IN_AUTO && VideoHosts.photoPosition(clean) == null }?.let { listAnswers.ticket(it, clean) }
         val read: Read
         val explicitGeneration: Long?
         val starts: Boolean
@@ -849,7 +899,9 @@ object VideoSites {
                     privateReadAt.set(grant.readAt)
                     Answer(completedAnswer.json, completedAnswer.signIn.copy(explicit = true, postGeneration = grant.postGeneration), completedAnswer.keepsCookies)
                 } else if (!handed && !restartWithAccount && !fresh && mode != SIGN_IN_ON) {
-                    if (memoryOnly && mode != SIGN_IN_OFF) null else cachedAnswer(context, clean, mode)
+                    if (memoryOnly && mode != SIGN_IN_OFF) {
+                        listTicket?.let { listAnswers.find(it, System.currentTimeMillis()) }?.let { privateReadAt.set(it.readAt); it.answer }
+                    } else cachedAnswer(context, clean, mode)
                 } else null
                 val running = when {
                     handed -> readsByHolder[holder]
@@ -925,6 +977,7 @@ object VideoSites {
                         explicitGeneration?.let { it != SignInFiles.readCacheGeneration() } == true))) {
                 throw VideoSitesException(CANCELLED, "Stopped.")
             }
+            listTicket?.let { listAnswers.keep(it, answer, System.currentTimeMillis()) }
             if (answer.signIn.used && (explicitGeneration != null || (memoryOnly && mode == SIGN_IN_ON))) {
                 return Answer(answer.json, answer.signIn.copy(explicit = explicitGeneration != null, postGeneration = read.postGeneration), answer.keepsCookies)
             }
@@ -1706,6 +1759,7 @@ object VideoSites {
             offAnswers.clear()
             completedPrivateAnswers.clear()
         }
+        listAnswers.clear()
         try {
             cacheDir(context).listFiles()?.forEach { it.delete() }
         } catch (t: Throwable) {
