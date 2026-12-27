@@ -690,6 +690,22 @@ async function phoneChecks(outDir) {
       if (metrics.width > width || metrics.header > 76 || metrics.actions !== 1) fail(tag + ': compact header and single primary action');
       if (metrics.download > (zoom === 1 ? 600 : 800) || (zoom === 1 && metrics.height > 3000)) fail(tag + ': too much initial scrolling');
       if (!metrics.tap || !metrics.hamburger || !metrics.languageFirst) fail(tag + ': header controls too small or in wrong order');
+      // A tap directly on either icon belongs to the whole summary, even over the gallery.
+      await page.locator('.screen-nav').evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+      for (const menu of ['.menu', '.lang-menu']) {
+        const icon = await page.locator(menu + ' summary svg').boundingBox();
+        const x = icon.x + icon.width / 2, y = icon.y + icon.height / 2;
+        if (!await page.locator(menu + ' summary').evaluate((el, [x, y]) => document.elementFromPoint(x, y) === el, [x, y]))
+          fail(tag + ': icon intercepts taps on ' + menu);
+        await page.touchscreen.tap(x, y);
+        const first = page.locator(menu + ' nav a').first();
+        if (!await first.isVisible() || await page.locator('.top details[open]').count() !== 1)
+          fail(tag + ': tap did not open just ' + menu);
+        await first.click({ trial: true, timeout: 2000 });
+      }
+      await page.locator('.lang-menu summary').tap();
+      if (await page.locator('.top details[open]').count()) fail(tag + ': second tap did not close language menu');
+      await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
       const source = readLocale(locale.slice(1) || 'en');
       const strings = source.strings || source;
       await checkHeroProof(page, tag, strings, downloads);
@@ -874,9 +890,22 @@ async function phoneChecks(outDir) {
           // Touch after using a keyboard shortcut must move both the image and keyboard target.
           const session = await page.context().newCDPSession(page);
           const area = await picked.boundingBox();
-          const touch = (type, x) => session.send('Input.dispatchTouchEvent', {
-            type, touchPoints: x ? [{ x, y: area.y + 90 }] : [],
+          const touch = (type, x, y = area.y + 90) => session.send('Input.dispatchTouchEvent', {
+            type, touchPoints: x == null ? [] : [{ x, y }],
           });
+          // A vertical swipe over the screenshots should scroll the page, not the tilted previews.
+          const top = await page.evaluate(() => window.scrollY);
+          await touch('touchStart', 180, area.y + 210);
+          for (let y = 194; y >= 98; y -= 16) {
+            await touch('touchMove', 180, area.y + y);
+            await page.waitForTimeout(26);
+          }
+          await page.waitForTimeout(120);
+          await touch('touchEnd');
+          if (!await picked.evaluate((a, start) => window.scrollY > start && a.parentElement.scrollTop === 0, top))
+            fail(tag + ': vertical swipe moved the gallery instead of the page');
+          await page.evaluate(y => window.scrollTo({ top: y, behavior: 'instant' }), top);
+          await checkShot('browser');
           await touch('touchStart', 266);
           for (let x = 250; x >= 74; x -= 16) {
             await touch('touchMove', x);
