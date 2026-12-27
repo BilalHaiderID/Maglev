@@ -1914,7 +1914,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const behindSwitcher = hiddenWhen(switcherOpen);
   const previewDocuments = new Map<Tab, string>();
   // Also while the list is closed: a tab is drawn as you leave it, because a hidden page can't be.
-  if (showPages && isOwner && tabsState && prefs.saveHistory && !prefs.privateBrowsing) {
+  if (isOwner && tabsState && prefs.saveHistory && !prefs.privateBrowsing) {
     for (const item of liveTabs(tabsState)) {
       const document = previewDocument(item, getData(item.id), !signInForTab(item.id));
       if (document) previewDocuments.set(item, document);

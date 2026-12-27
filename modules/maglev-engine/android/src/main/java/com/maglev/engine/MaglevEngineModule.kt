@@ -306,7 +306,6 @@ class MaglevEngineModule : Module() {
         // The launcher icon switch waits until the app is out of sight.
         OnActivityEntersBackground {
             AppUpdater.inForeground = false
-            MaglevBrowserView.hideThumbnails()
             Passwords.front(false)
             EngineHost.onBackground()
             FilterStore.leftScreen()
@@ -1034,6 +1033,7 @@ class MaglevEngineModule : Module() {
             if (c == null) {
                 promise.resolve(Json.failure("ENGINE_UNAVAILABLE", "Module is not attached"))
             } else {
+                MaglevBrowserView.hideThumbnails()
                 BrowserData.clear(c, null, options["cookies"] == true, options["cache"] == true) { promise.resolve(mapOf("ok" to true)) }
             }
         }

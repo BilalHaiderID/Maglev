@@ -249,7 +249,7 @@ check('both sniff listeners require the current reply channel and document',
 check('one identity accompanies page, tray and playback deliveries including same-address loads',
   (view.match(/"documentId" to documentId/g) ?? []).length === 3 &&
   /documentId = java.util.UUID.randomUUID/.test(block(view, /private fun newNonce\(/)) &&
-  (wrapper.match(/documentId\?: string/g) ?? []).length === 3);
+  (wrapper.replace(/^type ThumbnailProps = .*$/m, '').match(/documentId\?: string/g) ?? []).length === 3);
 check('main scan rejects an outgoing DOM before updating page headers',
   /PageScan.parse\(json, page, docUrl\) \?: return[\s\S]*tracker.setPageUserAgents/.test(view));
 check('the document url is tracked from onPageStarted', /pageState = pageState\.starts\(pageHost, url, privateMode\)/.test(block(view, /override fun onPageStarted\(/)));

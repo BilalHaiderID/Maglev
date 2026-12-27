@@ -66,10 +66,11 @@ internal object TabPictures {
     private var app: Context? = null
 
     private val memory = object : ComponentCallbacks2 {
-        // Going to another app hides the UI and is not a shortage by itself.
+        // Going to another app sends UI_HIDDEN and BACKGROUND too, and is not a shortage by itself.
+        @Suppress("DEPRECATION")
         override fun onTrimMemory(level: Int) {
-            @Suppress("DEPRECATION")
-            val short = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+            val short = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW until ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
             if (short) MaglevBrowserView.hideThumbnails()
         }
         @Suppress("OVERRIDE_DEPRECATION")

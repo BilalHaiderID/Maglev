@@ -136,7 +136,10 @@ console.log('tab pictures');
   check('the page itself is never asked or judged',
     !/addWebMessageListener|addJavaScriptOnEvent|evaluateJavascript|getCookie|cookieManager/.test(capture + drawing));
   check('private and sign-in tabs never have a picture', drawing.includes('!fromPrivate()') && drawing.includes('mediaInspection') && drawing.includes('privateSession == null'));
-  check('only the document the tab shows', drawing.includes('document == documentId') && drawing.includes('!navigationPending') && drawing.includes('pageCommitted'));
+  check('only the document the tab shows', drawing.includes('document == documentId') && drawing.includes('pageCommitted') && drawing.includes('sameDocument(view.url, docUrl)'));
+  check('a page still loading has a picture too', !/navigationPending|loading/.test(drawing));
+  check('going to another app keeps the pictures', !/OnActivityEntersBackground \{[\s\S]{1,300}hideThumbnails/.test(mod) && !drawing.includes('inForeground'));
+  check('clearing cookies or cache drops them', /AsyncFunction\("clearBrowserData"\)[\s\S]{1,500}hideThumbnails\(\)/.test(mod));
   // A hidden WebView is paused and draws nothing, so asking it leaves an empty card.
   check('only the tab in front is asked', view.includes('active && TabThumbnailView.wanted(previewDocument)'));
   check('a tab is drawn before it is paused', /thumbnail\.leave\(webView, previewDocument\)\s*webView\.onPause\(\)/.test(pn));

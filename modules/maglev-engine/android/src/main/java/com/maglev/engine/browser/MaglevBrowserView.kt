@@ -553,10 +553,10 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
     /** Any page of a normal tab. Private tabs and Maglev's sign-in tabs never have a picture. */
     private fun previewable(view: WebView, document: String): Boolean =
-        !destroyed && view === webView && tabId.isNotEmpty() && AppUpdater.inForeground && document.isNotEmpty() &&
+        !destroyed && view === webView && tabId.isNotEmpty() && document.isNotEmpty() &&
             document == previewDocument && document == documentId && mediaInspection && !fromPrivate() &&
             privateSession == null && documentSession == null && !privateRefused && !pageForgotten &&
-            pageCommitted && !navigationPending && !loadFailed && sslRefusedUrl == null && sameDocument(view.url, docUrl)
+            pageCommitted && !loadFailed && sslRefusedUrl == null && sameDocument(view.url, docUrl)
 
     /** Only the tab in front can be drawn. The others keep the picture from when they were. */
     private fun requestThumbnail() {
@@ -796,14 +796,12 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             pageCallbacks.begin(url)
             mainRequests.expect(url)
         }
-        thumbnail.cancel()
         siteCookies.begin(url)
         archiveHandoff.clear()
     }
 
     /** Never let a queued rewrite or HTTP fallback replace a newer user navigation. */
     private fun postNavigation(url: String, load: () -> Unit) {
-        thumbnail.cancel()
         archiveHandoff.clear()
         pageCallbacks.begin(url)
         val generation = pageCallbacks.generation
@@ -1210,6 +1208,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         } else if (!pausePending) {
             // First load not finished: pause after onPageFinished, or after FIRST_LOAD_PAUSE_MS at the latest.
             pausePending = true
+            thumbnail.leave(webView, previewDocument)
             mainHandler.postDelayed({ if (pausePending && !destroyed && !active) pauseNow() }, FIRST_LOAD_PAUSE_MS)
         }
     }
@@ -2154,7 +2153,6 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     // region Page state
 
     private fun newNonce(): String {
-        thumbnail.cancel()
         inspections.clear()
         declarations.clear()
         playing.clear()
@@ -3432,7 +3430,6 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
                 return scheme != "http" && scheme != "https" && uri.toString() != "about:blank"
             }
             if (!request.isRedirect || !httpAuth.carry(uri.toString())) cancelHttpAuth(jump = !request.isRedirect)
-            thumbnail.cancel()
             archiveHandoff.clear()
             redirectInFlight = request.isRedirect
             redirectTarget = if (request.isRedirect) uri.toString() else null
@@ -3799,12 +3796,14 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
                 scan()
             }
             emitPage()
+            // An open tab list may hold the page as it was halfway through loading.
+            thumbnail.cancel()
+            requestThumbnail()
             askAgain(retry)
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
             val retry = if (currentView(view)) httpAuth.committed(url, mainRequestUrl, !HttpAuthRules.sameAddress(sslRefusedUrl, url)) else null
-            if (currentView(view)) thumbnail.cancel()
             updateVisitedHistory(view, url, isReload)
             // The attachment request may own the navigation slot even though the old document stayed visible.
             if (currentView(view) && !isReload && url != null) offerInterruptedDownload(view, url)
@@ -3895,7 +3894,6 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-            if (currentView(view)) thumbnail.discard()
             mainHandler.post { recreateAfterCrash(view) }
             return true
         }
@@ -4210,7 +4208,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         }
 
         internal fun thumbnailFor(tab: String, document: String, address: String): Bitmap? =
-            if (tab.isEmpty() || !AppUpdater.inForeground) null else TabPictures.find(tab, document, address)
+            if (tab.isEmpty()) null else TabPictures.find(tab, document, address)
 
         /** Drops every kept picture and stops the ones being drawn. Any thread. */
         internal fun hideThumbnails() {
