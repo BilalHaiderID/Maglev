@@ -514,9 +514,12 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
     };
   }, []);
   const [streamItem, setStreamItem] = useState<SelectedStream | null>(null);
+  const blockedPage = data.blockedPage;
+  const loadError = blockedPage ? null : data.loadError;
+  const pageCovered = !!data.crashed || (hasPage && (!!blockedPage || !!loadError));
   // A one-line "Maglev found N files" note, once per page, until the tray opens or a few seconds pass. With the
   // Found button on screen, which shows the count, screen readers hear the sentence and nothing is drawn.
-  const note = foundNote(prefs);
+  const note = pageCovered ? null : foundNote(prefs);
   const [hintTab, setHintTab] = useState<string | null>(null);
   const hintShown = note === 'shown' && hintTab === activeId && data.hint === 'shown' && foundCount > 0 && !trayOpen;
   const pageLoading = page?.loading === true;
@@ -1773,7 +1776,6 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   };
 
   // The blocked page's ways out. Go back returns to the page before, or to the start page when there is none.
-  const blockedPage = data.blockedPage;
   const leaveBlockedPage = () => {
     haptic('tap');
     const id = activeIdRef.current;
@@ -1797,7 +1799,6 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   };
 
   // A page that never loaded: Try again loads it once more, Go back leaves like the blocked page does.
-  const loadError = data.blockedPage ? null : data.loadError;
   const leaveLoadError = () => {
     haptic('tap');
     const id = activeIdRef.current;
@@ -1927,8 +1928,6 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
       if (document) previewDocuments.set(item, document);
     }
   }
-  // These notices cover the whole page. The Found button is drawn over them, so it stays.
-  const pageCovered = !!data.crashed || (hasPage && (!!blockedPage || !!loadError));
 
   return (
     <SafeAreaView style={styles.root} edges={inTab ? ['top', 'left', 'right'] : ['top', 'left', 'right', 'bottom']}>
@@ -2223,7 +2222,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
             />
           </View>
         ) : null}
-        {hasPage ? (
+        {hasPage && !pageCovered ? (
           <View style={styles.overlay} pointerEvents="box-none">
             <FilesButton
               found={foundCount}
