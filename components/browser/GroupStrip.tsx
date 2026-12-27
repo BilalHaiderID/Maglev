@@ -235,7 +235,7 @@ export function GroupStrip({
                   </View>
                   {canClose ? (
                     <View pointerEvents="none" testID="group-strip-close" style={s.close}>
-                      <PixelIcon name="close" size={16} color={colors.onAccent} />
+                      <PixelIcon name="close" size={16} color={colors.textMuted} />
                     </View>
                   ) : null}
                 </>
@@ -269,7 +269,7 @@ export function GroupStrip({
           </View>
         );
       })}
-      <IconButton icon="plus" accessibilityLabel={G.newTabInLabel(group.name)} onPress={onNewTab} />
+      <IconButton icon="plus" color={colors.textFaint} accessibilityLabel={G.newTabInLabel(group.name)} onPress={onNewTab} />
     </View>
   );
 }
@@ -303,10 +303,11 @@ const makeStyles = (c: ThemeColors) =>
       width: spacing.huge, height: spacing.huge, alignItems: 'center', justifyContent: 'center',
       borderWidth: 1, borderRadius: radius.md, borderColor: c.border, backgroundColor: c.surface,
     },
-    selected: { borderWidth: 2, borderColor: c.accent },
+    // The tab bar's filled shape in grey. Lime stays with the tab bar right below.
+    selected: { backgroundColor: c.border },
     close: {
       position: 'absolute', top: 0, end: 0, width: 18, height: 18, borderRadius: radius.sm,
-      alignItems: 'center', justifyContent: 'center', backgroundColor: c.accent,
+      alignItems: 'center', justifyContent: 'center', backgroundColor: c.surfaceRaised, borderWidth: 1, borderColor: c.border,
     },
     iconTarget: { width: ICON_TARGET, height: ICON_TARGET, alignItems: 'center', justifyContent: 'center' },
     groupButton: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: touch.min, maxWidth: 120, paddingHorizontal: spacing.sm },
@@ -315,6 +316,6 @@ const makeStyles = (c: ThemeColors) =>
     chips: { alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.xs },
     chipTarget: { minWidth: touch.min, minHeight: touch.min, alignItems: 'center', justifyContent: 'center' },
     chip: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radius.sm, borderWidth: 1, borderColor: c.border },
-    chipActive: { borderColor: c.accent },
+    chipActive: { backgroundColor: c.border },
     chipText: { ...type.mono, fontSize: type.size.sm, color: c.textMuted },
   });
