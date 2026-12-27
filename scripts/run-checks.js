@@ -256,6 +256,11 @@ test-sources-feeds|search,feeds|ShowRSS, DistroWatch and the trusted-uploader fi
 test-sources-anime-adult-games|search|acgrip and u3c3 providers.
 test-ux-027|updates,ui|Add torrent hands a plain web link to Add a link, which runs Get info once.
 test-browser-tab-icons|browser|Tab icons use only icons already received from ordinary pages.
+test-browser-group-grid|browser|Group preview cards keep tab actions and drag reordering.
+test-browser-tab-library|browser|Keep closed groups in memory and move a selection without mixing private and normal tabs.
+test-browser-tab-overview|browser|Search and reopen groups without losing the working tab list.
+test-browser-tab-selection|browser|Select, close and group eligible tabs without mixing private and regular tabs.
+test-browser-tab-previews|browser|Only eligible live documents request previews, with local site icons respecting privacy settings.
 test-browser-tab-rows|browser|Tabs, groups and history show site icons with a local fallback.
 test-browser-group-strip|browser|Optional tab icons, selection, closing and scrolling in a group.
 test-browser-tabs-native|browser,engine|Browser tabs, link menu, pop-ups and redirects in the Kotlin source.

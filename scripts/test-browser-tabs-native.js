@@ -132,4 +132,34 @@ for (const c of ['followRedirect', 'openApp']) check(`AsyncFunction ${c}`, new R
 check('popupAllowHosts and popupBlockHosts matched by suffix (PopupRules.hostListed)', /h\.endsWith\(".\$n"\)/.test(host) && /hostListed\(host, popupAllowHosts\)/.test(view) && /hostListed\(host, popupBlockHosts\)/.test(view));
 
 if (failed) { console.error(`\n${failed} check(s) failed`); process.exit(1); }
+
+
+console.log('tab pictures');
+{
+  const capture = read(`${base}/browser/PageThumbnail.kt`);
+  const drawing = body('previewable');
+  check('the page itself is never asked or judged',
+    !/addWebMessageListener|addJavaScriptOnEvent|evaluateJavascript|getCookie|cookieManager/.test(capture + drawing));
+  check('private and sign-in tabs never have a picture', drawing.includes('!fromPrivate()') && drawing.includes('mediaInspection') && drawing.includes('privateSession == null'));
+  check('only the document the tab shows', drawing.includes('document == documentId') && drawing.includes('pageCommitted') && drawing.includes('sameDocument(view.url, docUrl)'));
+  check('a page still loading has a picture too', !/navigationPending|loading/.test(drawing));
+  check('going to another app keeps the pictures', !/OnActivityEntersBackground \{[\s\S]{1,300}hideThumbnails/.test(mod) && !drawing.includes('inForeground'));
+  check('clearing cookies or cache drops them', /AsyncFunction\("clearBrowserData"\)[\s\S]{1,500}hideThumbnails\(\)/.test(mod));
+  // A hidden WebView is paused and draws nothing, so asking it leaves an empty card.
+  check('only the tab in front is asked', view.includes('active && TabThumbnailView.wanted(previewDocument)'));
+  check('a page that came while its tab was hidden is drawn', view.includes('if (!active && TabPictures.find(tabId, previewDocument, "") == null) thumbnail.leave('));
+  check('a tab is drawn before it is paused', /thumbnail\.leave\(webView, previewDocument\)\s*webView\.onPause\(\)/.test(pn));
+  check('a frame that comes late is ignored', capture.includes('if (requestId == generation) draw('));
+  check('a page that finishes loading behind the tab list keeps its screen picture', capture.includes('if (copied.isNotEmpty()) return') && capture.includes('if (requested.isNotEmpty()) copied = ""'));
+  check('a copy that comes late is ignored', capture.includes('if (asked == discards && eligible(view, document))'));
+  check('only the page itself is copied from the screen', /\.contains\(area\)\) return/.test(capture) && body('picturePage').includes('active && customView == null'));
+  check('an unloaded tab keeps its picture', /thumbnail\.cancel\(\)/.test(body('tearDown')) && !/discard/.test(body('tearDown')));
+  check('a new page drops it', /override fun onPageStarted[\s\S]{1,160}thumbnail\.discard\(\)/.test(view));
+  check('closing the tab or clearing history drops it', mod.includes('TabPictures.retain(ids)') && /AsyncFunction\("clearTabStates"\)[\s\S]{1,120}hideThumbnails\(\)/.test(mod));
+}
+const pictures = read(`${base}/browser/TabPictures.kt`);
+check('pictures stay in memory and go when memory is short',
+  pictures.includes('registerComponentCallbacks') && pictures.includes('unregisterComponentCallbacks') &&
+  /if \(short\) MaglevBrowserView\.hideThumbnails\(\)/.test(pictures) && !/\bFile\b|OutputStream|\.compress\(|Log\./.test(pictures));
+if (failed) process.exit(1);
 console.log('\nall browser tabs native checks passed');

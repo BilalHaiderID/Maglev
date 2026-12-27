@@ -103,7 +103,7 @@ import { clearNormalSite, clearPrivateSite } from '../utils/browser/privateHosts
 import { buildMediaMenu, hasMenu, parseMediaHit, type MediaHit } from '../utils/browser/mediaHit';
 import { flushTabs, recordVisit } from '../utils/history';
 import { isEmbeddedVideoPage, isPostLink, isReadableSiteUrl, isVideoPageUrl, videoSiteName } from '../utils/videoSites';
-import { activeGroup, activeTab, backTarget, getGroup, getTab, isBlank, liveTabs, nextGroupColor, swipeStrip, switcherEntries, type GroupMeta } from '../utils/browser/tabs';
+import { activeGroup, activeTab, backTarget, getGroup, getTab, isBlank, liveTabs, nextGroupColor, swipeStrip, switcherEntries, type Tab, type GroupMeta } from '../utils/browser/tabs';
 import * as popupsApi from '../utils/browser/popups';
 import { cookieSiteCovers, redirectSiteKey, setRedirectBlock, siteBlocking } from '../utils/browser/siteRules';
 import { clearSignedInBack, noteSignedInBack } from '../utils/signIn';
@@ -123,6 +123,7 @@ import {
   subscribeTabData,
   tabData,
   tabDataVersion,
+  previewDocument,
   updateFilesView,
   type TabData,
 } from '../utils/browser/tabData';
@@ -479,6 +480,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const [folderFor, setFolderFor] = useState<{ url: string; title: string } | null>(null);
   // Saving or removing a bookmark says at once which icons to keep.
   useSiteIcons(null, prefs.showSiteIcons);
+  const switcherBack = useRef<(() => void) | null>(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const stripHosts = useMemo(() => {
     if (!prefs.showSiteIcons || !group || group.private || prefs.privateBrowsing || !showPages || !isOwner || switcherOpen) return [];
@@ -512,9 +514,12 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
     };
   }, []);
   const [streamItem, setStreamItem] = useState<SelectedStream | null>(null);
+  const blockedPage = data.blockedPage;
+  const loadError = blockedPage ? null : data.loadError;
+  const pageCovered = !!data.crashed || (hasPage && (!!blockedPage || !!loadError));
   // A one-line "Maglev found N files" note, once per page, until the tray opens or a few seconds pass. With the
   // Found button on screen, which shows the count, screen readers hear the sentence and nothing is drawn.
-  const note = foundNote(prefs);
+  const note = pageCovered ? null : foundNote(prefs);
   const [hintTab, setHintTab] = useState<string | null>(null);
   const hintShown = note === 'shown' && hintTab === activeId && data.hint === 'shown' && foundCount > 0 && !trayOpen;
   const pageLoading = page?.loading === true;
@@ -866,30 +871,39 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
 
   // ---- tabs ----
   const closeWithUndo = useCallback(
-    (ids: string[] | 'all') => {
-      const u = ids === 'all' ? tabs.closeAll() : tabs.close(ids[0]);
-      if (!u) return;
+    (ids: string[] | 'all' | 'groups', onUndo?: () => void) => {
+      const u = ids === 'all' ? tabs.closeAll() : ids === 'groups' ? tabs.closeAllGroups() : tabs.close(ids[0]);
+      if (!u) return ids === 'all' ? tabs.ref.current?.tabs[0] : undefined;
       showNotice(
-        { message: ids === 'all' ? browserTabs.closedAll : browserTabs.closedTab, actionLabel: browserTabs.undo, onAction: () => tabs.undo(u) },
+        { message: ids === 'all' ? browserTabs.closedAll : ids === 'groups' ? browserTabs.closedGroups : browserTabs.closedTab, actionLabel: browserTabs.undo, onAction: () => { if (tabs.undo(u)) onUndo?.(); } },
         UNDO_MS,
       );
+      return u.replacement;
     },
     [tabs, showNotice],
   );
 
   const groupActions = useGroupActions(tabs, showNotice, UNDO_MS);
   /** A blank tab with the address field ready, in `groupId` when given ("+" on a group page or the strip). */
-  const newTabIn = useCallback((groupId: string | null) => {
-    const r = openTabChecked({ group: groupId });
-    if (r.result !== 'ok') return;
+  const newTabIn = useCallback((groupId: string | null, replacement?: Tab) => {
+    const current = tabs.ref.current;
+    const reuse = !groupId && replacement && current?.tabs.length === 1 && current.tabs[0] === replacement;
+    // Claim the blank before editing so Close all's Undo cannot remove it as untouched.
+    if (reuse) tabs.select(replacement.id);
+    else if (openTabChecked({ group: groupId }).result !== 'ok') return;
     setSwitcherOpen(false);
     haptic('select');
-    keepEditingOnSwitch.current = true;
+    keepEditingOnSwitch.current = !reuse;
     startEditing('');
-  }, [openTabChecked, startEditing]);
+  }, [openTabChecked, startEditing, tabs.ref, tabs.select]);
   const newTab = useCallback(() => newTabIn(null), [newTabIn]);
 
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
+  /** The page is still on the screen here, so its picture is taken before the list covers it. */
+  const openSwitcher = () => {
+    void view()?.picturePage();
+    setSwitcherOpen(true);
+  };
   const selectTab = useCallback(
     (id: string) => {
       setSwitcherOpen(false);
@@ -990,7 +1004,8 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
       return true;
     }
     if (switcherOpen) {
-      setSwitcherOpen(false);
+      if (switcherBack.current) switcherBack.current();
+      else setSwitcherOpen(false);
       return true;
     }
     if (linkTarget) {
@@ -1021,7 +1036,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
       else if (site) tabs.closeSignIn(site);
       return false;
     }
-    tabs.close(activeId);
+    tabs.close(activeId, { offerUndo: false });
     return true;
   }, [editing, leaveEditing, findOpen, closeFind, switcherOpen, linkTarget, mediaHit, prompt, popupDismiss, tabs, activeId, page?.canGoBack, view, patch]);
   useFocusEffect(
@@ -1761,7 +1776,6 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   };
 
   // The blocked page's ways out. Go back returns to the page before, or to the start page when there is none.
-  const blockedPage = data.blockedPage;
   const leaveBlockedPage = () => {
     haptic('tap');
     const id = activeIdRef.current;
@@ -1785,7 +1799,6 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   };
 
   // A page that never loaded: Try again loads it once more, Go back leaves like the blocked page does.
-  const loadError = data.blockedPage ? null : data.loadError;
   const leaveLoadError = () => {
     haptic('tap');
     const id = activeIdRef.current;
@@ -1907,8 +1920,14 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   // The tab list is drawn over the browser, not in a modal, so a screen reader would still reach the address bar and
   // the pages behind it. Hiding them while it is open keeps focus inside the list.
   const behindSwitcher = hiddenWhen(switcherOpen);
-  // These notices cover the whole page. The Found button is drawn over them, so it stays.
-  const pageCovered = !!data.crashed || (hasPage && (!!blockedPage || !!loadError));
+  const previewDocuments = new Map<Tab, string>();
+  // Also while the list is closed: a tab is drawn as you leave it, because a hidden page can't be.
+  if (isOwner && tabsState && prefs.saveHistory && !prefs.privateBrowsing) {
+    for (const item of liveTabs(tabsState)) {
+      const document = previewDocument(item, getData(item.id), !signInForTab(item.id));
+      if (document) previewDocuments.set(item, document);
+    }
+  }
 
   return (
     <SafeAreaView style={styles.root} edges={inTab ? ['top', 'left', 'right'] : ['top', 'left', 'right', 'bottom']}>
@@ -1990,13 +2009,13 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
         onSelect={selectFromSwipe}
         offset={swipeX}
         pageWidth={pageWidth}
-        onOpenSwitcher={() => setSwitcherOpen(true)}
+        onOpenSwitcher={openSwitcher}
         trailing={
           <>
             <Pressable
               onPress={() => {
                 haptic('select');
-                setSwitcherOpen(true);
+                openSwitcher();
               }}
               buttonRef={tabButtonRef}
               onLongPress={newTab}
@@ -2122,6 +2141,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
                     textZoom={prefs.browserTextZoom}
                     privateMode={prefs.privateBrowsing && !signInForTab(t.id)}
                     showSiteIcons={prefs.showSiteIcons}
+                    previewDocument={previewDocuments.get(t) ?? ''}
                     mediaInspection={!prefs.privateBrowsing && !signInForTab(t.id)}
                     popupPolicy={prefs.popupPolicy}
                     popupAllowHosts={prefs.popupAllowHosts}
@@ -2202,7 +2222,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
             />
           </View>
         ) : null}
-        {hasPage ? (
+        {hasPage && !pageCovered ? (
           <View style={styles.overlay} pointerEvents="box-none">
             <FilesButton
               found={foundCount}
@@ -2266,10 +2286,13 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
             returnFocusTo({ get current() { return stripButtonRef.current ?? tabButtonRef.current; } });
           }}
           activeId={activeId}
-          onSelect={selectTab}
+          onSelect={(id) => {
+            void view()?.picturePage();
+            selectTab(id);
+          }}
           onOpenGroup={() => {
             setSwitcherGroup(group.id);
-            setSwitcherOpen(true);
+            openSwitcher();
           }}
           onNewTab={() => newTabIn(group.id)}
         />
@@ -2565,13 +2588,18 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
         <TabSwitcher
           state={tabsState}
           entries={switcherEntries(tabsState)}
+          previewDocuments={previewDocuments}
           activeId={activeId}
           onSelect={selectTab}
-          onClose={(id) => closeWithUndo([id])}
-          onNewTab={(groupId) => newTabIn(groupId ?? null)}
-          onCloseAll={() => {
-            setSwitcherOpen(false);
-            closeWithUndo('all');
+          onClose={(id) => {
+            const current = tabs.ref.current;
+            if (current && getTab(current, id) === getTab(tabsState, id)) closeWithUndo([id]);
+          }}
+          onNewTab={(groupId, replacement) => newTabIn(groupId ?? null, replacement)}
+          backRef={switcherBack}
+          onCloseAll={(section, onUndo) => {
+            if (tabs.ref.current !== tabsState) return;
+            return closeWithUndo(section === 'groups' ? 'groups' : 'all', onUndo);
           }}
           onDismiss={closeSwitcher}
           initialGroup={switcherGroup}
