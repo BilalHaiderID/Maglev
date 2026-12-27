@@ -224,6 +224,29 @@ key for that row. This entry takes precedence until the database catches up, inc
 If neither store can record an outcome after preflight, keep the latest result pending and retry on a
 lifecycle change. Restart guarantees apply only to durable outcomes. Process death can lose pending writes.
 
+`SourceDurability` checks source-file admission separately from the retry journal. A check can report
+success only after storing its source serial and success time. The current serial is unchanged on a
+failed write, and the same candidate can be tried again. A failed source write cannot advance the
+legacy combined-manual time. The optimistic configuration reproduces the memory-only false credit.
+`CheckFinishes` assumes weak fairness of the completion step, regardless of whether storage succeeds.
+
+`SourceAutoChoice` checks that automatic foreground and native work wait for a known stored choice.
+A failed preferences read cannot authorize work while the saved choice is unknown or disabled.
+`SourcePrefsMerge` covers a setting change before a successful full-record read. Keep it in memory
+until there is a durable base to merge, so a session opt-out cannot overwrite a saved source serial.
+`SourceChoiceRecovery` checks that the pending on/off choice survives the next writable refresh without
+an unrelated setting change. Refresh completion is weakly fair when reading and writing are available.
+Foreground and native work use the refreshed choice, and reading identical source-record bytes reuses the
+parsed record. `SourceFinalAdmission` checks the serial known at the final durable read and the
+serial already applied in this process. A missing source cannot earn an unchanged result. A
+choice that commits with a manual source check also reaches the native scheduling decision
+without another preference read.
+`SourceCorruptRecovery` checks that malformed list preference bytes are preserved before an explicit choice or a
+verified manual source check repairs the record. An unreadable record cannot be repaired on that path. A repair must
+retain at least the highest trusted serial, and a same-serial check must restore the trusted file before claiming
+success. With no prior trusted choice, a manual source check leaves automatic checking off unless the user explicitly
+opted in.
+
 ### Rechecking a request and finishing a row
 
 `ListRecheck` covers one request after a connection change and one row completing during a foreground visit.

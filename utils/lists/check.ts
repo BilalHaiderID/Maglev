@@ -146,9 +146,11 @@ export interface ListDeps {
   knownSubtitles?: ReadonlySet<string>;
   net(): Promise<ListsNet | null>;
   rules(): NetRules;
-  appliedSerial(): number;
-  /** Stores and applies a verified file with a higher serial; returns how many sources changed. */
-  apply(file: SourcesFile): number;
+  appliedSerial(manual: boolean): number;
+  /** Stores a verified newer file. A null result means it no longer advances the durable or applied serial. */
+  apply(file: SourcesFile, manual: boolean): number | null;
+  /** Records a successful check only if this serial is still present on disk. */
+  recordSourcesCurrent(serial: number, manual: boolean): boolean;
   /** Runs the ad list update with the user's current addresses. */
   updateAdList(conditional: boolean, manual: boolean): Promise<AdUpdateOutcome>;
   dispatch(e: ListsEvent): ListsState;
@@ -205,10 +207,17 @@ async function checkSourcesHalf(d: ListDeps, allowed: () => boolean, manual: boo
   if (!signed) return { kind: 'rejected', why: 'signature' };
   const parsed = parseSourcesFile(got.body, d.known, d.knownSubtitles);
   if (!parsed.ok) return { kind: 'rejected', why: 'schema' };
-  const decision = serialDecision(parsed.file.serial, d.appliedSerial());
-  if (decision === 'rollback') return { kind: 'rejected', why: 'serial' };
-  if (decision === 'unchanged') return { kind: 'unchanged' };
-  return { kind: 'applied', changed: d.apply(parsed.file) };
+  try {
+    const decision = serialDecision(parsed.file.serial, d.appliedSerial(manual));
+    if (decision === 'rollback') return { kind: 'rejected', why: 'serial' };
+    if (decision === 'unchanged') {
+      return d.recordSourcesCurrent(parsed.file.serial, manual) ? { kind: 'unchanged' } : { kind: 'rejected', why: 'serial' };
+    }
+    const changed = d.apply(parsed.file, manual);
+    return changed === null ? { kind: 'rejected', why: 'serial' } : { kind: 'applied', changed };
+  } catch {
+    return { kind: 'failed', why: 'storage' };
+  }
 }
 
 /** Each button runs one row. A daily check runs the rows still due for this visit. */
@@ -248,13 +257,20 @@ export async function runListCheck(d: ListDeps, opts: { manual: boolean; part?: 
   // A bounded wait can expire while the old transport is still draining. This
   // visit may check filters, but cannot count an unstarted source check as done.
   const sourceDeferred = doSources && inFlight.has(d.fetch);
-  if (!sourceDeferred && !automatic && part === 'both') d.markChecked(d.now());
+  const manualAt = !sourceDeferred && !automatic && part === 'both' ? d.now() : null;
+  let markedManual = false;
   // On a filters-only visit the coordinator owns the source credit or retry delay.
   let sourcesDone = automatic && !doSources;
   if (doSources) {
     if (automatic) d.dispatch({ type: 'beginReserved', row: 'sources' });
     const sources = await checkSourcesHalf(d, allowed, opts.manual).catch((): SourcesResult => ({ kind: 'failed', why: 'network' }));
     sourcesDone = sources.kind === 'applied' || sources.kind === 'unchanged';
+    // Keep the manual attempt time, but wait to stamp it until a storage failure can no longer hide a retry.
+    const storageFailed = sources.kind === 'failed' && sources.why === 'storage';
+    if (manualAt !== null && !storageFailed) {
+      d.markChecked(manualAt);
+      markedManual = true;
+    }
     // HTTP was recorded before drainage. Do not move its expiry to the end of the wait.
     // A pure timeout still draining, or a policy hold, leaves the visit retryable.
     const held = sources.kind === 'failed' && sources.why === 'blocked';
@@ -292,7 +308,7 @@ export async function runListCheck(d: ListDeps, opts: { manual: boolean; part?: 
     }
     // A low-memory phone defers filters until the browser exists. Retry only the
     // missing row on the next visit if sources already succeeded.
-    if (!automatic && part === 'both' && outcome.waits && !outcome.ok) d.markChecked(before);
+    if (markedManual && outcome.waits && !outcome.ok) d.markChecked(before);
     // A blocked or interrupted operation can retry when the browser or network becomes available.
     if (automatic && !outcome.ok && !outcome.waits && outcome.code !== 'BLOCKED' && outcome.code !== 'INVALID_STATE') {
       d.backoff?.('ad');

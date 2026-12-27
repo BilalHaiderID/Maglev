@@ -964,6 +964,8 @@ const base = (over = {}) => ({ schema: 1, serial: 2026111402, generatedAt: '2026
       net: async () => (o.net === undefined ? net() : o.net),
       rules: () => o.rules ?? free,
       appliedSerial: () => o.serial ?? 0,
+      recordSourcesCurrent: () => true,
+
       apply: (file) => { log.applied.push(file.serial); return 1; },
       updateAdList: async (c) => { log.ad.push(c); return o.ad ?? { ok: true, domains: 9, changed: true }; },
       dispatch: (e) => { st = M.reduce(st, e); log.states.push(st); return st; },
@@ -974,6 +976,148 @@ const base = (over = {}) => ({ schema: 1, serial: 2026111402, generatedAt: '2026
   }
   // Exercise the actual app-state hook and dependencies. Only the phone, network and storage are fake.
   const ts = require('typescript');
+  function loadPrefs(storage, names) {
+    const imports = {
+      'expo-sqlite/kv-store': { Storage: storage },
+      react: {},
+      './browser.ts': browserPrefs,
+      '../lists/schema.ts': S,
+    };
+    for (const name of names) {
+      const source = fs.readFileSync(path.join(__dirname, `../utils/prefs/${name}.ts`), 'utf8');
+      const code = ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      }).outputText;
+      const api = {};
+      new Function('require', 'exports', code)((id) => imports[id], api);
+      imports[`./${name}.ts`] = api;
+    }
+    return imports;
+  }
+  {
+    const updateKey = 'maglev.update.prefs.v1';
+    const listsKey = 'maglev.lists.prefs.v1';
+    const savedUpdate = JSON.stringify({ updateAutoCheck: false, videoSitesAuto: false, skippedVersion: 'v1.8' });
+    const disk = new Map([[updateKey, savedUpdate], [listsKey, JSON.stringify({ listsAutoCheck: false })]]);
+    let failProbe = true;
+    const storage = {
+      getItemSync(key) {
+        if (key === '__probe__' && failProbe) {
+          failProbe = false;
+          throw Error('storage is not ready');
+        }
+        return disk.get(key) ?? null;
+      },
+      setItemSync(key, value) { disk.set(key, value); },
+    };
+    const imports = loadPrefs(storage, ['kv', 'update', 'lists']);
+    const update = imports['./update.ts'];
+    const lists = imports['./lists.ts'];
+    check('an unavailable startup store leaves update preferences on the session defaults',
+      update.getUpdatePrefs().updateAutoCheck && !failProbe);
+    check('list preferences recover the saved choice after the startup probe failed',
+      lists.getListPrefs().listsAutoCheck === false);
+    lists.updateListPrefs({ listsAutoCheck: true });
+    check('the recovered store accepts an explicit list preference write',
+      JSON.parse(disk.get(listsKey)).listsAutoCheck === true);
+    update.updateUpdatePrefs({ showHighlights: false });
+    check('recovering list storage cannot overwrite saved update preferences with session defaults',
+      update.getUpdatePrefs().showHighlights === false && disk.get(updateKey) === savedUpdate);
+  }
+  {
+    const listsKey = 'maglev.lists.prefs.v1';
+    const recoveryKey = `${listsKey}.corrupt`;
+    const corrupt = '{"listsAutoCheck":';
+    const boot = (raw = corrupt) => {
+      const disk = new Map([[listsKey, raw]]);
+      let readFails = false;
+      let backupFails = false;
+      const storage = {
+        getItemSync(key) {
+          if (readFails && key === listsKey) throw Error('storage is not ready');
+          return disk.get(key) ?? null;
+        },
+        setItemSync(key, value) {
+          if (backupFails && key === recoveryKey) throw Error('storage is full');
+          disk.set(key, value);
+        },
+      };
+      const imports = loadPrefs(storage, ['kv', 'lists']);
+      return {
+        disk,
+        lists: imports['./lists.ts'],
+        failRead() { readFails = true; },
+        failBackup() { backupFails = true; },
+      };
+    };
+    const saved = (disk) => JSON.parse(disk.get(listsKey));
+    const choice = boot();
+    choice.lists.refreshListPrefs();
+    check('a malformed record stays in place and cannot authorize automatic source work',
+      choice.disk.get(listsKey) === corrupt && choice.lists.getAutomaticListChoice() === null);
+    choice.lists.updateListPrefs({ listsAutoCheck: false });
+    check('explicit opt-out restores writable list preferences and preserves malformed bytes',
+      choice.disk.get(recoveryKey) === corrupt &&
+      choice.disk.get(listsKey) !== corrupt && saved(choice.disk).listsAutoCheck === false);
+
+    check('valid JSON without a preferences object cannot authorize automatic work',
+      ['null', '[]', 'true'].every((raw) => boot(raw).lists.getAutomaticListChoice() === null));
+    const badChoice = boot(JSON.stringify({ sourcesFile: base({ serial: 10 }), listsAutoCheck: 'false' }));
+    check('an invalid stored choice holds automatic work without discarding the valid source file',
+      badChoice.lists.getAutomaticListChoice() === false && badChoice.lists.getListPrefs().sourcesFile.serial === 10);
+
+    const sources = boot(JSON.stringify({ sourcesFile: base({ serial: 10 }), listsAutoCheck: false }));
+    sources.lists.refreshListPrefs();
+    sources.disk.set(listsKey, corrupt);
+    const trySave = (serial, manual) => {
+      try {
+        sources.lists.getSavedSourceSerial(manual);
+        return sources.lists.saveSourceCheck(123, serial, () => 10, base({ serial }), manual);
+      } catch {
+        return null;
+      }
+    };
+    check('automatic and older manual source checks cannot replace malformed list preferences',
+      trySave(11, false) === null && trySave(9, true) === null && sources.disk.get(listsKey) === corrupt);
+    check('a newer manual verified source repairs list preferences and keeps the known opt-out',
+      trySave(11, true)?.serial === 11 &&
+      sources.disk.get(recoveryKey) === corrupt &&
+      saved(sources.disk).sourcesFile.serial === 11 &&
+      saved(sources.disk).listsAutoCheck === false);
+
+    const current = boot(JSON.stringify({ sourcesFile: base({ serial: 10 }), listsAutoCheck: false }));
+    current.lists.refreshListPrefs();
+    current.disk.set(listsKey, corrupt);
+    check('a same-serial manual check can restore the previously applied file before crediting success',
+      current.lists.getSavedSourceSerial(true) === 10 &&
+      current.lists.saveSourceCheck(123, 10, () => 10, undefined, true)?.serial === 10 &&
+      saved(current.disk).lastSourcesOkAt === 123 && current.disk.get(recoveryKey) === corrupt);
+
+    const retained = boot(JSON.stringify({ sourcesFile: base({ serial: 10 }), listsAutoCheck: true }));
+    retained.lists.refreshListPrefs();
+    retained.disk.set(listsKey, JSON.stringify({ sourcesFile: base({ serial: 9 }), listsAutoCheck: true }));
+    retained.lists.refreshListPrefs();
+    retained.disk.set(listsKey, corrupt);
+    retained.lists.updateListPrefs({ listsAutoCheck: false });
+    check('repairing an explicit choice keeps the highest trusted source across a lower disk revision',
+      saved(retained.disk).sourcesFile.serial === 10 && saved(retained.disk).listsAutoCheck === false);
+
+    const cold = boot();
+    check('a manual source repairs a cold malformed record with automatic checks held off',
+      cold.lists.saveSourceCheck(123, 1, () => 0, base({ serial: 1 }), true)?.serial === 1 &&
+      cold.lists.getAutomaticListChoice() === false && cold.disk.get(recoveryKey) === corrupt);
+
+    const unreadable = boot();
+    unreadable.failRead();
+    unreadable.lists.updateListPrefs({ listsAutoCheck: false });
+    check('a read error never permits recovery writes',
+      unreadable.disk.get(listsKey) === corrupt && !unreadable.disk.has(recoveryKey));
+    const backup = boot();
+    backup.failBackup();
+    backup.lists.updateListPrefs({ listsAutoCheck: true });
+    check('a failed recovery copy leaves list preferences unchanged and holds automatic work',
+      backup.disk.get(listsKey) === corrupt && backup.lists.getAutomaticListChoice() === null);
+  }
   const wiring = ts.transpileModule(fs.readFileSync(path.join(__dirname, '../utils/lists/index.ts'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -1032,6 +1176,7 @@ const base = (over = {}) => ({ schema: 1, serial: 2026111402, generatedAt: '2026
     const { d, log } = harness();
     const prefs = { ...prefsLists.defaultListPrefs(), lastListCheckAt: 123 };
     let onChange;
+    let applied = null;
     const app = {
       currentState: 'background',
       addEventListener: (_, cb) => { onChange = cb; return { remove() { onChange = undefined; } }; },
@@ -1046,11 +1191,25 @@ const base = (over = {}) => ({ schema: 1, serial: 2026111402, generatedAt: '2026
         settingsStore: { getSettings: () => ({ network: d.rules() }) },
       },
       '../search/aggregate.ts': { PROVIDERS: [] }, '../subtitles/providers/index.ts': { SUBTITLE_PROVIDERS: [] },
-      '../prefs/lists.ts': { getListPrefs: () => prefs, updateListPrefs: patch => Object.assign(prefs, patch) },
+      '../prefs/lists.ts': {
+        getListPrefs: () => prefs,
+        getAutomaticListChoice: () => prefs.listsAutoCheck,
+        refreshListPrefs: () => prefs,
+        getSavedSourceSerial: () => prefs.appliedSerial,
+        updateListPrefs: patch => Object.assign(prefs, patch),
+        saveSourceCheck(at, serial, appliedSerial, candidate) {
+          if (serial < Math.max(prefs.appliedSerial, appliedSerial())) return null;
+          const file = prefs.appliedSerial === serial ? prefs.sourcesFile : candidate;
+          if (!file || file.serial !== serial) return null;
+          if (stores?.sourceWriteFails?.()) throw Error('source preferences are unwritable');
+          Object.assign(prefs, { lastSourcesOkAt: at, sourcesFile: file, appliedSerial: file?.serial ?? 0 });
+          return file;
+        },
+      },
       './machine.ts': M, './check.ts': C, './foreground.ts': { createForegroundLists },
       'expo-sqlite/kv-store': { Storage: stores?.storage },
       './retry.ts': stores?.retry ?? { createListRetryStore: () => ({ read: () => structuredClone(retry), write: (row, value) => { retry[row] = structuredClone(value); return true; } }) },
-      './native.ts': { configureListWork() {} }, './store.ts': { setAppliedFile() {} },
+      './native.ts': { configureListWork() {} }, './store.ts': { getAppliedFile: () => applied, setAppliedFile(file) { applied = file; } },
       '../guardedFetch.ts': { cappedTextFetch: (...args) => d.fetch(...args) },
       '../filters/index.ts': {
         startFilters: () => () => {},
@@ -1099,7 +1258,32 @@ const base = (over = {}) => ({ schema: 1, serial: 2026111402, generatedAt: '2026
     }, api);
     const stop = api.startListUpdates();
     const change = state => { app.currentState = state; onChange(state); };
-    return { api, d, log, prefs, filters, stop, change, state: api.useListsState };
+    return { api, d, log, prefs, filters, stop, change, state: api.useListsState, applied: () => applied };
+  }
+
+  {
+    let fail = true;
+    const retry = { sources: { success: null, failed: null }, ad: { success: null, failed: null } };
+    const v = listVisit(false, retry, { sourceWriteFails: () => fail });
+    try {
+      const before = v.prefs.lastListCheckAt;
+      await v.api.checkListsNow('both');
+      check('a failed source save leaves the applied serial, timestamp and legacy manual gate alone',
+        eq(v.state().sources, { kind: 'failed', why: 'storage' }) && v.applied() === null &&
+        v.prefs.appliedSerial === 0 && v.prefs.lastSourcesOkAt === null && v.prefs.lastListCheckAt === before &&
+        retry.sources.success === null && v.filters.length === 1);
+      fail = false;
+      await v.api.checkListsNow('sources');
+      check('a manual retry stores the previously failed serial and leaves filters alone',
+        v.state().sources.kind === 'applied' && v.applied()?.serial === 10 &&
+        v.prefs.appliedSerial === 10 && retry.sources.success !== null && v.filters.length === 1);
+      fail = true;
+      const sourceSuccess = v.prefs.lastSourcesOkAt;
+      await v.api.checkListsNow('sources');
+      check('same-serial check cannot say up to date if its timestamp write failed',
+        eq(v.state().sources, { kind: 'failed', why: 'storage' }) &&
+        v.prefs.lastSourcesOkAt === sourceSuccess && v.applied()?.serial === 10);
+    } finally { v.stop(); }
   }
 
   {

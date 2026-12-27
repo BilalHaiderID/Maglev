@@ -11,11 +11,11 @@ import { Storage } from 'expo-sqlite/kv-store';
 import { maglevEngine } from 'maglev-engine';
 import { PROVIDERS } from '../search/aggregate.ts';
 import { SUBTITLE_PROVIDERS } from '../subtitles/providers/index.ts';
-import { getListPrefs, updateListPrefs } from '../prefs/lists.ts';
+import { getAutomaticListChoice, getListPrefs, getSavedSourceSerial, refreshListPrefs, saveSourceCheck, updateListPrefs } from '../prefs/lists.ts';
 import { readNet, rules } from './network.ts';
 import { netVerdict, autoCheckDue, busy, initialState, reduce, type ListsEvent, type ListsState } from './machine.ts';
 import { SOURCES_MAX_BYTES, countChangedSources, runListCheck, adResultOf, type AdUpdateOutcome, type ListCheckPart, type ListDeps, type TextFetch } from './check.ts';
-import { setAppliedFile } from './store.ts';
+import { getAppliedFile, setAppliedFile } from './store.ts';
 import { cappedTextFetch } from '../guardedFetch.ts';
 import { configureListWork } from './native.ts';
 import { startFilters, updateFiltersNow } from '../filters/index.ts';
@@ -59,13 +59,18 @@ export function useListsState(): ListsState {
  * Stores a verified file and applies it. Its `blocklistUrls` field is not read from 1.4 on: the filter lists replaced
  * the single block list, and an old signed file must not bring StevenBlack back as the default.
  */
-function applyVerified(file: SourcesFile): number {
-  const prefs = getListPrefs();
-  const changed = countChangedSources(prefs.sourcesFile, file);
-  updateListPrefs({ sourcesFile: file, appliedSerial: file.serial });
-  setAppliedFile(file);
-  return changed;
+function applyVerified(file: SourcesFile, manual: boolean): number | null {
+  const saved = saveSourceCheck(Date.now(), file.serial, activeSourceSerial, file, manual);
+  if (!saved) return null;
+  const previous = getAppliedFile();
+  if (saved.serial > (previous?.serial ?? 0)) {
+    setAppliedFile(saved);
+  }
+  sendListWork();
+  return saved.serial > (previous?.serial ?? 0) ? countChangedSources(previous, saved) : 0;
 }
+
+const activeSourceSerial = () => getAppliedFile()?.serial ?? 0;
 
 /** The filter lists' Update now, in the shape the lists check reports. */
 async function updateFilterLists(manual: boolean, signal?: AbortSignal): Promise<AdUpdateOutcome> {
@@ -111,25 +116,26 @@ const deps = (current?: () => boolean, signal?: AbortSignal): ListDeps => ({
   knownSubtitles: new Set(SUBTITLE_PROVIDERS.map((p) => p.id)),
   net: readNet,
   rules,
-  appliedSerial: () => getListPrefs().appliedSerial,
+  appliedSerial: getSavedSourceSerial,
   apply: applyVerified,
+  recordSourcesCurrent: (serial, manual) => {
+    const file = saveSourceCheck(Date.now(), serial, activeSourceSerial, undefined, manual);
+    if (!file) return false;
+    if (file.serial > activeSourceSerial()) setAppliedFile(file);
+    sendListWork();
+    return true;
+  },
   // The machine already moved to Downloading. Native always sends conditional requests where they are safe.
   updateAdList: (_conditional, manual) => updateFilterLists(manual, signal),
   backoff: (row) => foreground.backoff(row),
-  // The file's own date moves only when a new file is published, so "Updated 23 d ago" stayed after a check that found
-  // nothing new. A check that got an answer (new or current) records its time for the row to show.
-  dispatch: (e) => {
-    if (e.type === 'sourcesResult' && (e.result.kind === 'applied' || e.result.kind === 'unchanged')) {
-      updateListPrefs({ lastSourcesOkAt: Date.now() });
-    }
-    return dispatch(e);
-  },
+  dispatch,
   isBusy: (part) => busy(state, part),
-  automaticAllowed: () => (current?.() ?? true) && getListPrefs().listsAutoCheck,
+  automaticAllowed: () => (current?.() ?? true) && getAutomaticListChoice() === true,
   markChecked: (at) => {
     if (current && foreground.cooling()) return;
     if (at !== null) interruptedAt = null;
     updateListPrefs({ lastListCheckAt: at });
+    sendListWork();
   },
   lastChecked: () => getListPrefs().lastListCheckAt,
 });
@@ -143,7 +149,7 @@ const foreground = createForegroundLists({
   retryStore: createListRetryStore(Storage),
   active: () => started && AppState.currentState === 'active',
   // The coordinator checks each row's own persisted success and retry time.
-  eligible: () => getListPrefs().listsAutoCheck,
+  eligible: () => getAutomaticListChoice() === true,
   legacyCurrent: () => !autoCheckDue({ now: Date.now(), lastListCheckAt: getListPrefs().lastListCheckAt, autoCheck: true }),
   busy: () => busy(state),
   sourcesCurrent: () => !autoCheckDue({ now: Date.now(), lastListCheckAt: interruptedAt, autoCheck: true }),
@@ -155,6 +161,7 @@ const foreground = createForegroundLists({
     // Visiting while both rows are still fresh should not change the saved check time.
     if (autoCheckDue({ now, lastListCheckAt: getListPrefs().lastListCheckAt, autoCheck: true })) {
       updateListPrefs({ lastListCheckAt: now });
+      sendListWork();
     }
   },
 });
@@ -163,7 +170,15 @@ let sentWork: string | null = null;
 
 /** Sends "Update lists automatically" to the background job when it changed. */
 export function syncListWork(): void {
-  const enabled = getListPrefs().listsAutoCheck;
+  refreshListPrefs();
+  sendListWork();
+}
+
+function sendListWork(): void {
+  const enabled = getAutomaticListChoice();
+  if (enabled === null) return;
+  const file = getListPrefs().sourcesFile;
+  if (file && file.serial > (getAppliedFile()?.serial ?? 0)) setAppliedFile(file);
   const key = JSON.stringify(enabled);
   if (key === sentWork) return;
   sentWork = key;
@@ -174,7 +189,7 @@ export function syncListWork(): void {
 export function setListsAutoCheck(on: boolean): void {
   if (!on) foreground.stop();
   updateListPrefs({ listsAutoCheck: on });
-  syncListWork();
+  sendListWork();
   if (on) foreground.active();
 }
 
@@ -185,13 +200,16 @@ export function setListsAutoCheck(on: boolean): void {
 export function startListUpdates(): () => void {
   if (started) return () => {};
   started = true;
-  setAppliedFile(getListPrefs().sourcesFile);
-  syncListWork();
+  const prefs = refreshListPrefs();
+  setAppliedFile(prefs.sourcesFile);
+  sendListWork();
   const stopFilters = startFilters();
   if (AppState.currentState === 'active') foreground.active();
   const sub = AppState.addEventListener('change', (next) => {
-    if (next === 'active') foreground.active();
-    else foreground.stop();
+    if (next === 'active') {
+      syncListWork();
+      foreground.active();
+    } else foreground.stop();
   });
   return () => {
     sub.remove();

@@ -3,7 +3,7 @@
  * imports, so Node tests run it. Two halves report on their own, so one failing never blocks the other:
  *
  *   sources: Idle -> Checking -> Verifying -> Applied(changed n) | Unchanged | Rejected(signature|schema|serial)
- *                                            | Failed(network|http|blocked)
+ *                                            | Failed(network|http|blocked|storage)
  *   ad list: Idle -> Downloading -> Updated(domains) | NotModified | Failed(network|http|blocked|invalid)
  *                                 | Skipped (no browser to block for, the run waits for it, or a list that is on isn't in use yet)
  *                  Idle -> Skipped (automatic check on a metered link)
@@ -22,7 +22,7 @@ export type SourcesState =
   | { kind: 'applied'; changed: number }
   | { kind: 'unchanged' }
   | { kind: 'rejected'; why: RejectedWhy }
-  | { kind: 'failed'; why: FailedWhy };
+  | { kind: 'failed'; why: FailedWhy | 'storage' };
 
 export type AdState =
   | { kind: 'idle' }
