@@ -186,6 +186,106 @@ async function run() {
   await app.show(strip());
   await press('News, first.example');
   assert.deepEqual(actions, beforeDisabled, 'no close action for default chips or an absent handler');
+  await app.show(strip());
+  app.primitive('I18nManager').isRTL = true;
+  const restored = Array.from({ length: 12 }, (_, i) => ({ ...tabs[0], id: String(i) }));
+  for (const order of ['content-first', 'viewport-first']) {
+    await app.show(strip());
+    await app.show(strip({ showIcons: true, tabs: restored, activeId: '11' }));
+    const frame = app.find('ScrollView');
+    scrolls.length = 0;
+    frame.ref(nativeScroll);
+    // Android lays out a 608dp RTL row at the physical right edge (x = 384).
+    // The last logical tab is at physical x = 16, outside the initial viewport.
+    const content = () => frame.onContentSizeChange?.(608, 48);
+    const viewport = () => frame.onLayout(layout(0, 224));
+    if (order === 'content-first') content();
+    slot().onLayout(layout(16, 48));
+    viewport();
+    if (order === 'viewport-first') content();
+    assert.equal(scrolls.at(-1)?.x, 0, 'cold RTL mount reveals tab 12 (' + order + ')');
+  }
+  await app.show(strip());
+  await app.show(strip({ showIcons: true, tabs: restored, activeId: '0' }));
+  const frame = app.find('ScrollView');
+  frame.ref(nativeScroll);
+  scrolls.length = 0;
+  frame.onLayout(layout(0, 224));
+  slot().onLayout(layout(544, 48));
+  frame.onContentSizeChange(608, 48);
+  assert.equal(scrolls.length, 0, 'the first logical RTL tab is already visible at mount');
+  for (const contentFirst of [true, false]) {
+    for (const activeAtLeft of [true, false]) {
+      await app.show(strip());
+      await app.show(strip({ showIcons: true, tabs: restored, activeId: activeAtLeft ? '11' : '0' }));
+      const focusedFrame = app.find('ScrollView');
+      focusedFrame.ref(nativeScroll);
+      scrolls.length = 0;
+      focusedFrame.onLayout(layout(0, 224));
+      slot().onLayout(layout(activeAtLeft ? 16 : 544, 48));
+      const ordinal = activeAtLeft ? 11 : 12;
+      const inactive = app.find('Pressable', (p) => p.accessibilityLabel?.endsWith(', ' + ordinal + ' of 12'));
+      await app.run(() => inactive.onFocus({}));
+      const size = () => focusedFrame.onContentSizeChange(608, 48);
+      if (contentFirst) size();
+      // Native keyboard focus can scroll the strip before JS has initialized the reveal offset.
+      focusedFrame.onScroll({ nativeEvent: { contentOffset: { x: 0 } } });
+      if (!contentFirst) size();
+      assert.equal(scrolls.length, 0, 'initial RTL reveal must defer to the inactive focus target');
+      await app.run(() => inactive.onBlur({}));
+      if (activeAtLeft) {
+        assert.equal(scrolls.length, 0, 'blur leaves an already visible active tab in place');
+      } else {
+        assert.equal(scrolls.length, 1, 'blur reveals the offscreen active tab using the native offset');
+        assert.equal(scrolls[0].x, 384);
+      }
+    }
+  }
+  const { openTab, groupTabs } = app.use('utils/browser/tabs');
+  const travel = { id: 'travel', name: 'Travel', color: 'blue', private: false };
+  for (const isRTL of [false, true]) {
+    for (const contentFirst of [false, true]) {
+      app.primitive('I18nManager').isRTL = isRTL;
+      await app.show(strip());
+      let state = { tabs: restored.map((t) => ({ ...t, group: travel.id })), activeId: '11', groups: [travel] };
+      const showGroup = () => app.show(strip({
+        group: travel, showIcons: true, tabs: groupTabs(state, travel.id), activeId: state.activeId,
+        onNewTab: () => {
+          actions.push('add');
+          const opened = openTab(state, { group: travel.id }, { now: 1, newId: () => '12' });
+          assert.equal(opened.result, 'ok');
+          state = opened.state;
+        },
+      }));
+      await showGroup();
+      const frame = app.find('ScrollView');
+      let physicalOffset = isRTL ? 384 : 0;
+      frame.ref({ scrollTo: ({ x }) => { physicalOffset = x; } });
+      frame.onLayout(layout(0, 224));
+      frame.onContentSizeChange?.(608, 48);
+      slot().onLayout(layout(isRTL ? 16 : 544, 48));
+      assert.equal(physicalOffset, isRTL ? 0 : 384);
+      frame.onScroll({ nativeEvent: { contentOffset: { x: physicalOffset } } });
+      const before = actions.length;
+      await press('New tab in Travel');
+      assert.deepEqual(actions.slice(before), ['add']);
+      assert.equal(groupTabs(state, travel.id).length, 13);
+      assert.equal(state.activeId, '12');
+      await showGroup();
+      const resized = app.find('ScrollView');
+      // Native preserves the right-edge distance on growth, before JS gets the scroll event.
+      if (isRTL) physicalOffset += 48;
+      const size = () => resized.onContentSizeChange?.(656, 48);
+      if (contentFirst) {
+        size();
+        size(); // A height-only layout update can report the same width again.
+      }
+      slot().onLayout(layout(isRTL ? 16 : 592, 48));
+      if (!contentFirst) size();
+      assert.equal(physicalOffset, isRTL ? 0 : 432, 'new active tab clears the fades after append');
+      assert.deepEqual(actions.slice(before), ['add'], 'scroll and layout never invoke selection or close');
+    }
+  }
   await app.unmount();
   console.log('Group strip defaults, icon navigation, close, keyboard focus, measured scroll and private fallback passed');
 }

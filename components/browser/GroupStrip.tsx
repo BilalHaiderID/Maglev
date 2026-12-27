@@ -1,5 +1,5 @@
 import React, { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
-import { I18nManager, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import { I18nManager, Platform, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { useTheme } from '../../context/ThemeContext';
 import { ThemeColors, contrast, radius, spacing, touch, type } from '../../constants/theme';
@@ -56,7 +56,9 @@ export function GroupStrip({
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const viewport = useRef(0);
   const focused = useRef<string | null>(null);
-  const offset = useRef(0);
+  const offset = useRef<number | null>(0);
+  const contentWidth = useRef<number | null>(0);
+  const grewRtl = useRef(false);
   const deferred = useRef(false);
   const touchClose = useRef<{ tab: string; finger: number } | null>(null);
   const slots = useRef(new Map<string, { index: number; x: number; width: number }>());
@@ -65,7 +67,11 @@ export function GroupStrip({
   const attachScroll = useCallback((node: React.ComponentRef<typeof ScrollView> | null) => {
     scroll.current = node;
     viewport.current = 0;
-    offset.current = 0;
+    // Android first lays out an RTL row at its right edge, before JS receives a scroll event.
+    const androidRtl = Platform.OS === 'android' && I18nManager.isRTL;
+    offset.current = androidRtl ? null : 0;
+    contentWidth.current = androidRtl ? null : 0;
+    grewRtl.current = false;
     slots.current.clear();
     deferred.current = false;
     touchClose.current = null;
@@ -76,9 +82,19 @@ export function GroupStrip({
   const reveal = useCallback(() => {
     const slot = slots.current.get(activeId);
     deferred.current = !!focused.current && focused.current !== activeId;
-    if (deferred.current || !slot || !viewport.current) return;
+    if (deferred.current || !slot || !viewport.current || contentWidth.current === null) return;
+    offset.current ??= Math.max(0, contentWidth.current - viewport.current);
     const left = offset.current + FADE;
     const end = slot.x + slot.width;
+    // Native shifts a growing RTL row before its scroll event reaches JS. Reassert the
+    // physical left edge for an active appended tab, even when the old offset was zero.
+    const appendedAtLeft = grewRtl.current && slot.index === 0 && contentWidth.current > viewport.current;
+    grewRtl.current = false;
+    if (appendedAtLeft) {
+      offset.current = 0;
+      scroll.current?.scrollTo({ x: 0, animated: false });
+      return;
+    }
     if (slot.x >= left && end <= offset.current + viewport.current - FADE) return;
     // A second activation may arrive before Android reports the first scroll.
     offset.current = Math.max(0, slot.x < left ? slot.x - FADE : end + FADE - viewport.current);
@@ -136,7 +152,16 @@ export function GroupStrip({
         ref={attachScroll}
         horizontal
         showsHorizontalScrollIndicator={!!showIcons}
-        onScroll={showIcons ? (event) => { offset.current = event.nativeEvent.contentOffset.x; } : undefined}
+        onScroll={showIcons ? (event) => {
+          offset.current = event.nativeEvent.contentOffset.x;
+        } : undefined}
+        onContentSizeChange={showIcons && Platform.OS === 'android' && I18nManager.isRTL ? (width) => {
+          const previousWidth = contentWidth.current;
+          if (width === previousWidth) return;
+          contentWidth.current = width;
+          grewRtl.current = previousWidth !== null && width > previousWidth;
+          if (previousWidth === null || grewRtl.current) reveal();
+        } : undefined}
         scrollEventThrottle={16}
         scrollsChildToFocus
         keyboardShouldPersistTaps={showIcons ? 'handled' : undefined}
