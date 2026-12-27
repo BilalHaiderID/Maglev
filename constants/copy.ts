@@ -732,6 +732,7 @@ export const browserTabs = {
       yellow: 'Yellow',
       green: 'Green',
       cyan: 'Cyan',
+      brown: 'Brown',
       grey: 'Gray',
     },
     cardLabel: (name: string, n: number, colour: string) =>

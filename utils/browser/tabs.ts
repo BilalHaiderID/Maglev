@@ -33,8 +33,8 @@ export type Tab = {
   private: boolean;
 };
 
-/** Chrome's nine group colours, in Chrome's picker order. The values live in constants/theme.ts `groupColors`. */
-export const GROUP_COLORS = ['blue', 'purple', 'pink', 'red', 'orange', 'yellow', 'green', 'cyan', 'grey'] as const;
+/** Chrome's nine group colours in its picker order, with brown before grey. The values live in constants/theme.ts `groupColors`. */
+export const GROUP_COLORS = ['blue', 'purple', 'pink', 'red', 'orange', 'yellow', 'green', 'cyan', 'brown', 'grey'] as const;
 export type GroupColor = (typeof GROUP_COLORS)[number];
 /** A group name is at most this many characters. */
 export const GROUP_NAME_MAX = 40;
@@ -101,7 +101,7 @@ export function toGroupColor(v: unknown): GroupColor {
 }
 const cleanName = (name: unknown): string => (typeof name === 'string' ? Array.from(name.trim()).slice(0, GROUP_NAME_MAX).join('') : '');
 
-/** The colour a new group starts with: the first of the nine no group uses, else blue. */
+/** The colour a new group starts with: the first one no group uses, else blue. */
 export function nextGroupColor(s: TabsState): GroupColor {
   const used = new Set(groupsOf(s).map((g) => g.color));
   return GROUP_COLORS.find((c) => !used.has(c)) ?? 'blue';

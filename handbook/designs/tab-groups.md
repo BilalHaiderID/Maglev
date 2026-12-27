@@ -32,7 +32,7 @@ People who keep many tabs open lose track of them. The Tabs list is one long col
 
 ## What it does
 
-- A **group** has a name (optional), one of nine colours, and one or more tabs. A tab is in no group or in one group.
+- A **group** has a name (optional), one of ten colours, and one or more tabs. A tab is in no group or in one group.
 - In the Tabs list, a group shows as **one card**. Tap it to open the **group page**: its tabs, a "+" for a new tab in the group, and a menu.
 - While the tab on screen is in a group, a **group strip** at the bottom shows the group's other tabs. It is gone the moment the tab on screen is not in a group, whatever route took you there.
 - **Closing the last tab of a group deletes the group.** A group is never empty.
@@ -49,7 +49,7 @@ People who keep many tabs open lose track of them. The Tabs list is one long col
 | Open in new tab in group | Long-press a link in a page | Opens in the background. When the current tab has no group, it makes one of the two tabs and opens the create sheet first. |
 | New tab in this group | "+" on the group page and at the end of the group strip | Opens a blank tab in the group with the address field ready. |
 | Rename | Group title or Rename in the menu | Saves up to 40 characters. |
-| Change colour | Group dot or Change colour in the menu | Offers the same nine colours as group creation. |
+| Change colour | Group dot or Change colour in the menu | Offers the same ten colours as group creation. |
 | Ungroup | Group options | Tabs stay open. Undo restores membership and the group. |
 | Close group | Group page ⋮ "Close group", or the × on a group card | Closes its tabs. Undo notice. |
 | Reorder inside a group | Long-press and drag on the group page | Also reachable through screen-reader actions "Move up" and "Move down". |
@@ -75,7 +75,7 @@ Not in the browser's main ⋮ menu: it already has many rows, and the tab long-p
 
 The guard cannot interpret arbitrary text, images or hidden content inside closed shadow trees. Test the actual WebView before shipping. Without a picture the card shows the title or host and, when enabled, a local site identity. Private tabs keep their private indicator. Sign-in tabs and private sessions receive no cached icons, including when an ordinary tab shares their host.
 
-**Create sheet** ("New tab group" or "Edit group"). A `Sheet` with a text field "Name" (placeholder "Optional", 40 characters at most), the nine colours as a single-choice row of 44 dp swatches (the 24 dp dot inside, a check icon on the chosen one), and one primary button: "Create group" or "Done". The default colour is the first of the nine not used by another group, else blue.
+**Create sheet** ("New tab group" or "Edit group"). A `Sheet` with a text field "Name" (placeholder "Optional", 40 characters at most), the ten colours as a single-choice row of 44 dp swatches (the 24 dp dot inside, a check icon on the chosen one), and one primary button: "Create group" or "Done". The default colour is the first of them not used by another group, else blue.
 
 **Group picker** ("Add tab to group"). A `Sheet` listing "New group" (plus icon) then each group: dot, name, count. The tab's current group is shown selected and does nothing. An unnamed group reads "Unnamed group" here, with its count below.
 
@@ -146,7 +146,7 @@ The model's `SaveLater` design (groups wait for the 500 ms save) breaks `Deleted
 
 ## Colours
 
-Chrome's nine group colours, in Chrome's picker order, mapped to Maglev. Tokens are in `constants/theme.ts` as `groupColors`, each with a dark and a light value, and are reached through `useTheme()` as `colors.groups`.
+Chrome's nine group colours in its picker order, mapped to Maglev, and brown. Tokens are in `constants/theme.ts` as `groupColors`, each with a dark and a light value, and are reached through `useTheme()` as `colors.groups`.
 
 | Chrome | Name on screen | Dark themes | Light theme | Source |
 |---|---|---|---|---|
@@ -158,10 +158,11 @@ Chrome's nine group colours, in Chrome's picker order, mapped to Maglev. Tokens 
 | yellow | Yellow | `#FFC83D` | `#8A6100` | `accents.amber` |
 | green | Green | `#52F0B8` | `#0A7452` | `accents.mint` (not `success`, which means "it worked") |
 | cyan | Cyan | `#22D3EE` | `#0E7490` | new; a shade off `download` (`#00E5FF`), and a dot never sits next to speed or progress |
+| none | Brown | `#B98563` | `#6F4A32` | new; makes two even rows of five |
 | grey | Grey | `textMuted` | `textMuted` | the theme's own grey |
 
 - Each value must reach 3:1 against `surface` and `bg` in all three themes (a non-text mark). `scripts/test-accents.js` gains these rows.
-- Lime is not a group colour: it is Maglev's active and done colour. When the user's accent is one of the nine, that group colour still shows as itself; the active outline is the only accent on a card.
+- Lime is not a group colour: it is Maglev's active and done colour. When the user's accent is one of the ten, that group colour still shows as itself; the active outline is the only accent on a card.
 - The colour is never the only sign of a group: the name or "3 tabs" is always next to it.
 
 ## Copy

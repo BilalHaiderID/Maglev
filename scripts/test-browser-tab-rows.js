@@ -91,7 +91,7 @@ async function run() {
   await app.run(() => field().onChangeText('Read'));
   await app.run(() => field().onSubmitEditing());
   await tap('Color: blue. Change color');
-  assert.equal(app.all('PressableScale').filter(p => p.accessibilityRole === 'radio').length, 9);
+  assert.equal(app.all('PressableScale').filter(p => p.accessibilityRole === 'radio').length, 10);
   await tap('Orange');
   assert.deepEqual(edits, [['g', { name: 'Read' }], ['g', {color: 'orange'}]]);
   prefs.privateBrowsing = true;

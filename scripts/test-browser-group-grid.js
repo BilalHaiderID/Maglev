@@ -35,7 +35,7 @@ async function run() {
   const radios = () => app.all('PressableScale').filter(p => p.accessibilityRole === 'radio');
   const field = () => app.find('TextField', p => p.accessibilityLabel === 'Group name');
   await press('Color: blue. Change color');
-  assert.equal(radios().length, 9, 'open the palette next to the chip');
+  assert.equal(radios().length, 10, 'open the palette next to the chip');
   assert.equal(radios().filter(p => p.accessibilityState.checked)[0].accessibilityLabel, 'Blue');
   assert(!field());
   assert(app.find('ScrollView').accessibilityElementsHidden, 'TalkBack avoids the covered cards');
