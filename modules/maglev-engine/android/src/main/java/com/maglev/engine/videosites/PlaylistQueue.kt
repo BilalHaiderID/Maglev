@@ -519,8 +519,9 @@ object PlaylistQueue {
      * Without [entryId] the entries the list stopped itself before reaching run too, whatever stopped it: they never failed,
      * and if the site still limits you the first read stops the list again. Entries that need your account, and the rest of a
      * list that stopped for want of one, run again only while its revocable grant still exists; otherwise they are left to
-     * Try these with my account. `INVALID_STATE` for a batch, an ineligible queue or a queue with nothing to run. A queue that is
-     * already running again (a second tap) answers ok. A full queue retries its remaining entries in place; a stopped queue starts over from the screen.
+     * Try these with my account. A full queue, a batch of links too (`YouRetryFull`), retries every entry that isn't in, in place;
+     * a stopped queue starts over from the screen. `INVALID_STATE` for a batch that ended any other way, an ineligible queue or
+     * a queue with nothing to run. A queue that is already running again (a second tap) answers ok.
      * One retry at a time ([retryLock]), like the retry with your account.
      */
     fun retryFailed(c: Context, id: String, entryId: String?): Map<String, Any?> = synchronized(retryLock) { retryFailedLocked(c, id, entryId) }
@@ -532,11 +533,12 @@ object PlaylistQueue {
         } catch (t: Throwable) {
             return saveFailure(t, "videos")
         } ?: return refused
-        if (q0.optString("kind") != "queue" || q0.optBoolean("batch")) return refused
+        if (q0.optString("kind") != "queue") return refused
         // A second tap finds the first one's run already going: that is what it asked for.
         if (q0.optString("state") == "running") return mapOf("ok" to true)
         val wasFull = q0.optString("state") == "full"
         if (q0.optString("state") != "done" && !wasFull) return refused
+        if (q0.optBoolean("batch") && !wasFull) return refused
         if (wasFull && entryId != null) return refused
         // A saved site or old flag cannot restore permission after a site or queue stop. Resume only a grant
         // that still exists in the revocable grant store, before writing the running queue.
@@ -548,7 +550,7 @@ object PlaylistQueue {
         val ok = try {
             synchronized(addLock) {
                 val q = VideoWork.load(c, id) ?: return@synchronized false
-                if (q.optString("kind") != "queue" || q.optBoolean("batch") || q.optString("state") != q0.optString("state")) return@synchronized false
+                if (q.optString("kind") != "queue" || q.optString("state") != q0.optString("state")) return@synchronized false
                 val list = entries(q)
                 val why = q.optString("stoppedWhy")
                 val again = list.filter { x ->
@@ -570,6 +572,8 @@ object PlaylistQueue {
                 }
                 if (list.none { it.optString("result") == "listStopped" }) {
                     q.remove("listStoppedBy"); q.remove("listStoppedSite"); q.remove("stoppedWhy")
+                    // A batch keeps its reasons per site.
+                    q.remove("stoppedSites")
                 }
                 q.put("state", "running")
                 q.put("cleanupRun", UUID.randomUUID().toString())

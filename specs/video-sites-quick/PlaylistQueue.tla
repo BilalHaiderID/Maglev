@@ -45,8 +45,9 @@ VARIABLES
   picker,     \* the review list (Choose videos for a playlist): "closed" or "open"
   picked,     \* the entries ticked in it
   queue,      \* "none", "running", "waitingNetwork" (Wi-Fi only, no Wi-Fi), "stopped" (you tapped
-              \* Stop adding), "full" (storage full), "done", "undoing", "undone", "dismissed", or
-              \* "lost" (rejected design: the queue lived in memory and Android closed Maglev)
+              \* Stop adding), "full" (storage full), "done", "undoing", "undone", "dismissed",
+              \* "lost" (rejected design: the queue lived in memory and Android closed Maglev), or
+              \* "closed" (rejected design: Done forgot a list that still waited for space)
   result,     \* each entry's result: "none" (not picked), "waiting", "reading", "found" and "spaceOk"
               \* (the runner holds the answer in memory; on disk the entry still says "waiting"),
               \* "adding", then one of the endings in Final
@@ -87,7 +88,7 @@ SiteOf(e) == IF e \in VideosA THEN "A" ELSE IF e \in VideosB THEN "B" ELSE "none
 Final == {"added", "duplicate", "readFailed", "tooLong", "noSpace", "stopped", "listStopped", "removed"}
 InFlight == {"waiting", "reading", "found", "spaceOk", "adding"}
 Ours == {e \in Entries : tx[e] = "ours"}
-Ended == {"stopped", "full", "done", "undone", "dismissed", "lost"}
+Ended == {"stopped", "full", "done", "undone", "dismissed", "lost", "closed"}
 
 TypeOK ==
   /\ picker \in {"closed", "open"}
@@ -222,11 +223,23 @@ YouUndo ==
   /\ UNCHANGED <<picker, picked, preexisting, current, checked, removing, hangs, tx, adds, disk, pausedFull,
                  fullAdds, wifi, alive, deaths, stoppedSites, removedOther, held, started>>
 
-\* Dismiss on the Transfers line: refused while undoing.
+\* Remove on the Transfers line or the list's screen: refused while undoing.
 YouDismiss ==
   /\ alive
   /\ queue \in {"stopped", "full", "done", "undone"}
   /\ queue' = "dismissed"
+  /\ UNCHANGED <<picker, picked, result, preexisting, current, checked, readProc, removing, hangs, tx, adds,
+                 frozen, disk, pausedFull, fullAdds, wifi, alive, deaths, stoppedSites, removedOther, held, started>>
+
+\* Done on the list's screen. A list that filled the storage only loses its notification: what is left is in no other
+\* place, so forgetting it would lose Try again. With nothing left it is forgotten. The rejected "doneDropsFull" design
+\* forgets the list whatever is left. (A list from a private tab leaves nothing behind and is not modelled.)
+YouDone ==
+  /\ alive
+  /\ queue \in {"full", "done"}
+  /\ queue' = IF \E e \in Entries : result[e] = "noSpace"
+                THEN (IF DESIGN = "doneDropsFull" THEN "closed" ELSE queue)
+                ELSE "dismissed"
   /\ UNCHANGED <<picker, picked, result, preexisting, current, checked, readProc, removing, hangs, tx, adds,
                  frozen, disk, pausedFull, fullAdds, wifi, alive, deaths, stoppedSites, removedOther, held, started>>
 
@@ -287,7 +300,8 @@ YouRetryFailed(again) ==
   /\ UNCHANGED <<picker, picked, preexisting, current, readProc, removing, hangs, tx, adds, disk, pausedFull,
                  fullAdds, wifi, alive, deaths, removedOther, held, started>>
 
-\* A full playlist retries its remaining entries in the same queue, after space is freed.
+\* A full queue, a playlist or a batch of links, retries its remaining entries in the same queue, after space is freed.
+\* What was added or already in Transfers keeps its result.
 YouRetryFull ==
   /\ alive /\ queue = "full" /\ disk = "ok" /\ ~pausedFull
   /\ current = "none" /\ readProc = "none"
@@ -642,7 +656,7 @@ Done ==
 
 Next ==
   \/ YouOpenPicker \/ \E e \in Entries : YouToggle(e)
-  \/ YouTapAdd \/ YouStop \/ YouUndo \/ YouDismiss
+  \/ YouTapAdd \/ YouStop \/ YouUndo \/ YouDismiss \/ YouDone
   \/ \E s \in Sites : YouRetryWithAccount(s)
   \/ \E again \in SUBSET Entries : YouRetryFailed(again)
   \/ YouRetryFull \/ FreeSpace
@@ -716,9 +730,12 @@ OtherSitesUnaffected ==
   \A e \in Entries : result[e] = "listStopped" => Kind(e) = "video" /\ stoppedSites[SiteOf(e)] # "none"
 
 \* What a playlist or a board never reached can always go on: each entry its site stopped is run by a button the screen
-\* shows, whatever became of the entry that failed. (A batch of links has no Try again. It says those were not added.)
+\* shows, whatever became of the entry that failed. (A batch of links that is done has no Try again. It says those were not added.)
 RestCanGoOn ==
   queue = "done" => \A e \in Entries : result[e] = "listStopped" => (e \in RunsAgain \/ AccountOffered(SiteOf(e)))
+
+\* What a full disk kept out is lost only by Remove, never by Done: the list stays, and YouRetryFull runs it again.
+FullListKept == queue = "closed" => \A e \in Entries : result[e] # "noSpace"
 
 \* Undo never removes a download the queue didn't add: not one that was in
 \* Transfers before, not one added from elsewhere, also after a kill at

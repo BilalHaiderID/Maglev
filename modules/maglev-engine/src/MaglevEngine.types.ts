@@ -1957,9 +1957,10 @@ export interface MaglevEngineApi {
    */
   videoQueueRetryWithAccount(id: string): Promise<EngineResult<{}>>;
   /**
-   * Try again in the same playlist queue: a done queue retries failed and timed-out entries (or only `entryId`), plus
-   * unreached entries when no id is given. A full queue retries its remaining eligible entries without an `entryId`.
-   * Only still-present one-time grants are resumed. `INVALID_STATE` for a batch or an ineligible queue or entry.
+   * Try again in the same queue: a done playlist queue retries failed and timed-out entries (or only `entryId`), plus
+   * unreached entries when no id is given. A full queue, a link batch too, retries its remaining eligible entries
+   * without an `entryId`. Only still-present one-time grants are resumed. `INVALID_STATE` for a batch that isn't full, or
+   * an ineligible queue or entry.
    */
   videoQueueRetryFailed(id: string, entryId?: string | null): Promise<EngineResult<{}>>;
   /** "Stop using my account": removes a queue's active or parked grants, including if it ended just before the tap. */
@@ -1975,7 +1976,7 @@ export interface MaglevEngineApi {
   videoWorkList(): Promise<EngineResult<{ queues: VideoQueue[]; jobs: VideoJob[]; held?: boolean }>>;
   /** Forgets a finished queue or a failed job. A running queue or a waiting job answers `INVALID_STATE`. */
   videoWorkDismiss(id: string): Promise<EngineResult<{}>>;
-  /** Takes a finished queue's notification down and keeps the queue: Done on a list with entries that wait. */
+  /** Takes a finished queue's notification down and keeps the queue: Done on a list with entries that wait, for their site or for space. */
   videoWorkSeen(id: string): Promise<EngineResult<{}>>;
   /**
    * Resume on a queue or job Stop Maglev left `paused`: carries on that one only, and the others stay held. With no id,

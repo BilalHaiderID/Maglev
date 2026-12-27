@@ -226,6 +226,8 @@ async function checkQueueUi() {
     const retryQueue = run(screen.slice(retryStart, retryEnd) + '\nretry;', env);
     await retryQueue();
     assert.deepEqual(calls, !expected ? [] : state === 'stopped' ? ['start','dismiss','notice','new'] : ['in-place']);
+    // A batch of links runs again in place only after it filled the storage.
+    assert.equal(run(countLine[0] + '\nretryable;', { ...env, isBatch: true, queue: { ...queue, batch: true } }), state === 'full' ? 1 : 0, 'batch ' + state);
     if (state === 'stopped' && expected) {
       calls.length = 0;
       env.maglevEngine.videoWorkDismiss = async () => { throw Error('lost reply'); };

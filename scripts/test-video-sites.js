@@ -2476,6 +2476,20 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
         for (const state of ['running', 'stopped', 'full']) check('a list in the state ' + state + ' gives no reason of its own, after ' + what, why({ ...q, state }) === null, why({ ...q, state }));
       }
       const disk = [{ id: 'a', result: 'added' }, { id: 'b', result: 'no_space' }, { id: 'c', result: 'listStopped' }, { id: 'd', result: 'failed', code: 'SITE_BLOCKS_READER' }];
+      // A list that filled the storage waits for space: Done and a restart keep it, for a playlist and for a batch, which
+      // Transfers knows by its counts and the list's own screen by its entries.
+      const count = (o) => ({ added: 0, duplicate: 0, failed: 0, timeout: 0, noSpace: 0, stopped: 0, listStopped: 0, removed: 0, waiting: 0, ...o });
+      for (const [what, q] of [
+        ['a playlist', { entries: disk.filter((e) => e.result !== 'listStopped') }], ['a batch on its own screen', { batch: true, entries: disk, counts: count({ added: 1, noSpace: 1, listStopped: 1, failed: 1 }) }],
+        ['a batch on Transfers', { batch: true, entries: [], counts: count({ added: 1, duplicate: 1, noSpace: 2 }) }],
+      ]) {
+        const full = { id: 'full', title: 'List', pageUrl: '', state: 'full', createdAt: 1, total: 4, done: 4, ...q };
+        check('a full list stays for what is left: ' + what, PL.keepsWaiting(full) && PL.waitingCount(full) === 0 && (q.batch || VW.staleQueueIds([full, newer], new Set(['full']), 9e9).join() === ''));
+        check('a full list from a private tab goes as any finished list: ' + what, !PL.keepsWaiting({ ...full, noSite: true }));
+        check('a list that ended another way is not kept for space: ' + what, !PL.keepsWaiting({ ...full, state: 'stopped' }));
+      }
+      check('a full list with everything in is not kept', !PL.keepsWaiting({ id: 'f', state: 'full', batch: true, total: 2, entries: [], counts: count({ added: 1, duplicate: 1 }) })
+        && !PL.keepsWaiting({ id: 'f', state: 'full', total: 1, entries: [disk[0]] }));
       const { noRoomLeft } = await import('../components/transfers/freeSpace.ts'), GB = 1024 ** 3, MB = 1024 ** 2, phone = { totalBytes: 128 * GB };
       check('storage still full: known when what is free is no more than the reserve, on the phone or on the card it saves to',
         noRoomLeft({ ...phone, freeBytes: 0 }) && noRoomLeft({ ...phone, freeBytes: GB }) && noRoomLeft({ ...phone, freeBytes: 50 * GB, targetFreeBytes: 100 * MB }) && noRoomLeft({ totalBytes: 16 * GB, freeBytes: 500 * MB }));

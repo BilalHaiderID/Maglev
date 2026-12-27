@@ -102,6 +102,9 @@ async function main() {
     assert(start >= 0 && end > start);
     assert.doesNotMatch(playlist.slice(start, end), /closeRetries\.cancel/, `a refused ${method} preserves the scheduled cleanup`);
   }
+  const again = playlist.slice(playlist.indexOf('    private fun retryFailedLocked('), playlist.indexOf('    private fun saveFailure('));
+  assert.match(again, /if \(q0\.optBoolean\("batch"\) && !wasFull\) return refused/, 'a batch runs again only after it filled the storage');
+  assert.match(again, /remove\("stoppedWhy"\)[\s\S]{0,120}q\.remove\("stoppedSites"\)/, 'a batch that runs again forgets which sites stopped it');
   const undo = playlist.slice(playlist.indexOf('    private fun beginUndoLocked('), playlist.indexOf('    private fun finishUndo('));
   assert.match(undo, /put\("cleanupDue", true\)\s+q\.put\("state", "undoing"\)\s+VideoWork\.save/, 'Undo persists cleanup before the worker is scheduled');
   assert.match(playlist, /resumeCleanup\(c\)\s+drained = loop\(c\)/, 'startup finishes the close of ended lists even if no live queues remain');
