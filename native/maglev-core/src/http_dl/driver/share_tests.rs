@@ -48,7 +48,7 @@ struct Host {
     log: std::sync::Mutex<Vec<String>>,
     gens: std::sync::Mutex<HashSet<u32>>,
     uses: std::sync::Mutex<HashMap<u32, u32>>,
-    /// The addresses whose one part has reached Maglev whole (`PartsExpire`).
+    /// The addresses that have sent Maglev a whole part (`PartsExpire`, `PartGone`).
     sent: std::sync::Mutex<HashSet<u32>>,
     auth_seen: AtomicBool,
 }
@@ -151,11 +151,17 @@ async fn answer(mut sock: TcpStream, host: Arc<Host>) -> std::io::Result<()> {
         return sock.shutdown().await;
     }
     if refuse {
-        if matches!(host.kind, Kind::PartsExpire(_)) {
+        if matches!(host.kind, Kind::PartsExpire(_) | Kind::PartGone(_)) {
             // An address runs out after its part, not in the middle of it: a slow machine can need longer than the pause
-            // below for a part, and a refusal before any byte is one of an address that never worked.
+            // below for a part, and a refusal before any byte is one of an address that never worked. A part that is gone
+            // for good is refused once the other part is whole: cut off in the middle, that part would move bytes in
+            // every run, and such runs don't count as fruitless reads.
             for _ in 0..1_000 {
-                if host.sent.lock().unwrap().contains(&gen) {
+                let ready = {
+                    let sent = host.sent.lock().unwrap();
+                    if matches!(host.kind, Kind::PartGone(_)) { !sent.is_empty() } else { sent.contains(&gen) }
+                };
+                if ready {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -178,7 +184,7 @@ async fn answer(mut sock: TcpStream, host: Arc<Host>) -> std::io::Result<()> {
         sock.write_all(&data[start..=end]).await?;
         sock.flush().await?;
         sock.shutdown().await?;
-        if matches!(host.kind, Kind::PartsExpire(_)) {
+        if matches!(host.kind, Kind::PartsExpire(_) | Kind::PartGone(_)) {
             // Maglev closes its side once it has read all of it.
             let _ = sock.read(&mut tmp).await;
             host.sent.lock().unwrap().insert(gen);
