@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { StyleSheet, Text, useWindowDimensions, View, type PressableProps } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { ThemeColors, radius, spacing, touch, type } from '../../constants/theme';
+import { perTheme } from '../../constants/perTheme';
 import { browserTabs } from '../../constants/copy';
 import { hostOf } from '../../utils/browserUrl';
 import { isBlank, type Tab } from '../../utils/browser/tabs';
@@ -93,7 +94,7 @@ export function TabPreviewCard({ tab, icon, preview, compact, active, onSelect, 
   );
 }
 
-const makeStyles = (c: ThemeColors) => StyleSheet.create({
+const makeStyles = perTheme((c: ThemeColors) => StyleSheet.create({
   card: { flex: 1, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: radius.md, overflow: 'hidden' },
   cardCompact: { flexDirection: 'row', alignItems: 'center' },
   active: { borderWidth: 2, borderColor: c.accent },
@@ -109,4 +110,4 @@ const makeStyles = (c: ThemeColors) => StyleSheet.create({
   host: { ...type.body, paddingHorizontal: spacing.sm, fontSize: type.size.sm, color: c.textMuted, textAlign: 'center' },
   controls: { position: 'absolute', top: 0, end: 0, flexDirection: 'row' },
   compactControls: { position: 'relative' },
-});
+}));

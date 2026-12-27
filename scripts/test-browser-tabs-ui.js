@@ -121,8 +121,8 @@ check('the card shows for the active tab', /promptFor\(popups, activeId\)/.test(
 
 console.log('back');
 check('back uses backTarget after the page cannot go back', /backTarget\(cur, activeId, !!page\?\.canGoBack\)/.test(scr));
-check('goBack, close-and-switch to the opener, or leave', /next === 'goBack'/.test(scr) && /next === 'leave'\) \{[\s\S]*?return false/.test(scr) && /tabs\.close\(activeId\)/.test(scr));
 const back = scr.slice(scr.indexOf('const handleBack'), scr.indexOf('useFocusEffect('));
+check('goBack, close-and-switch to the opener, or leave', /next === 'goBack'/.test(back) && /next === 'leave'\) \{[\s\S]*?return false/.test(back) && /tabs\.close\(activeId, \{ offerUndo: false \}\)/.test(back));
 check('order: address bar, switcher, menu, pop-up card, then the tab', ['editing', 'switcherOpen', 'linkTarget', 'prompt', 'backTarget'].map((k) => back.indexOf(k)).every((v, i, a) => v >= 0 && (i === 0 || v > a[i - 1])));
 
 console.log('This page menu');
