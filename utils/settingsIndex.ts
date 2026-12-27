@@ -760,7 +760,31 @@ const ALL_SETTINGS: SettingEntry[] = [
     "backup",
     "Backup and restore",
     ["restore", "preferences", "config"],
-    "What to restore",
+    "What to back up",
+  ),
+  e(
+    "backup-part-browser",
+    "Browser preferences",
+    "backup",
+    "Backup and restore",
+    ["backup", "restore", "browser", "preferences", "settings"],
+    "What to back up",
+  ),
+  e(
+    "backup-part-bookmarks",
+    "Bookmarks and folders",
+    "backup",
+    "Backup and restore",
+    ["backup", "restore", "bookmarks", "folders", "saved pages"],
+    "What to back up",
+  ),
+  e(
+    "backup-part-history",
+    "Browsing history",
+    "backup",
+    "Backup and restore",
+    ["backup", "restore", "browser", "history", "visited", "pages"],
+    "What to back up",
   ),
   e(
     "backup-part-search",
@@ -768,7 +792,7 @@ const ALL_SETTINGS: SettingEntry[] = [
     "backup",
     "Backup and restore",
     ["restore", "providers", "search"],
-    "What to restore",
+    "What to back up",
   ),
   e(
     "backup-part-feeds",
@@ -776,7 +800,7 @@ const ALL_SETTINGS: SettingEntry[] = [
     "backup",
     "Backup and restore",
     ["restore", "rss", "auto-download", "rules"],
-    "What to restore",
+    "What to back up",
   ),
   e(
     "backup-part-schedule",
@@ -784,15 +808,15 @@ const ALL_SETTINGS: SettingEntry[] = [
     "backup",
     "Backup and restore",
     ["restore", "timer", "night", "rules"],
-    "What to restore",
+    "What to back up",
   ),
   e(
     "backup-part-assistant",
-    "Assistant",
+    "Assistant settings",
     "backup",
     "Backup and restore",
     ["restore", "ai", "chat"],
-    "What to restore",
+    "What to back up",
   ),
   e(
     "backup-part-torrents",
@@ -800,7 +824,7 @@ const ALL_SETTINGS: SettingEntry[] = [
     "backup",
     "Backup and restore",
     ["restore", "transfers", "magnet", "added paused"],
-    "What to restore",
+    "What to back up",
   ),
   e(
     "backup-part-downloads",
@@ -808,7 +832,7 @@ const ALL_SETTINGS: SettingEntry[] = [
     "backup",
     "Backup and restore",
     ["restore", "files", "transfers"],
-    "What to restore",
+    "What to back up",
   ),
 
   // Browser
@@ -3417,18 +3441,11 @@ const ALL_SETTINGS: SettingEntry[] = [
   ),
   e(
     "backup-include-stats",
-    "Include stats",
-    "backup",
-    "Backup and restore",
-    ["backup", "export", "stats", "statistics", "history", "downloaded", "names", "save"],
-  ),
-  e(
-    "backup-part-stats",
     "Stats",
     "backup",
     "Backup and restore",
-    ["restore", "stats", "statistics", "history", "backup"],
-    "What to restore",
+    ["backup", "export", "restore", "stats", "statistics", "downloaded", "names", "sites"],
+    "What to back up",
   ),
   e(
     "about-copy-crash-report",

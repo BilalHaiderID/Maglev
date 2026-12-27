@@ -397,6 +397,13 @@ class MaglevEngineModule : Module() {
         AsyncFunction("pauseDownload") { id: String, promise: Promise ->
             engine(promise) { EngineHost.pauseDownload(id) }
         }
+        Function("backupStartPauseEpoch") { EngineHost.pauseAllsSoFar().toDouble() }
+        AsyncFunction("resumeRestoredDownload") { id: String, instance: String, firstTapPauses: Double?, promise: Promise ->
+            val pausesBefore = firstTapPauses?.toLong() ?: EngineHost.pauseAllsSoFar()
+            engine(promise) {
+                EngineHost.resumeRestoredDownload(id, instance) { EngineHost.restoreStartAllowed(pausesBefore) }
+            }
+        }
         AsyncFunction("resumeDownload") { id: String, promise: Promise ->
             engine(promise) { EngineHost.resumeDownload(id) }
         }
@@ -485,6 +492,15 @@ class MaglevEngineModule : Module() {
         }
         AsyncFunction("recheck") { id: String, promise: Promise ->
             io(promise) { EngineHost.recheckTorrent(id) }
+        }
+        AsyncFunction("resumeRestoredTorrent") { id: String, instance: String, firstTapPauses: Double?, promise: Promise ->
+            val pausesBefore = firstTapPauses?.toLong() ?: EngineHost.pauseAllsSoFar()
+            engine(promise) {
+                EngineHost.resumeRestoredTorrent(id, instance) { EngineHost.restoreStartAllowed(pausesBefore) }
+            }
+        }
+        AsyncFunction("recheckRestoredTorrent") { id: String, instance: String, promise: Promise ->
+            io(promise) { EngineHost.recheckRestoredTorrent(id, instance) }
         }
         AsyncFunction("pauseAll") { promise: Promise ->
             // Counted on this thread: queued on the engine thread it would wait behind a Start all that is still going.
@@ -1407,8 +1423,9 @@ class MaglevEngineModule : Module() {
         }
 
         // Start all after a restore: the queue stops holding its adds and the downloads it already added are resumed.
-        AsyncFunction("videoQueueStartAll") { id: String, promise: Promise ->
-            videoWork(promise) { com.maglev.engine.videosites.PlaylistQueue.startAll(it, id) }
+        AsyncFunction("videoQueueStartAll") { id: String, firstTapPauses: Double?, promise: Promise ->
+            val pausesBefore = firstTapPauses?.toLong() ?: EngineHost.pauseAllsSoFar()
+            videoWork(promise) { com.maglev.engine.videosites.PlaylistQueue.startAll(it, id, pausesBefore) }
         }
 
         AsyncFunction("videoWorkList") { promise: Promise ->

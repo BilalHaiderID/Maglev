@@ -99,10 +99,10 @@ export default function PasswordEntry() {
   const title = row ? hostText(row.origin) : c.title;
   return (
     <PasswordPage title={title} footer={row ? (
-      <>
-        <Button fullWidth label={c.entry.delete} variant="ghostDanger" onPress={() => { haptic('warn'); setAsking(true); }} />
+      <ButtonPair>
         <Button fullWidth label={c.entry.edit} onPress={() => void edit()} />
-      </>
+        <Button fullWidth label={c.entry.delete} variant="ghostDanger" onPress={() => { haptic('warn'); setAsking(true); }} />
+      </ButtonPair>
     ) : !row && deletePending ? (
       <Button fullWidth label={c.tryAgain} onPress={() => setAsking(true)} />
     ) : null}>

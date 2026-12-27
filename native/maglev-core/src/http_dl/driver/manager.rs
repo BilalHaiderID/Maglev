@@ -101,6 +101,7 @@ impl Downloads {
             counter: AtomicU64::new(1),
             max_active: AtomicU32::new(DEFAULT_MAX_ACTIVE_DOWNLOADS),
             start_lock: Mutex::new(()),
+            backup_start_lock: Mutex::new(()),
             metered: AtomicBool::new(false),
             last_save: Mutex::new(Instant::now()),
             sort_config: Mutex::new(crate::config::SortByTypeConfig::default()),
@@ -320,6 +321,17 @@ impl Downloads {
                 };
                 if let Some(sc) = checkpoint {
                     rec.held = if sc.stream.is_some() { sc.stream_held() } else { sc.held() };
+                    // The stream checkpoint can be newer than the list after a process stop.
+                    // Its byte and segment counts must describe the same prefix.
+                    if let (Some(stream), Some(side)) = (&mut rec.stream, &sc.stream) {
+                        if stream.kind == StreamKind::Hls && sc.name == rec.name
+                            && side.tracks.iter().all(|t| t.done <= t.total)
+                        {
+                            if let Some(done) = side.tracks.iter().try_fold(0usize, |n, t| n.checked_add(t.done)) {
+                                stream.segments_done = done;
+                            }
+                        }
+                    }
                 }
             }
             // The password, cookie or signed query lived in memory only: ask for the link again. A join that has all its
@@ -383,6 +395,51 @@ impl Downloads {
         json!({ "gen": gen, "links": kept_set(&inner.records), "waiting": waiting_set(&inner.records) })
     }
 
+    /// A recovered stream can only run with the identity and byte-check flag a restart will see.
+    /// Hold SAVE_LOCK then inner until the replacement list lands. Neither the live request nor
+    /// the old waiting record changes on failure.
+    pub(super) fn commit_stream_recovery(
+        &self,
+        id: &str,
+        prepare: impl FnOnce(&mut DlRecord, &Live) -> Option<()>,
+        publish: impl FnOnce(&mut Live),
+    ) -> Result<bool, EngineError> {
+        let _save = SAVE_LOCK.lock();
+        let mut guard = self.inner.lock();
+        let inner = &mut *guard;
+        let (Some(row), Some(live)) = (inner.records.get(id), inner.live.get_mut(id)) else { return Ok(false) };
+        let mut next = row.clone();
+        if prepare(&mut next, live).is_none() {
+            return Ok(false);
+        }
+        // NeedsLink -> Queued only rebinds the URL. Add to queue also takes UserPause, with no task in between.
+        next.state = step(next.state, Event::NewLink { matches: true }).0;
+        next.error = None;
+        next.page_on_resume = false;
+        next.unproven_whole = false;
+        next.resume_paused = false;
+        next.wait_for = None;
+        next.asks_password = false;
+        next.paused_tag = None;
+        if next.start_paused {
+            next.start_paused = false;
+            next.state = step(next.state, Event::UserPause).0;
+            next.paused_tag = Some("user".to_string());
+        }
+        let records = inner.records.values().map(|row| persisted(if row.id == id { &next } else { row })).collect();
+        if !self.write_snapshot(records, &inner.news) {
+            return Err(EngineError::new(ErrorCode::StorageUnavailable, "Couldn't save the new link. Try again."));
+        }
+        publish(live);
+        live.sidecar_changed();
+        live.bps = 0;
+        live.stalled = false;
+        account_settle(&mut next, live, now_secs());
+        inner.records.insert(id.to_string(), next);
+        self.snapshot_committed(inner);
+        Ok(true)
+    }
+
     /// Keeps the newest 3 `maglev-downloads.corrupt-*` copies.
     fn prune_backups(&self) {
         let Ok(dir) = std::fs::read_dir(&self.session_dir) else { return };
@@ -395,6 +452,27 @@ impl Downloads {
     /// `false` when the list could not be written.
     pub(super) fn save(&self) -> bool {
         self.save_record(None).0
+    }
+
+    /// Restore returns a usable ID only after its paused row and notification record are on disk.
+    /// The caller holds SAVE_LOCK then inner, so a failed write never publishes a duplicate to a retry.
+    pub(super) fn commit_restored(
+        &self, inner: &mut Inner, mut rec: DlRecord, live: Live,
+    ) -> Result<AddedDownload, EngineError> {
+        let id = rec.id.clone();
+        let transfer_instance = Some(rec.instance_candidate.clone().ok_or_else(crate::transfer_instance::not_saved)?);
+        rec.transfer_instance = transfer_instance.clone();
+        let mut news = inner.news.clone();
+        news.register(&id, false, "h");
+        let downloads = inner.records.values().chain(std::iter::once(&rec)).map(persisted).collect();
+        if !self.write_snapshot(downloads, &news) {
+            return Err(EngineError::internal("Couldn't save this download. Try again."));
+        }
+        inner.live.insert(id.clone(), live);
+        inner.records.insert(id.clone(), rec);
+        inner.news = news;
+        self.snapshot_committed(inner);
+        Ok(AddedDownload { id, transfer_instance, refresh_link: false })
     }
 
     /// Notify the phone when its encrypted link set needs refreshing.
