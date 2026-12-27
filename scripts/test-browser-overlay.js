@@ -22,6 +22,7 @@ check('no full-width footer bar is left', !/styles\.footer\b/.test(scr) && !/\n 
 const overlay = styleBlock(scr, 'overlay');
 check('the overlay fills the page area the Found button moves in', /overlay: \{ \.\.\.StyleSheet\.absoluteFill \}/.test(scr));
 check('the refused-page banner is drawn above the Found button, so its Dismiss can be pressed, and not over a page that covers it', scr.indexOf('<FilesButton') < scr.indexOf('banners.browser.sslRefused.title') && /\{data\.refused && !pageCovered \?/.test(scr));
+check('the Files button and its hint stay off blocked, failed and crashed pages', /\{hasPage && !pageCovered \? \(\s*<View style=\{styles\.overlay\} pointerEvents="box-none">\s*<FilesButton\b/.test(scr));
 check('the overlay lets touches through to the page', /styles\.overlay\} pointerEvents="box-none"/.test(scr));
 check('the overlay sits inside the body, above the web view', scr.indexOf('<TabWebView') < scr.indexOf('styles.overlay}') && scr.indexOf('styles.overlay}') < scr.indexOf('<FoundTray'));
 check('the button gets the one found count and the page in front, and its spoken name gives the count', /found=\{foundCount\}\s+pageUrl=\{page\?\.url \?\? ''\}/.test(scr) && /accessibilityLabel=\{foundTray\.buttonLabel\(found, counts\)\}/.test(read('components/browser/FilesButton.tsx')));
