@@ -1,8 +1,8 @@
 # Maglev settings reference
 
-_Complete index of all 40 Settings screens and 258 options in Maglev for Android, with plain-English explanations and defaults._
+_Complete index of all 40 Settings screens and 259 options in Maglev for Android, with plain-English explanations and defaults._
 
-Use the search box at the top of the **Settings** tab in Maglev to jump directly to any option and highlight it. This page lists all 258 options across 40 screens.
+Use the search box at the top of the **Settings** tab in Maglev to jump directly to any option and highlight it. This page lists all 259 options across 40 screens.
 
 ## About
 
@@ -196,6 +196,7 @@ Use the search box at the top of the **Settings** tab in Maglev to jump directly
 | Open links from other apps | Links from other apps | Makes Maglev your default browser for links that other apps open. Default: On. Turn it off to let Android use another browser or ask you each time. |
 | Desktop site by default | Pages | Asks sites for their desktop version by default. Default: Off. |
 | Text size | Text size | Sets the text size for pages, from 50% to 200%. Default: 100%. Raise it when text is hard to read on small pages. |
+| Tab icons in groups (experimental) | Tabs | Shows site icons in the Browser tab group bar for switching between tabs. Default: Off. |
 | Open links in this group | Tabs | Puts a link that a tab opens into that tab's group. Default: Off. Turn it on if you keep your tabs in groups. |
 | Dark pages | Pages | Darkens pages that only have a light look while Maglev is dark. Default: On. |
 

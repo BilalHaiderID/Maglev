@@ -267,6 +267,9 @@ browser-keep-private-site-choices:
     browsing ends.
   default: Off
   when: Turn it on if you want those choices to stick.
+browser-group-tab-icons:
+  summary: Shows site icons in the Browser tab group bar for switching between tabs.
+  default: Off
 browser-links-in-group:
   summary: Puts a link that a tab opens into that tab's group.
   default: Off
