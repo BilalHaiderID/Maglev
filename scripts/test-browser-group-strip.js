@@ -224,6 +224,79 @@ async function run() {
       assert.equal(scrolls.at(-1).x, count * 48 + 32 - 224, 'first RTL tab clears the right fade');
     }
   }
+  const frames = new Map();
+  let nextFrame = 0;
+  global.requestAnimationFrame = (fn) => { frames.set(++nextFrame, fn); return nextFrame; };
+  global.cancelAnimationFrame = (id) => frames.delete(id);
+  function flushFrame() {
+    const pending = [...frames.values()];
+    frames.clear();
+    for (const fn of pending) fn(0);
+  }
+  // A 1002 px viewport at 135 px per tile. Android can still see nine tiles
+  // when JS receives the tenth layout, so it caps commands at the old end.
+  app.primitive('I18nManager').isRTL = false;
+  for (const race of ['append', 'drag', 'focus', 'select', 'detach', 'early', 'blur']) {
+    await app.show(strip());
+    const show = (n, i = n - 1) => app.show(strip({ showIcons: true, tabs: restored.slice(0, n), activeId: String(i) }));
+    await show(9);
+    const frame = app.find('ScrollView');
+    const scale = 135 / 48;
+    let limit = 303;
+    let position = limit;
+    frame.ref({ scrollTo: ({ x }) => { position = Math.min(limit, Math.round(x * scale)); } });
+    frame.onLayout(layout(0, 1002 / scale));
+    const report = () => frame.onScroll({ nativeEvent: { contentOffset: { x: position / scale } } });
+    report();
+    await show(10);
+    const drag = () => {
+      app.find('ScrollView').onScrollBeginDrag?.({});
+      position = 156;
+      report();
+    };
+    if (race === 'early') drag();
+    slot().onLayout(layout(1260 / scale, 48));
+    if (race === 'append') {
+      app.find('ScrollView').onLayout(layout(0, 996 / scale));
+      app.find('ScrollView').onLayout(layout(0, 1002 / scale));
+    }
+    limit = 438;
+    const other = app.find('Pressable', (p) => p.accessibilityState?.selected === false && p.onFocus);
+    if (race === 'drag') drag();
+    if (race === 'focus' || race === 'blur') await app.run(() => other.onFocus({}));
+    if (race === 'select') await show(10, 0);
+    if (race === 'detach') frame.ref(null);
+    flushFrame();
+    if (race === 'blur') {
+      drag();
+      await app.run(() => other.onBlur({}));
+      flushFrame();
+    }
+    const dragged = ['early', 'drag', 'blur'].includes(race);
+    assert.equal(position, race === 'append' ? 438 : dragged ? 156 : 303, race);
+    if (race === 'append' || race === 'drag') {
+      if (race === 'append') {
+        app.find('ScrollView').onScrollBeginDrag?.({});
+        report();
+      }
+      app.find('ScrollView').onScrollEndDrag?.({});
+      limit = 540;
+      app.find('ScrollView').onLayout(layout(0, 900 / scale));
+      flushFrame();
+      assert.equal(position, dragged ? 156 : 540, 'resize preserves a manual offset or keeps a visible tab clear');
+    }
+    if (dragged) {
+      await show(10, 0);
+      slot().onLayout(layout(16, 48));
+      flushFrame();
+      assert.equal(position, 0, 'new selection overrides a prior drag');
+    }
+    if (race === 'focus') {
+      await app.run(() => other.onBlur({}));
+      flushFrame();
+      assert.equal(position, 438, 'reveal after keyboard focus leaves');
+    }
+  }
   const { openTab, groupTabs } = app.use('utils/browser/tabs');
   const travel = { id: 'travel', name: 'Travel', color: 'blue', private: false };
   for (const isRTL of [false, true]) {
@@ -244,10 +317,12 @@ async function run() {
       const frame = app.find('ScrollView');
       let physicalOffset = isRTL && flat(frame.style).direction !== 'ltr' ? 384 : 0;
       const moves = [];
-      frame.ref({ scrollTo: ({ x }) => { moves.push(x); physicalOffset = x; } });
+      let maximum = 384;
+      frame.ref({ scrollTo: ({ x }) => { moves.push(x); physicalOffset = Math.min(x, maximum); } });
       frame.onLayout(layout(0, 224));
       frame.onContentSizeChange?.(608, 48);
       slot().onLayout(layout(isRTL ? 16 : 544, 48));
+      flushFrame();
       assert.equal(physicalOffset, isRTL ? 0 : 384);
       frame.onScroll({ nativeEvent: { contentOffset: { x: physicalOffset } } });
       const before = actions.length;
@@ -261,6 +336,7 @@ async function run() {
       const report = (x) => resized.onScroll({ nativeEvent: { contentOffset: { x }, contentSize: { width: 656 } } });
       // A command sent from a JS layout callback may run before Android shifts the row.
       for (const event of events) {
+        if (event === 'n') maximum = 432;
         if (event === 'n' && isRTL && flat(resized.contentContainerStyle).direction !== 'ltr') {
           physicalOffset += 48;
           report(physicalOffset);
@@ -268,6 +344,7 @@ async function run() {
         if (event === 's') slot().onLayout(layout(isRTL ? 16 : 592, 48));
         if (event === 'c') resized.onContentSizeChange?.(656, 48);
       }
+      flushFrame();
       assert.equal(physicalOffset, isRTL ? 0 : 432, 'active tab clears the fades after append ' + events);
       assert.deepEqual(moves, isRTL ? [] : [physicalOffset], 'only reveal an offscreen tab ' + events);
       report(physicalOffset);

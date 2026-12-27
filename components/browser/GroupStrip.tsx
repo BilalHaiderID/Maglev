@@ -36,6 +36,10 @@ export interface GroupStripProps {
   onNewTab: () => void;
 }
 
+function insideFades(slot: { x: number; width: number }, offset: number, viewport: number, inset: number = FADE) {
+  return slot.x >= offset + inset && slot.x + slot.width <= offset + viewport - inset;
+}
+
 const chipText = (t: Tab): string => {
   const host = isBlank(t) ? browserTabs.switcher.blankTitle : hostOf(t.url) || t.url;
   return host.length > CHIP_CHARS ? `${host.slice(0, CHIP_CHARS - 1)}…` : host;
@@ -57,13 +61,23 @@ export function GroupStrip({
   const viewport = useRef(0);
   const focused = useRef<string | null>(null);
   const offset = useRef(0);
+  const androidLTR = showIcons && Platform.OS === 'android' && !I18nManager.isRTL;
   const mirrorIcons = showIcons && Platform.OS === 'android' && I18nManager.isRTL;
   const deferred = useRef(false);
   const touchClose = useRef<{ tab: string; finger: number } | null>(null);
   const slots = useRef(new Map<string, { index: number; x: number; width: number }>());
 
+  const dragged = useRef(false);
+  const pending = useRef<number | null>(null);
+  const cancelReveal = useCallback(() => {
+    if (pending.current !== null) cancelAnimationFrame(pending.current);
+    pending.current = null;
+  }, []);
+
   // Host chips and icons have different scroll views. Wait for the new view's own measurements.
   const attachScroll = useCallback((node: React.ComponentRef<typeof ScrollView> | null) => {
+    cancelReveal();
+    dragged.current = false;
     scroll.current = node;
     viewport.current = 0;
     offset.current = 0;
@@ -71,16 +85,17 @@ export function GroupStrip({
     deferred.current = false;
     touchClose.current = null;
     focused.current = null;
-  }, []);
+  }, [cancelReveal]);
 
   // A new selection has the same size, so Android may not send a second layout event.
   const reveal = useCallback(() => {
+    if (dragged.current || pending.current !== null) return;
     const slot = slots.current.get(activeId);
     deferred.current = !!focused.current && focused.current !== activeId;
     if (deferred.current || !slot || !viewport.current) return;
     const left = offset.current + FADE;
     const end = slot.x + slot.width;
-    if (slot.x >= left && end <= offset.current + viewport.current - FADE) return;
+    if (insideFades(slot, offset.current, viewport.current)) return;
     // A second activation may arrive before Android reports the first scroll.
     offset.current = Math.max(0, slot.x < left ? slot.x - FADE : end + FADE - viewport.current);
     scroll.current?.scrollTo({ x: offset.current, animated: false });
@@ -93,10 +108,17 @@ export function GroupStrip({
     for (const [id, slot] of slots.current) if (order.get(id) !== slot.index) slots.current.delete(id);
     if (focused.current && !order.has(focused.current)) focused.current = null;
   }, [showIcons, tabs]);
-  useLayoutEffect(reveal, [reveal]);
+  useLayoutEffect(() => {
+    dragged.current = false;
+    reveal();
+    return cancelReveal;
+  }, [reveal, cancelReveal]);
 
   function measureViewport(event: LayoutChangeEvent) {
     if (viewport.current === event.nativeEvent.layout.width) return;
+    const slot = slots.current.get(activeId);
+    // Android reports layout and scroll in separate floats. Their edges can differ by a fraction of a pixel.
+    if (slot && insideFades(slot, offset.current, viewport.current, FADE - 0.01)) dragged.current = false;
     viewport.current = event.nativeEvent.layout.width;
     reveal();
   }
@@ -140,6 +162,12 @@ export function GroupStrip({
         onScroll={showIcons ? (event) => {
           offset.current = event.nativeEvent.contentOffset.x;
         } : undefined}
+        onScrollBeginDrag={androidLTR ? () => {
+          // A deliberate swipe supersedes even a late layout or deferred blur.
+          dragged.current = true;
+          deferred.current = false;
+          cancelReveal();
+        } : undefined}
         scrollEventThrottle={16}
         scrollsChildToFocus
         keyboardShouldPersistTaps={showIcons ? 'handled' : undefined}
@@ -176,7 +204,17 @@ export function GroupStrip({
               onLayout={showIcons ? (event) => {
                 const { x, width } = event.nativeEvent.layout;
                 slots.current.set(t.id, { index: I18nManager.isRTL ? tabs.length - 1 - index : index, x, width });
-                if (active) reveal();
+                if (!active || dragged.current) return;
+                cancelReveal();
+                // Fabric can dispatch scrollTo before Android mounts the wider row,
+                // clamping the new last tab to the previous end.
+                const overflowTail = index === tabs.length - 1 && x + width + FADE > viewport.current;
+                if (androidLTR && overflowTail) {
+                  pending.current = requestAnimationFrame(() => {
+                    pending.current = null;
+                    reveal();
+                  });
+                } else reveal();
               } : undefined}
               pressableRef={showIcons && active ? activeButtonRef : undefined}
               onFocus={showIcons ? () => { focused.current = t.id; } : undefined}
