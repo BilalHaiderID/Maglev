@@ -1,8 +1,8 @@
 # Maglev settings reference
 
-_Complete index of all 40 Settings screens and 260 options in Maglev for Android, with plain-English explanations and defaults._
+_Complete index of all 40 Settings screens and 262 options in Maglev for Android, with plain-English explanations and defaults._
 
-Use the search box at the top of the **Settings** tab in Maglev to jump directly to any option and highlight it. This page lists all 260 options across 40 screens.
+Use the search box at the top of the **Settings** tab in Maglev to jump directly to any option and highlight it. This page lists all 262 options across 40 screens.
 
 ## About
 
@@ -98,17 +98,19 @@ Use the search box at the top of the **Settings** tab in Maglev to jump directly
 
 | Option | Section | Notes |
 |---|---|---|
-| Export backup | General | Saves your settings, bookmarks, lists, torrents and downloads to one backup file, without passwords, API keys or tokens. Do it before changing phones or after setting things up the way you like. |
-| Restore from backup | General | Opens a backup file and shows what it holds so you can pick what to restore. |
-| Settings | What to restore | Restores your settings, browser preferences, bookmarks and your update and list choices. It replaces the settings on this phone after you confirm. |
-| Search sources | What to restore | Restores your search sources and which ones are on. |
-| Feeds, rules and watched titles | What to restore | Restores your feeds, their auto-download rules and the titles you watch. |
-| Schedule | What to restore | Restores your scheduled downloads and their rules. |
-| Assistant | What to restore | Restores your assistant preferences. |
-| Torrents | What to restore | Adds the backup's torrents again, paused. Files are not in the backup, so Maglev checks the saved folder first. |
-| Downloads | What to restore | Adds the backup's downloads again, paused. Files are not in the backup, so Maglev checks the saved folder first. |
-| Include stats | General | Adds your download stats to the backup, including the names of what you downloaded and the sites they came from. Default: Off. |
-| Stats | What to restore | Restores the stats saved in the backup file. It only shows when the file has stats. |
+| Export backup | General | Saves the parts you select to one unencrypted file. Anyone with the file can read it. Keep it somewhere private. |
+| Restore from backup | General | Opens a backup so you can review its contents and choose what to restore. |
+| Settings | What to back up | Saves app settings, including update and list preferences. Confirm before replacing settings on this phone. Browser preferences and bookmarks have separate switches. |
+| Browser preferences | What to back up | Saves browser preferences such as text size and video quality. Site exceptions stay on this phone. |
+| Bookmarks and folders | What to back up | Adds saved bookmarks and folders to the ones on this phone. |
+| Browsing history | What to back up | Saves sites and page paths from normal browsing, with visit times and counts. Page titles and private browsing history stay out. Default: Off. Select this for each export and again on restore. |
+| Search sources | What to back up | Saves your search sources and which ones are on. |
+| Feeds, rules and watched titles | What to back up | Saves your feeds, their rules and the titles you watch. Turn on any new rules in Feeds after restoring. |
+| Schedule | What to back up | Restoring a schedule replaces the one on this phone. |
+| Assistant settings | What to back up | Saves your assistant preferences. Chat history stays on this phone. |
+| Torrents | What to back up | Saves public torrent records. Restored torrents start paused. Copy the files separately. |
+| Downloads | What to back up | Saves download records. Restored downloads start paused. Copy the files separately. |
+| Stats | What to back up | Daily and monthly totals include private activity. Stats can also include names and sites for public transfers you back up. Default: Off. Maglev remembers your export choice. Turn Stats on separately when restoring. |
 
 ## Browser
 

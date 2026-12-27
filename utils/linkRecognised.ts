@@ -78,6 +78,19 @@ export function shareLinkKind(url: string): ShareKind | null {
   return null;
 }
 
+/** The file identifier native keeps when shortening a recognized share URL for display. */
+export function shareFileQueryId(url: string): string | null {
+  const p = shareParts(url);
+  if (!p?.query || shareLinkKind(url) !== 'file') return null;
+  if (p.host === 'mediafire.com' || p.host === 'www.mediafire.com') {
+    return p.segs.length === 0 ? p.query.split('&')[0] : null;
+  }
+  const drive = p.host === 'drive.google.com' || p.host === 'docs.google.com' || p.host === 'drive.usercontent.google.com';
+  if (drive && !['open', 'uc', 'download'].includes(p.segs[0])) return null;
+  const id = queryValue(p.query, drive ? 'id' : 'resid');
+  return id && !p.path.includes(id) ? id : null;
+}
+
 /** The site a share link is on, for the field's line ("Google Drive file", "OneDrive folder"). Null otherwise. */
 function shareSite(url: string): { site: string; folder: boolean } | null {
   const kind = shareLinkKind(url);

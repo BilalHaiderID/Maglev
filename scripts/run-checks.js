@@ -67,7 +67,9 @@ test-browser-contract|browser,engine|Browser Kotlin view, module registration, T
 test-browser-ui|browser|Address bar parsing, browser prefs, found-files tray and screen wiring.
 test-browser-found-files|browser|Found-files list: sizes, Clear, remove, reset on navigation, size probe limits.
 test-password-page|browser|Sign-in forms on small made-up pages: which boxes count, what was sent, whether it worked, what a fill may touch, and a page that gets in the way.
-test-browser-playing|browser|Now-playing indicator on detected media icons: URL matching, StreamSniff playback, and contracts.
+test-browser-playing|browser|Now-playing indicator on detected media icons: request identity, StreamSniff playback, and contracts.
+test-browser-handoff|browser|Stream selection and refresh ownership across deferred probes and replaced handoffs.
+test-browser-found-identity|browser|Exact request identity, stream promotion and distinct stream labels.
 test-stream-contract|engine,downloads|HLS and DASH saving: JNI names, error codes and the join-before-copy order agree across layers.
 test-route-guards|ui|Every route is inside a Stack.Protected block, so a fresh install opens onboarding.
 test-onboarding-layout|ui|Onboarding step columns keep their width, so no step renders blank.
@@ -103,6 +105,9 @@ test-crash-safety|engine|Local crash log, redaction, report, global handler and 
 test-018-bugs|engine|A call made during engine start waits for it; before any start it fails fast; no mock fallback in release.
 test-play-storage|downloads|Play while downloading and the low-storage protection rules.
 test-backup|settings|Backup and restore modules round-trip the data they own.
+test-backup-selection-ui|settings|Backup screens reset history consent and show partial restore failures.
+test-backup-preservation|settings|Backup validation and imports preserve existing choices and reject ambiguous updates.
+test-backup-restore-reads|settings|A failed read blocks restoration before it can replace local data.
 test-quick-share|downloads|Quick share card: manifest output, setting round trip, link classification.
 test-watch|watch|Watch for a title: matching, new vs seen, schedule, store, notification text, background cycle.
 test-manifest-permissions|build|The release manifest declares only permissions Maglev uses on purpose.
@@ -289,7 +294,7 @@ const value = (n, d) => {
   return i >= 0 && args[i + 1] && !args[i + 1].startsWith('-') ? args[i + 1] : d;
 };
 
-const inTest = new Set([...chain('test'), ...chain('test:search'), ...chain('test:assistant')]);
+const inTest = new Set([...chain('test'), ...chain('posttest'), ...chain('test:search'), ...chain('test:assistant')]);
 // Checks outside `npm test`: the search and updater chains, plus any test-*.js that no npm script lists at all.
 const listed = new Set(Object.keys(pkg.scripts).flatMap(chain));
 const orphans = fs

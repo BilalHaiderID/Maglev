@@ -68,6 +68,12 @@ object VideoWork {
     /** Returns an independent copy of item [id] from the in-memory cache (loading from disk once lazily). */
     fun load(c: Context, id: String): JSONObject? = store.load(dirOf(c), id)
 
+    /** Tests the cached queue state without copying its children. */
+    internal fun canResumeRestoredQueue(c: Context, id: String) = store.canResumeRestoredQueue(dirOf(c), id)
+
+    /** A recovered queue can name downloads whose user choices have since changed. */
+    internal fun requiresIndividualResume(c: Context, id: String) = store.requiresIndividualResume(dirOf(c), id)
+
     /** True when item [id] exists in the cache (loading from disk once lazily). */
     fun exists(c: Context, id: String): Boolean = store.exists(dirOf(c), id)
 
@@ -296,6 +302,7 @@ internal class WorkStore(
     private val initLock = Any()
     private val cache = LinkedHashMap<String, JSONObject>()
     private val deletedDuringLoad = HashSet<String>()
+    private val recovered = HashSet<File>()
 
     @Volatile private var cacheLoaded = false
     @Volatile private var loadedDir: String? = null
@@ -313,11 +320,13 @@ internal class WorkStore(
         synchronized(initLock) {
             if (cacheLoaded && loadedDir == path) return
             val loaded = LinkedHashMap<String, JSONObject>()
+            val uncertain = HashSet<File>()
             var filesRead = 0
             var bytesRead = 0
             if (d.isDirectory) {
                 val files = d.listFiles() ?: emptyArray()
                 for (f in files) {
+                    if (f.name.endsWith(".json.recovered")) uncertain.add(f)
                     if (!f.isFile || !f.name.endsWith(".json")) continue
                     val stem = f.name.removeSuffix(".json")
                     fun read(file: File): JSONObject? = try {
@@ -334,7 +343,11 @@ internal class WorkStore(
                         null
                     }
                     // A power cut after an unsynced write can leave the file empty or cut: the last synced copy is used.
-                    val obj = read(f) ?: File(d, "$stem.json.bak").takeIf { it.isFile }?.let { read(it) } ?: continue
+                    val primary = read(f)
+                    val obj = primary ?: File(d, "$stem.json.bak").takeIf { it.isFile }?.let { read(it) } ?: continue
+                    if (primary == null && hasRestoreChildren(obj)) {
+                        uncertain.add(File(d, "$stem.json.recovered"))
+                    }
                     loaded[stem] = obj
                 }
             }
@@ -345,6 +358,7 @@ internal class WorkStore(
                     cache.clear()
                     deletedDuringLoad.clear()
                 }
+                recovered.addAll(uncertain)
                 for ((k, v) in loaded) {
                     if (k !in cache && k !in deletedDuringLoad) cache[k] = v
                 }
@@ -381,6 +395,12 @@ internal class WorkStore(
         if (!VideoWork.safeId(id)) throw IOException("Couldn't save $id")
         d.mkdirs()
         val dirPath = d.absolutePath
+        // Publish the refusal before the recovered bytes can become a readable primary.
+        // The caller may have rebuilt the JSON from scratch or changed every field.
+        val marker = File(d, "$id.json.recovered")
+        if (synchronized(stateLock) { marker in recovered } && !marker.isFile) {
+            FileOutputStream(marker).use { it.fd.sync() }
+        }
         val f = File(d, "$id.json")
         val tmp = File(d, "$id.json.tmp")
         val bytes = item.toString().toByteArray(Charsets.UTF_8)
@@ -443,6 +463,22 @@ internal class WorkStore(
         return synchronized(stateLock) { cache[id]?.let { copyJson(it) } }
     }
 
+    fun canResumeRestoredQueue(d: File, id: String): Boolean {
+        if (!VideoWork.safeId(id)) return false
+        ensureLoaded(d)
+        return synchronized(stateLock) {
+            val q = cache[id]
+            q != null && q.optString("kind") == "queue" && q.optString("state") != "stopped" &&
+                !isPostJobQueue(q)
+        }
+    }
+
+    /** Recovery belongs to the stored queue, never to caller-supplied JSON. */
+    fun requiresIndividualResume(d: File, id: String): Boolean {
+        ensureLoaded(d)
+        return synchronized(stateLock) { File(d, "$id.json.recovered") in recovered }
+    }
+
     fun exists(d: File, id: String): Boolean {
         if (!VideoWork.safeId(id)) return false
         ensureLoaded(d)
@@ -462,6 +498,11 @@ internal class WorkStore(
         // The copy first: a kill in between leaves the item as it was, never a lone `.bak` standing for a deleted one.
         File(d, "$id.json.bak").delete()
         File(d, "$id.json").delete()
+        val marker = File(d, "$id.json.recovered")
+        if (!File(d, "$id.json").exists() && !File(d, "$id.json.bak").exists()) {
+            marker.delete()
+            synchronized(stateLock) { recovered.remove(marker) }
+        }
         synchronized(stateLock) {
             switchDirIfNeededLocked(dirPath)
             cache.remove(id)
@@ -539,5 +580,22 @@ internal class WorkStore(
             is JSONArray -> copyArray(v)
             else -> v
         }
+    }
+}
+
+/** A post queue replaces its background job under the same ID. Both fields survive a restart. */
+internal fun isPostJobQueue(q: JSONObject): Boolean {
+    val parent = q.opt("parentJob") as? String ?: return false
+    return q.optString("kind") == "queue" && !q.optBoolean("batch") &&
+        parent.isNotEmpty() && q.optString("id") == parent
+}
+
+/** A released list on an older build may retain only its restore entry IDs. */
+internal fun hasRestoreChildren(q: JSONObject): Boolean {
+    if (q.optString("kind") != "queue" || q.optBoolean("batch") || isPostJobQueue(q)) return false
+    if (q.optBoolean("paused") || q.optBoolean("backupReleased")) return true
+    val entries = q.optJSONArray("entries") ?: return false
+    return (0 until entries.length()).any { index ->
+        entries.optJSONObject(index)?.optString("id")?.startsWith("restore-") == true
     }
 }

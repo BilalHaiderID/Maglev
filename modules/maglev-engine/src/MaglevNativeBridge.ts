@@ -26,6 +26,8 @@ import type {
   EngineErrorCode,
   EngineResult,
   ResumeResult,
+  RestoredTorrentResumeResult,
+  DownloadResumeResult,
   ResumeAllResult,
   StartQueuedResult,
   StartQueuedRow,
@@ -40,6 +42,7 @@ import type {
   BoostStatus,
   HealthTag,
   ResolveFilesAction,
+  TorrentAddResult,
   FileRemovalEntry,
   FileRemovalSelection,
   ExistingFiles,
@@ -80,6 +83,7 @@ import type {
   BackgroundRelease,
   UpdateCheck,
   VideoQueueRequest,
+  VideoQueueStartAllResult,
   LinkQueueRequest,
   SignInMode,
   SignInUse,
@@ -200,13 +204,13 @@ const USER_ACTION_METHODS: readonly string[] = [
   // Add flow (a paste, share, search or feed add, including the preflight lookups)
   'addTorrent', 'addDownload', 'resolveMetadata', 'probeUrl', 'probeStream',
   // Torrents
-  'pause', 'resume', 'resumeAnyway', 'recheck', 'pauseAll', 'resumeAll', 'startQueued', 'delete',
+  'pause', 'resume', 'resumeAnyway', 'recheck', 'resumeRestoredTorrent', 'recheckRestoredTorrent', 'pauseAll', 'resumeAll', 'startQueued', 'delete',
   'setIncludedFiles', 'setFilePriorities', 'removeFiles', 'resolveFiles', 'takeOverFiles', 'takeOverDownload', 'cancelTakeOver', 'setHealth', 'scanFileHealth',
   'reannounce', 'addTrackers', 'removeTracker', 'moveStorage',
   // Limits
   'setGlobalLimits', 'setTorrentLimits', 'setTorrentStopWhenDone', 'setDownloadLimits',
   // Link downloads
-  'pauseDownload', 'resumeDownload', 'resumeDownloadAnyway', 'resolveExistingDownload', 'retryDownload', 'removeDownload', 'moveToPhoneStorage',
+  'pauseDownload', 'resumeDownload', 'resumeRestoredDownload', 'resumeDownloadAnyway', 'resolveExistingDownload', 'retryDownload', 'removeDownload', 'moveToPhoneStorage',
   'allowLanHost', 'refreshDownloadUrl',
   // Debrid: sign-in, lookups and everything that changes a job
   'debridConnectStart', 'debridConnectPoll', 'debridSaveKey', 'debridCheck', 'addDebridTorrent', 'debridJobAction',
@@ -231,7 +235,8 @@ const isConfirmedRemoval = (method: string, args: readonly unknown[]) =>
   CONFIRMED_REMOVALS.has(method) || (method === 'debridJobAction' && args[1] === 'cancel') ||
   (method === 'resolveFiles' && args[1] === 'stop');
 const RESTART_ON_NOT_INITIALIZED: ReadonlySet<string> = new Set(
-  USER_ACTION_METHODS.filter((method) => !CONFIRMED_REMOVALS.has(method)),
+  // A torrent resume can observe shutdown after admitting the start.
+  USER_ACTION_METHODS.filter((method) => method !== 'resumeRestoredTorrent' && !CONFIRMED_REMOVALS.has(method)),
 );
 
 type SignInAttempt = { id: DebridSignInId; device: boolean };
@@ -623,7 +628,7 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public addTorrent(source: string, options: AddTorrentOptions = {}) {
     // The module forwards options to Rust as JSON, so they keep their snake_case keys.
     const wire = this.usingNative ? snakeizeKeys(options) : options;
-    return this.route<EngineResult<{ id: string; infoHash: string; repaired?: true; needsChoice?: 'files_foreign'; holdReason?: 'longer'; existing?: ExistingFiles }>>('addTorrent', source, wire);
+    return this.route<EngineResult<TorrentAddResult>>('addTorrent', source, wire);
   }
   public listTorrents() {
     return this.route<
@@ -644,6 +649,16 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   }
   public recheck(id: string): Promise<EngineResult> {
     return this.route('recheck', id);
+  }
+  public backupStartPauseEpoch(): number | undefined {
+    return NativeModule?.backupStartPauseEpoch();
+  }
+
+  public resumeRestoredTorrent(id: string, backupInstanceId: string, pausesBefore?: number): Promise<RestoredTorrentResumeResult> {
+    return this.route('resumeRestoredTorrent', id, backupInstanceId, pausesBefore ?? null);
+  }
+  public recheckRestoredTorrent(id: string, backupInstanceId: string): Promise<EngineResult> {
+    return this.route('recheckRestoredTorrent', id, backupInstanceId);
   }
   public pauseAll(): Promise<EngineResult> {
     return this.route('pauseAll');
@@ -880,7 +895,7 @@ export class MaglevEngineBridge implements MaglevEngineApi {
     if (!sim) return Promise.resolve(unavailable("Maglev can't read that page here.", 'NOT_FOUND') as EngineResult<{ url: string; userAgent: string }>);
     return sim.resolveFreshStreamLink(frameUrl, foundUrl, userAgent, options, timeoutMs);
   }
-  public addDownload(url: string, options: DownloadOptions = {}): Promise<EngineResult<{ id: string }>> {
+  public addDownload(url: string, options: DownloadOptions = {}): Promise<EngineResult<{ id: string; transferInstance?: string }>> {
     return this.route('addDownload', url, options);
   }
   // Video sites (prototype). They do not need the engine, so they skip `route` and its restart rule.
@@ -957,10 +972,10 @@ export class MaglevEngineBridge implements MaglevEngineApi {
     if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as EngineResult<{}>);
     return sim.videoQueueStop(id);
   }
-  public videoQueueStartAll(id: string): Promise<EngineResult<{ started: number }>> {
-    if (NativeModule) return this.callNative('videoQueueStartAll', id);
+  public videoQueueStartAll(id: string, pausesBefore?: number): Promise<VideoQueueStartAllResult> {
+    if (NativeModule) return this.callNative('videoQueueStartAll', id, pausesBefore ?? null);
     const sim = simulatorIfAllowed();
-    if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as EngineResult<{ started: number }>);
+    if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as VideoQueueStartAllResult);
     return sim.videoQueueStartAll(id);
   }
   // Sign-in for video sites. Like the other video-site calls they skip `route`; the simulator has no account to use.
@@ -1114,10 +1129,13 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public pauseDownload(id: string): Promise<EngineResult> {
     return this.route('pauseDownload', id);
   }
-  public resumeDownload(id: string): Promise<ResumeResult> {
+  public resumeRestoredDownload(id: string, transferInstance: string, pausesBefore?: number): Promise<DownloadResumeResult> {
+    return this.route('resumeRestoredDownload', id, transferInstance, pausesBefore ?? null);
+  }
+  public resumeDownload(id: string): Promise<DownloadResumeResult> {
     return this.route('resumeDownload', id);
   }
-  public resumeDownloadAnyway(id: string): Promise<ResumeResult> {
+  public resumeDownloadAnyway(id: string): Promise<DownloadResumeResult> {
     return this.route('resumeDownloadAnyway', id);
   }
   public resolveExistingDownload(id: string, action: ExistingAnswer): Promise<EngineResult> {

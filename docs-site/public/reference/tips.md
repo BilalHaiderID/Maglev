@@ -472,7 +472,7 @@ Stats draws a pixel city from what you downloaded. Each building is a day in a w
 
 ### Back up your settings
 
-Settings, bookmarks, feeds, schedule and your torrent and download lists in one file. Downloaded files, browsing history, chat history and API keys are not included.
+Choose what to save. Turn on Browsing history for each backup if you want it. Anyone with the file can read it. Copy downloaded files separately.
 
 **Where:** Settings › Backup and restore › Export backup
 

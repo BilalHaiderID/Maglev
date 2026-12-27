@@ -707,10 +707,16 @@ impl MaglevEngine {
         if opts.repair_info_hash.is_some() && (!check_debrid || !matches!(src, Source::File(_))) {
             return Err(stale_repair());
         }
+        if opts.restore_from_backup
+            && (!check_debrid || !opts.paused || !matches!(src, Source::Magnet(_)))
+        {
+            return Err(EngineError::new(ErrorCode::InvalidState, "Couldn't restore this torrent."));
+        }
         let now = now_secs();
         let ticket = opts.host_ticket.clone();
 
         let initial_meta = |pending: Option<PendingAdd>| TorrentMeta {
+            backup_actions_armed: true,
             private_discovery: matches!(&src, Source::Magnet(m) if m.discovery != Discovery::Normal),
             host_ticket: opts.host_ticket.clone(),
             // A magnet starts its metadata lookup now.
@@ -736,7 +742,7 @@ impl MaglevEngine {
                     return Err(EngineError::duplicate(id));
                 }
                 if self.is_known(&id, hash) {
-                    if m.discovery != Discovery::Normal {
+                    if opts.restore_from_backup || m.discovery != Discovery::Normal {
                         return Err(EngineError::duplicate(id));
                     }
                     let merged = self.merge_duplicate_trackers(&id, &m.trackers);
@@ -754,14 +760,23 @@ impl MaglevEngine {
                     category: opts.category.clone(),
                     sort_folders: (opts.sort == Some(true))
                         .then(|| self.config.lock().sort_by_type.folders.clone()),
-                    folder_exact: false,
+                    folder_exact: opts.restore_from_backup && opts.restore_folder_exact
+                        && opts.output_folder.as_deref().is_some_and(|folder| !folder.trim().is_empty()),
                     keep_missing_files: opts.keep_missing_files,
                     foreign_left: Vec::new(),
                     total_bytes: 0,
                 };
-                let claim = self.claim_fresh(&id, initial_meta(Some(pending.clone())))
-                    .ok_or_else(|| EngineError::duplicate(id.clone()))?;
-                let transfer_instance = self.save_fresh_ticket(&id, ticket.as_deref())?;
+                let mut initial = initial_meta(Some(pending.clone()));
+                let (claim, result) = if opts.restore_from_backup {
+                    initial.backup_instance_id = crate::meta::backup_instance_id();
+                    self.claim_restored(&id, initial, pause_epoch)?
+                } else {
+                    let claim = self.claim_fresh(&id, initial)
+                        .ok_or_else(|| EngineError::duplicate(id.clone()))?;
+                    let transfer_instance = self.save_fresh_ticket(&id, ticket.as_deref())?;
+                    let backup_instance_id = self.meta.lock().get(&id).and_then(|row| row.backup_instance_id.clone());
+                    (claim, Self::pending_add_result(&id, transfer_instance, backup_instance_id))
+                };
                 if opts.down_limit_bps.is_some() || opts.up_limit_bps.is_some() {
                     self.remember_limits(
                         &id,
@@ -771,16 +786,13 @@ impl MaglevEngine {
                         ),
                     );
                 }
-                self.register_pending(id.clone(), pending, Some(claim));
-                AddResult {
-                    transfer_instance,
-                    repaired: false,
-                    info_hash: id.clone(),
-                    id,
-                    needs_choice: None,
-                    hold_reason: None,
-                    existing: None,
+                self.register_pending(id, pending, Some(claim));
+                if opts.restore_from_backup {
+                    // The saved claim already owns its receipt. Shutdown after the
+                    // commit must not turn this accepted add into a rejection.
+                    return Ok(result);
                 }
+                result
             }
             Source::Url(_) | Source::File(_) => {
                 let mut resolved = self.run(
@@ -810,6 +822,7 @@ impl MaglevEngine {
                         repaired: true,
                         info_hash: id.clone(),
                         id,
+                        backup_instance_id: None,
                         needs_choice: None,
                         hold_reason: None,
                         existing: None,
@@ -839,6 +852,7 @@ impl MaglevEngine {
                 let claim = self.claim_fresh(&id, meta)
                     .ok_or_else(|| EngineError::duplicate(id.clone()))?;
                 let transfer_instance = self.save_fresh_ticket(&id, ticket.as_deref())?;
+                let backup_instance_id = self.meta.lock().get(&id).and_then(|row| row.backup_instance_id.clone());
                 let owner = self.clone();
                 let install = async move { owner.install_fresh(claim, resolved, opts).await };
                 // Only resolution has a deadline. Once local publication starts, Android
@@ -856,6 +870,7 @@ impl MaglevEngine {
                     repaired: false,
                     info_hash: id.clone(),
                     id,
+                    backup_instance_id,
                     needs_choice: held.then(|| HEALTH_FILES_FOREIGN.to_string()),
                     hold_reason,
                     existing,
@@ -865,7 +880,9 @@ impl MaglevEngine {
         self.record_torrent_add(ticket.as_deref(), pause_epoch, result)
     }
 
-    fn save_fresh_ticket(&self, id: &str, ticket: Option<&str>) -> Result<Option<String>, EngineError> {
+    fn save_fresh_ticket(
+        &self, id: &str, ticket: Option<&str>,
+    ) -> Result<Option<String>, EngineError> {
         let mut meta = self.meta.lock();
         if self.shutting_down.load(Ordering::SeqCst) {
             meta.remove(id);
@@ -966,9 +983,60 @@ impl MaglevEngine {
         TorrentTicketFinish::Published
     }
 
-    pub(super) fn claim_fresh(&self, id: &str, initial: TorrentMeta) -> Option<AdmissionGuard> {
-        // Both file and magnet callers can pass is_known before either has inserted a row.
+    fn pending_add_result(
+        id: &str, transfer_instance: Option<String>, backup_instance_id: Option<String>,
+    ) -> AddResult {
+        AddResult {
+            transfer_instance,
+            repaired: false,
+            info_hash: id.to_owned(),
+            id: id.to_owned(),
+            backup_instance_id,
+            needs_choice: None,
+            hold_reason: None,
+            existing: None,
+        }
+    }
+
+    pub(super) fn claim_restored(
+        &self, id: &str, mut initial: TorrentMeta, pause_epoch: u64,
+    ) -> Result<(AdmissionGuard, AddResult), EngineError> {
+        if initial.backup_instance_id.is_none() {
+            return Err(crate::transfer_instance::not_saved());
+        }
         let mut meta = self.meta.lock();
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err(EngineError::not_initialized());
+        }
+        initial.transfer_instance = Some(crate::transfer_instance::new()
+            .ok_or_else(crate::transfer_instance::not_saved)?);
+        let result = Self::pending_add_result(
+            id, initial.transfer_instance.clone(), initial.backup_instance_id.clone(),
+        );
+        if initial.host_ticket.is_some() {
+            initial.host_pause_epoch = Some(pause_epoch);
+            initial.host_add_result = Some(Box::new(result.clone()));
+        }
+        let claim = self.claim_fresh_locked(&mut meta, id, initial)
+            .ok_or_else(|| EngineError::duplicate(id.to_owned()))?;
+        // A tick or the shutdown checkpoint must never save the inserted row
+        // between a failed publication and its rollback.
+        if let Err(e) = meta.save() {
+            warn!("could not save restored torrent add: {e}");
+            meta.remove(id);
+            return Err(crate::transfer_instance::not_saved());
+        }
+        Ok((claim, result))
+    }
+
+    pub(super) fn claim_fresh(&self, id: &str, initial: TorrentMeta) -> Option<AdmissionGuard> {
+        self.claim_fresh_locked(&mut self.meta.lock(), id, initial)
+    }
+
+    fn claim_fresh_locked(
+        &self, meta: &mut MetaStore, id: &str, initial: TorrentMeta,
+    ) -> Option<AdmissionGuard> {
+        // Both file and magnet callers can pass is_known before either has inserted a row.
         if meta.contains(id) || self.admitting.lock().contains_key(id) {
             return None;
         }
@@ -1086,6 +1154,8 @@ impl MaglevEngine {
                 host_ticket: None,
                 host_pause_epoch: None,
                 repair_info_hash: None,
+                restore_from_backup: false,
+                restore_folder_exact: false,
                 only_files: pending.only_files.clone(),
                 paused: false,
                 output_folder: pending.output_folder.clone(),

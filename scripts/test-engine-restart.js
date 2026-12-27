@@ -109,6 +109,23 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
     delete native[method];
   }
 
+  {
+    const b = await fresh();
+    let admissions = 0;
+    native.resumeRestoredTorrent = async () => {
+      calls.push({ m: 'resumeRestoredTorrent' });
+      if (++admissions === 1) {
+        running = false;
+        return { ok: false, code: 'NOT_INITIALIZED' };
+      }
+      return { ok: true, started: true };
+    };
+    const result = await b.resumeRestoredTorrent('torrent', 'a'.repeat(32), 7);
+    check('a restored torrent reply can be lost during shutdown without starting it again',
+      !result.ok && result.code === 'NOT_INITIALIZED' && admissions === 1 && !inits().length && !running);
+    delete native.resumeRestoredTorrent;
+  }
+
   // A restart must not submit a superseded key as a new attempt.
   for (const action of ['replace', 'disconnect', 'cancel', 'other service']) {
     const b = await fresh();
@@ -675,7 +692,7 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
 
   const admissions = [
     'Recheck', 'AddDebridTorrent', 'DebridJobAction', 'DebridCancelJob', 'DebridChooseFiles', 'DebridToTorrent',
-    'DebridRefreshLink', 'SetIncludedFiles', 'SetFilePriorities', 'ResumeDownload', 'SetHealth',
+    'DebridRefreshLink', 'SetIncludedFiles', 'SetFilePriorities', 'ResumeDownload', 'ResumeRestoredDownload', 'SetHealth',
     'ApplyConfig', 'SetTransfersAllowed', 'AddTorrent', 'Resume', 'ResolveMetadata', 'MoveStorage',
     'TakeOver', 'TakeOverDownload', 'ResolveFiles', 'RetryDownload', 'DownloadAgain', 'ResolveExistingDownload',
     'ResumeAnyway', 'ResumeDownloadAnyway', 'AddDownload', 'RefreshDownloadUrl',
@@ -704,6 +721,13 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
   const priorities = fnBody(host, 'fun setFilePriorities(');
   const included = fnBody(host, 'fun setIncludedFiles(');
   const resumeDownload = fnBody(host, 'fun resumeDownload(');
+  const restored = blockAt(fnBody(host, 'fun resumeRestoredDownload('), 'return admitting ');
+  const restoredRows = blockAt(restored, 'copying.changeRows ');
+  const guardedRestored = /fun restoreStartAllowed\([^\n]+\s*!stopping\.get\(\) && pauseAlls\.get\(\) == pausesBefore/.test(host) &&
+    /fun restoreQueueAllowed\([^\n]+\s*restoreStartAllowed\(pausesBefore\) && !videoHeld\(c, id\)/.test(host) &&
+    /return admitting \{\s*withDownloadStart\(id\) \{\s*copying\.changeRows \{/.test(restored) &&
+    /val list = call \{ NativeCore\.nativeListTorrents\(\) \}\s*if \(!isOk\(list\)\) return@changeRows list\s*val row = Json\.list\(list\["downloads"\]\)\.firstOrNull \{ it\["id"\] == id \}\s*if \(!RemovalIdentity\.matches\(instance, row\?\.get\("transferInstance"\) as\? String\)\) \{\s*return@changeRows Json\.failure\("NOT_FOUND"[\s\S]*?clearedFirst\(key,[^\n]*\{\s*(?:\/\/[^\n]*\s*)?if \(!allowed\(\)\) return@clearedFirst Json\.failure\("BUSY", [^\n]+\s*call \{ NativeCore\.nativeResumeRestoredDownload\(id, instance\) \}/.test(restoredRows)
+    ? restoredRows : '';
   const move = blockAt(fnBody(host, 'fun moveStorage('), 'val res = admitting ');
   const resolveFiles = fnBody(host, 'fun resolveFiles(');
   const resolveOwned = fnBody(host, 'private fun resolveFilesOwned(');
@@ -764,6 +788,7 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
         if (name === 'SetHealth' && /else News\.restricting \{ call \{\s*$/.test(before) &&
             /if \(tag\.isBlank\(\)\) \{\s*val canRelease = \{ releaseInputsCurrent\(confirmedReleaseInputs\) \}\s*withTorrentStart\(id\) \{\s*canRelease\.admitIfReady \{ NativeCore\.nativeSetHealth\(id, tag\) \} \?: rulesChanged\(\)\s*\}\s*\} else if \(tag\.all \{ it\.isWhitespace\(\) \|\| it == '\\u0085' \}\) \{[\s\S]*?return setHealth\(id, ""\)\s*\} else News\.restricting \{ call \{ NativeCore\.nativeSetHealth\(id, tag\) \}/.test(setHealth) &&
             m.index >= host.indexOf(setHealth) && m.index < host.indexOf(setHealth) + setHealth.length) continue;
+        if (name === 'ResumeRestoredDownload' && firstCallIn(guardedRestored, m)) continue;
         if (name === 'ResumeDownload' && /return admitting \{\s*withDownloadStart\(id\) \{ clearedFirst\(key\) \{ call \{ NativeCore\.nativeResumeDownload\(id\) \} \} \}/.test(resumeDownload) && firstCallIn(resumeDownload, m)) continue;
         if (name === 'MoveStorage' && /val res = admitting \{\s*copying\.startRows\(transferTargets\(id\) \+ copyTargets\(dest\)\) \{ call \{ NativeCore\.nativeMoveStorage\(id, dest\) \} \}\s*\?: cleanupBusy\(\)/.test(move) && firstCallIn(move, m)) continue;
         if (name === 'Recheck' && /= admitting \{\s*withTorrentStart\(id\) \{\s*stagedImportBusy\(id, userRecheck = true\) \?: call \{ NativeCore\.nativeRecheck\(id, true\) \}/.test(recheck) && firstCallIn(recheck, m)) continue;
@@ -904,6 +929,11 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
   const playlistPublish = blockAt(playlistStart, 'synchronized(addLock)');
   const playlistStop = blockAt(queueSrc, 'private fun stopLocked(c: Context, id: String)');
   const playlistStopWrite = blockAt(playlistStop, 'synchronized(addLock)');
+  const stopAdmission = blockAt(playlistStop, 'synchronized(restoreAdmissionLock)');
+  ok('Stop shares the admission gate with Start all until the restored queue is saved as stopped',
+    blockAt(queueSrc, 'fun startAll(c: Context, id: String').includes('admissionLock = restoreAdmissionLock') &&
+    stopAdmission.includes('synchronized(addLock)') && stopAdmission.includes(playlistStopWrite) &&
+    playlistStopWrite.includes('q.put("state", "stopped")') && !stopAdmission.includes('closeOutSafely('));
   ok('Stop Maglev holds a new playlist queue before its first write, and a post queue keeps its job’s hold and id through the handoff',
     /fun start\(c: Context, spec: [^\n]*\)\s*:\s*Map<String, Any\?>\s*=\s*synchronized\(retryLock\) \{ startLocked\(c, spec, parentJob\) \}/.test(queueSrc) &&
     /val held = try \{\s*synchronized\(addLock\)/.test(playlistStart) &&

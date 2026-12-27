@@ -1923,8 +1923,48 @@ fn resume_during_the_first_link_check_takes_the_start_paused_hold_away() {
     let (rt, dir) = (rt(), tmp("resume_probing"));
     let d = manager(&rt, &dir, &[]);
     put(&d, "dl_probe", State::Resolving, |r| r.start_paused = true);
-    d.resume("dl_probe").unwrap();
+    assert!(d.resume("dl_probe").unwrap().started);
     assert_eq!(d.update("dl_probe", |r, _| r.start_paused), Some(false));
+    assert!(!d.resume("dl_probe").unwrap().started);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resume_reports_only_admission_and_keeps_storage_holds_retryable() {
+    let (rt, dir) = (rt(), tmp("resume_receipt"));
+    let d = manager(&rt, &dir, &[]);
+    put(&d, "dl_failed", State::Error(DlError::Permission), |_| {});
+    put(&d, "dl_waiting", State::NeedsLink, |r| r.resume_paused = true);
+    put(&d, "dl_finished", State::Finished, |_| {});
+    put(&d, "dl_choice", State::Paused(PauseReason::User), |r| {
+        r.existing = Some(crate::http_dl::existing::Existing {
+            kind: crate::http_dl::existing::Kind::Finished,
+            own: false,
+            checked: false,
+            size: None,
+            height: None,
+            duration_secs: None,
+            tracks: vec![],
+        });
+    });
+    for id in ["dl_failed", "dl_waiting", "dl_finished", "dl_choice"] {
+        let receipt = serde_json::to_value(d.resume(id).unwrap()).unwrap();
+        assert!(receipt.get("started").is_none(), "{id}");
+        assert_eq!(receipt["held"], false, "{id}");
+    }
+    assert_eq!(d.resume("dl_removed").unwrap_err().code, ErrorCode::NotFound);
+
+    *d.space_test.lock() = Some(Space { free: 3 * GIB, total: 64 * GIB });
+    put(&d, "dl_held", State::Paused(PauseReason::User), |r| r.size = Some(3 * GIB));
+    let receipt = serde_json::to_value(d.resume("dl_held").unwrap()).unwrap();
+    assert_eq!(receipt["held"], true);
+    assert!(receipt.get("started").is_none());
+
+    *d.space_test.lock() = Some(Space { free: 10 * GIB, total: 64 * GIB });
+    put(&d, "dl_paused", State::Paused(PauseReason::User), |_| {});
+    let receipt = serde_json::to_value(d.resume("dl_paused").unwrap()).unwrap();
+    assert_eq!(receipt["held"], false);
+    assert_eq!(receipt["started"], true);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3244,6 +3284,45 @@ async fn a_download_that_ends_gives_its_slot_to_the_next_one_at_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn backup_page_proof_survives_restart_only_for_a_whole_page() {
+    let dir = std::env::temp_dir().join(format!("maglev-dl-backup-page-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+    let whole = d.add("https://cdn.test/one?token=signed", r#"{"paused":true,"page_url":"https://site.test/watch?v=42","from_read":true}"#).unwrap().id;
+    let cut = d.add("https://cdn.test/two", r#"{"paused":true,"page_url":"https://site.test/watch?v=42&token=privatevalue","from_read":true}"#).unwrap().id;
+    let private = d.add("https://cdn.test/three", r#"{"paused":true,"page_url":"https://site.test/watch?v=43","from_read":true,"private_tab":true}"#).unwrap().id;
+    let get = |id: &str| d.snapshots().into_iter().find(|row| row["id"].as_str() == Some(id)).unwrap();
+    assert_eq!(get(&whole)["backup_page_whole"], true);
+    assert_eq!(get(&whole)["backup_link_whole"], false);
+    assert_eq!(get(&cut)["backup_page_whole"], false);
+    assert_eq!(get(&cut)["backup_link_whole"], true);
+    assert_eq!(get(&private)["backup_page_whole"], false);
+
+    let saved = std::fs::read_to_string(dir.join(STORE_FILE)).unwrap();
+    assert!(!saved.contains("privatevalue"));
+    drop(d);
+    let restarted = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+    let get = |id: &str| restarted.snapshots().into_iter().find(|row| row["id"].as_str() == Some(id)).unwrap();
+    assert_eq!(get(&whole)["backup_page_whole"], true);
+    assert_eq!(get(&cut)["backup_page_whole"], false);
+    assert_eq!(get(&private)["backup_page_whole"], false);
+    assert_eq!(get(&whole)["page_url"], get(&cut)["page_url"]);
+
+    let records = parse_store(saved.as_bytes()).records;
+    let whole = records.iter().find(|r| r.id == whole).unwrap();
+    let cut = records.iter().find(|r| r.id == cut).unwrap();
+    assert_eq!(whole.page_url, cut.page_url);
+    assert!(persisted(whole).backup_page_whole);
+    assert!(!persisted(cut).backup_page_whole);
+
+    let legacy = parse_store(br#"{"downloads":[{"id":"dl_old","page_url":"https://site.test/watch?v=42","from_read":true}]}"#);
+    assert_eq!(legacy.records[0].page_url, whole.page_url);
+    assert!(!persisted(&legacy.records[0]).backup_page_whole);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn transfer_instance_link_refuses_missing_stale_and_finished_notice_instances() {
     let (rt, dir) = (rt(), tmp("transfer-instance-checked"));
@@ -3261,6 +3340,57 @@ fn transfer_instance_link_refuses_missing_stale_and_finished_notice_instances() 
     d.remove_instance("dl_original", false, token, false, false).unwrap();
     assert!(d.snapshots().is_empty());
     drop(d);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn queued_post_rejects_backup_start_even_when_protecting_a_waiting_link() {
+    let (rt, dir) = (rt(), tmp("queued-post-start"));
+    let d = manager(&rt, &dir, &["offline"]);
+    let options = r#"{"paused":true,"queued":true,"skip_waiting_link_refresh":true}"#;
+    let result = d.add("https://fixture.invalid/queued-post.bin", options).unwrap();
+    let id = &result.id;
+    let token = result.transfer_instance.unwrap();
+    assert!(d.resume_restored(id, &token).is_err());
+    assert_eq!(d.state_of(id), Some(State::Paused(PauseReason::User)));
+    drop(d);
+    let reopened = manager(&rt, &dir, &["offline"]);
+    assert!(reopened.resume_restored(id, &token).is_err());
+    assert_eq!(reopened.state_of(id), Some(State::Paused(PauseReason::User)));
+    assert!(reopened.resume(id).is_ok());
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn manual_link_pause_retires_group_authority_for_direct_and_queue_after_restart() {
+    let (rt, dir) = (rt(), tmp("backup-manual-link-pause"));
+    let d = manager(&rt, &dir, &["offline"]);
+    let mut admitted = Vec::new();
+    for (path, options) in [
+        ("direct", r#"{"paused":true,"restore_from_backup":true}"#),
+        ("queue", r#"{"paused":true,"skip_waiting_link_refresh":true}"#),
+    ] {
+        let result = d.add(&format!("https://fixture.invalid/{path}.bin"), options).unwrap();
+        admitted.push((result.id, result.transfer_instance.unwrap()));
+    }
+    let (id, token) = &admitted[0];
+    d.resume(id).unwrap();
+    d.pause_by_hand(id).unwrap();
+    assert!(d.resume_restored(id, token).is_err());
+    assert_eq!(d.state_of(id), Some(State::Paused(PauseReason::User)));
+    let (queue, queue_token) = &admitted[1];
+    d.pause(queue).unwrap();
+    assert!(d.resume_restored(queue, queue_token).is_ok());
+    d.pause_by_hand(queue).unwrap();
+    drop(d);
+    let reopened = manager(&rt, &dir, &["offline"]);
+    for (id, token) in admitted {
+        assert!(reopened.resume_restored(&id, &token).is_err());
+        assert_eq!(reopened.state_of(&id), Some(State::Paused(PauseReason::User)));
+        assert!(reopened.resume(&id).is_ok());
+    }
+    drop(reopened);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -3407,6 +3537,17 @@ fn transfer_instance_link_retry_keeps_the_admission_across_restart() {
     assert_eq!(d.snapshots()[0]["transferInstance"], original);
     d.remove_instance("dl_original", false, &original, false, false).unwrap();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn refreshing_a_page_never_promotes_unknown_backup_proof() {
+    let page = "https://site.test/watch?v=42";
+    let old = DlRecord { page_url: Some(page.into()), ..DlRecord::default() };
+    assert!(!keep_page_proof(&old, page));
+
+    let fresh = DlRecord { page_url: Some(page.into()), backup_page_whole: true, ..DlRecord::default() };
+    assert!(keep_page_proof(&fresh, page));
+    assert!(!keep_page_proof(&fresh, "https://site.test/watch?v=43"));
 }
 
 #[test]
@@ -3569,4 +3710,50 @@ fn checked_removal_retains_a_debrid_child_when_the_list_cannot_be_saved() {
     drop(d);
     assert!(manager(&rt, &dir, &[]).snapshots().is_empty());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn manual_link_action_reports_an_unsaved_revocation_until_retry() {
+    let rt = rt();
+    for resume in [false, true] {
+        let dir = tmp(if resume { "manual-resume-save" } else { "manual-pause-save" });
+        let d = manager(&rt, &dir, &["offline"]);
+        let result = d.add("https://fixture.invalid/clip.bin", r#"{"paused":true,"restore_from_backup":true}"#).unwrap();
+        let id = result.id;
+        let token = result.transfer_instance.unwrap();
+        let action = || if resume { d.resume(&id).map(|_| ()) } else { d.pause_by_hand(&id) };
+        d.list_write_limit_test.store(0, Ordering::Relaxed);
+        for _ in 0..2 {
+            assert_eq!(action().unwrap_err().code, ErrorCode::StorageUnavailable);
+            assert!(d.resume_restored(&id, &token).is_err());
+            assert_eq!(d.state_of(&id), Some(State::Paused(PauseReason::User)));
+        }
+        d.list_write_limit_test.store(u32::MAX, Ordering::Relaxed);
+        action().unwrap();
+        drop(d);
+        let reopened = manager(&rt, &dir, &["offline"]);
+        assert!(reopened.resume_restored(&id, &token).is_err());
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn manual_link_failed_resume_anyway_preserves_network_rule() {
+    let (rt, dir) = (rt(), tmp("restore-manual-wifi"));
+    let d = manager(&rt, &dir, &["wifi_only"]);
+    let result = d.add("https://fixture.invalid/clip.bin", r#"{"paused":true,"restore_from_backup":true}"#).unwrap();
+    let id = result.id;
+    let token = result.transfer_instance.unwrap();
+    d.resume_restored(&id, &token).unwrap();
+    d.govern();
+    assert_eq!(d.state_of(&id), Some(State::Paused(PauseReason::Network)));
+    d.list_write_limit_test.store(0, Ordering::Relaxed);
+    assert_eq!(d.resume_anyway(&id).unwrap_err().code, ErrorCode::StorageUnavailable);
+    assert!(!d.inner.lock().records[&id].allowed_anyway);
+    d.govern();
+    assert_eq!(d.state_of(&id), Some(State::Paused(PauseReason::Network)));
+    assert!(d.resume_restored(&id, &token).is_err());
+    drop(d);
+    let _ = std::fs::remove_dir_all(dir);
 }
