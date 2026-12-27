@@ -22,7 +22,7 @@ import {
   type TabGroup,
   type TabsState,
 } from '../../utils/browser/tabs';
-import { Button, EmptyBlock, IconButton, ListRow, PressableScale, SegmentedControl, Sheet, TextField, useNarrowText } from '../ui';
+import { EmptyBlock, IconButton, ListRow, PressableScale, SegmentedControl, Sheet, TextField } from '../ui';
 import { afterSheetCloses } from './FloatingSheet';
 import { overlayComing, returnFocusTo } from '../../utils/lastPressed';
 import { GroupDot, colourName, groupTitle } from './groupParts';
@@ -31,6 +31,7 @@ import { GroupPicker } from './GroupPicker';
 import { GroupSheet } from './GroupSheet';
 import { PixelIcon } from '../PixelIcon';
 import { previewTitle, tabGrid, TabPreviewCard } from './TabPreviewCard';
+import { siteInitial } from './SiteIcon';
 import { TabSelection } from './TabSelection';
 import { TabIcon } from './TabIcon';
 import { TabMenu } from './TabMenu';
@@ -203,8 +204,6 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
     menuFrom.current = from;
     setTabMenu(id);
   };
-  // Large text: the words "New tab" would leave no room for the heading.
-  const narrow = useNarrowText();
 
   const pageGroup = getGroup(state, page);
   latest.current = { state, page: pageGroup?.id ?? null };
@@ -336,22 +335,23 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
     const compact = columns === 1;
     const name = groupTitle(group, tabs.length);
     const first = tabs.slice(0, 4);
-    const stacks = first.length < 3 ? [first] : [[first[0], first[2]], [first[1], ...first.slice(3)]];
+    // Always four squares: a group of two keeps the shape of a group, with room left in it.
+    const cells = [[first[0], first[1]], [first[2], first[3]]];
     const mosaic = (
       <View style={[styles.mosaic, compact ? styles.small : styles.stretch]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        {stacks.map((column, i) => (
+        {cells.map((line, i) => (
           <View key={i} style={styles.pair}>
-            {column.map(tab => (
+            {line.map((tab, j) => tab ? (
               <View key={tab.id} style={styles.tile}>
-                {renderTabIcon(tab) ?? (
-                  <Text style={styles.tileTitle} numberOfLines={1}>{hostOf(tab.url) || titleOf(tab)}</Text>
-                )}
+                <View style={compact && styles.tileIcon}>{renderTabIcon(tab) ?? (
+                  <Text style={styles.tileTitle} numberOfLines={1}>{compact ? siteInitial(hostOf(tab.url) || titleOf(tab)) : hostOf(tab.url) || titleOf(tab)}</Text>
+                )}</View>
                 {!saved && !pageGroup && previewFor(tab)}
                 {!compact && tab === first[3] && tabs.length > 4 ? (
                   <View style={styles.moreCount}><Text style={styles.count}>+{tabs.length - 4}</Text></View>
                 ) : null}
               </View>
-            ))}
+            ) : <View key={'empty' + j} style={[styles.tile, styles.tileEmpty]} />)}
           </View>
         ))}
       </View>
@@ -436,11 +436,7 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
         <Text style={styles.heading} numberOfLines={1} accessibilityRole="header">
           {browserTabs.switcher.title}
         </Text>
-        {narrow ? (
-          <IconButton icon="plus" accessibilityLabel={browserTabs.switcher.newTab} onPress={() => newLooseTab()} />
-        ) : (
-          <Button label={browserTabs.switcher.newTab} icon="plus" variant="secondary" onPress={() => newLooseTab()} />
-        )}
+        <IconButton icon="plus" accessibilityLabel={browserTabs.switcher.newTab} onPress={() => newLooseTab()} />
         <IconButton icon="more" accessibilityLabel={browserTabs.switcher.menuLabel} pressableRef={menuRef} onPress={() => setMenu('options')} />
       </View>
       <View style={[styles.tools, covered]} {...underGroup}>
@@ -626,18 +622,20 @@ const makeStyles = (c: ThemeColors) =>
     compact: { flexDirection: 'row', alignItems: 'center', flex: 0, flexGrow: 1 },
     rowActive: { borderWidth: 2, borderColor: c.accent },
     rowMain: { flex: 1 },
-    compactMain: { flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch', minHeight: touch.min, gap: spacing.sm, padding: spacing.sm },
+    compactMain: { flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch', minHeight: touch.min, gap: spacing.md, padding: spacing.md },
     controls: { position: 'absolute', end: 0, top: 0, flexDirection: 'row' },
     compactControls: { position: 'relative' },
-    mosaic: { minHeight: 0, overflow: 'hidden', flexDirection: 'row', gap: spacing.xs },
+    mosaic: { minHeight: 0, overflow: 'hidden', gap: spacing.xs },
     stretch: { flex: 1, paddingHorizontal: spacing.xs, paddingBottom: spacing.xs },
-    small: { width: 76, height: 76 },
-    pair: { flex: 1, minHeight: 0, gap: spacing.xs },
+    small: { width: 80, height: 80, padding: spacing.xs, borderRadius: radius.md, backgroundColor: c.surfaceRaised },
+    pair: { flex: 1, minHeight: 0, flexDirection: 'row', gap: spacing.xs },
     moreCount: { position: 'absolute', end: 0, bottom: 0, backgroundColor: c.surface, padding: spacing.xs, borderRadius: radius.sm },
     tile: { flex: 1, minHeight: 0, backgroundColor: c.bg, borderRadius: radius.sm, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+    tileEmpty: { opacity: 0.5 },
+    tileIcon: { transform: [{ scale: 0.6 }] },
     tileTitle: { ...type.body, fontSize: type.size.sm, color: c.textMuted },
     labels: { height: touch.min, paddingStart: spacing.xs, paddingEnd: touch.min * 2, justifyContent: 'center' },
-    compactLabels: { flex: 1, height: 'auto', gap: 2, paddingStart: 0, paddingEnd: 0 },
+    compactLabels: { flex: 1, height: 'auto', gap: spacing.xs, paddingStart: 0, paddingEnd: 0 },
     host: { ...type.body, fontSize: type.size.sm, color: c.textMuted },
     groupLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, minHeight: touch.min / 2 },
     groupName: { ...type.bodyStrong, fontSize: type.size.sm, color: c.text, flexShrink: 1 },
