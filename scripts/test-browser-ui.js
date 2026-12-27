@@ -413,20 +413,42 @@ async function main() {
     const opts = read('app/download-options.tsx');
     const code = ts.transpileModule(opts.slice(opts.indexOf('  const startRead ='), opts.indexOf('  // Update now:')), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const shared = { ...await import('../utils/videoSites.ts'), ...await import('../utils/linkRecognised.ts'), ...await import('../utils/downloadOptions.ts') };
+    const downloadCode = ts.transpileModule(opts.slice(opts.indexOf('  const downloadItems ='), opts.indexOf('  /** `YouDownloadFromOptions`')), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const names = [...new Set([...code.matchAll(/\bset[A-Z]\w+/g)].map((m) => m[0]))];
     const one = JSON.parse(read('scripts/fixtures/video-sites/one-address.json')).tmz.read;
-    const run = async (answer, file, quiet = false, privateOpen = false) => {
-      const s = { phase: null, code: null };
+    const run = async (answer, file, quiet = false, privateOpen = false, url = 'https://www.lego.com/en-us/videos/themes/club/x') => {
+      const s = { phase: null, code: null, readModes: [] };
       const ref = (current) => ({ current });
+      const tiles = ref(null);
       const start = vm.runInNewContext(code + '\n;startRead', { ...shared, ...Object.fromEntries(names.map((n) => [n, () => {}])),
-        setPhase: (p) => { s.phase = p; }, setErrorCode: (c) => { s.code = c; }, setAccountOn: (on) => { s.accountOn = on; }, setTimeout: () => 0, clearTimeout() {}, Date, Math, JSON, Array, Promise,
-        url: 'https://www.lego.com/en-us/videos/themes/club/x', since: null, privateOpen, file, router: { replace: (to) => { s.to = to; } },
+        setPhase: (p) => { s.phase = p; }, setErrorCode: (c) => { s.code = c; },
+        setAccountOn: (on) => { s.accountOn = on; }, setAccountSite: (site) => { s.accountSite = site; },
+        setPostGeneration: (generation) => { s.postGeneration = generation; },
+        setTimeout: () => 0, clearTimeout() {}, Date, Math, JSON, Array, Promise,
+        url, since: null, privateOpen, file, router: { replace: (to) => { s.to = to; } },
         useCallback: (f) => f, cancelRead() {}, dropLimit() {}, token: ref(0), readIdRef: ref(null), limitTimer: ref(null), addingRef: ref(false), refreshingRef: ref(false),
-        accountModeRef: s.account = ref(privateOpen ? 'off' : null), startAfterReadRef: ref(false), queuedAfterReadRef: ref(false), previousTiles: ref(null), nameTouchedRef: ref(false),
+        accountModeRef: s.account = ref(privateOpen ? 'off' : null), startAfterReadRef: ref(false), queuedAfterReadRef: ref(false), previousTiles: tiles, nameTouchedRef: ref(false),
         modeRef: ref({ mode: 'video', touched: false }), subtitleSettingsRef: ref({}), videoPrefs: { soundLanguage: 'original', streamQuality: '720p' },
         loadPlaybackSupport: async () => null, msLeftOfReadLimit: () => 1000, privateReadMode: () => undefined, effectiveLanguages: () => [], defaultSubtitlePicks: () => [],
-        maglevEngine: { noteNewsUse() {}, videoSitesCancel() {}, signInStatus: async () => ({ ok: false }), videoSitesOptions: async () => answer } });
+        maglevEngine: { noteNewsUse() {}, videoSitesCancel() {}, signInStatus: async () => ({ ok: false }), videoSitesOptions: async (...args) => {
+          s.readModes.push(args[5]);
+          return answer;
+        } } });
       await start(false, 'options-1', quiet);
+      s.refreshWithoutAccount = (plainAnswer) => {
+        answer = plainAnswer;
+        return start(true, null, true, true, 'off');
+      };
+      s.savePhotos = async () => {
+        const downloadItems = vm.runInNewContext(downloadCode + '\n;downloadItems', {
+          ...shared, ...s, info: { title: 'P' }, itemCount: tiles.current.length, itemTiles: tiles.current,
+          photos: tiles.current, activeMode: 'photo', baseName: 'P', sanitizeFileName: (name) => name,
+          url, privateOpen, accountModeRef: s.account,
+          save: { queue: () => ({}), remember() {} }, haptic() {}, leave() {},
+          maglevEngine: { videoQueueStart: async (queue) => { s.queue = queue; return { ok: true }; } },
+        });
+        await downloadItems();
+      };
       return s;
     };
     const ok = (json) => ({ ok: true, json: JSON.stringify(json), readAt: 1 });
@@ -451,6 +473,23 @@ async function main() {
       [asked, automatic, unasked].every(({ account }) => account.current === 'off'),
       JSON.stringify([asked, automatic, unasked]));
     check('an automatic account result cannot open privately', automatic.code === 'SITE_FAILED' && automatic.phase !== 'open');
+    const twoPhotos = { ...photo, images: [...photo.images, { ...photo.images[0], position: 2,
+      candidates: [{ ...photo.images[0].candidates[0], url: 'https://cdn.example.com/b.jpg' }] }] };
+    const privatePost = await run({ ...ok(twoPhotos), signIn: {
+      site: 'instagram.com', used: true, explicit: true, postGeneration: 'approved-generation',
+    } }, false, false, true, 'https://www.instagram.com/p/photo/');
+    await privatePost.savePhotos();
+    check('an explicitly approved private post queue can use its own grant',
+      privatePost.queue?.signIn === 'auto' && privatePost.queue.useAccount === true &&
+      privatePost.queue.usedSite === 'instagram.com' && privatePost.queue.postGeneration === 'approved-generation' &&
+      privatePost.queue.noSite === true && privatePost.queue.entries.length === 2 && privatePost.account.current === 'off',
+      JSON.stringify(privatePost.queue));
+    await privatePost.refreshWithoutAccount(ok(twoPhotos));
+    await privatePost.savePhotos();
+    check('a new private read stays off and a refused account leaves no grant on the post queue',
+      privatePost.readModes.length === 2 && privatePost.readModes.every((mode) => mode === 'off') && privatePost.queue?.signIn === 'off' &&
+      !privatePost.queue.useAccount && !privatePost.queue.usedSite && !privatePost.queue.postGeneration && privatePost.queue.noSite === true,
+      JSON.stringify(privatePost.queue));
     const found = await run(ok(one), true);
     check('More options shows a video that was found, file or not', !found.to && found.phase === 'open', JSON.stringify(found));
     const behind = await run({ ok: false, code: 'SITE_FAILED' }, true, true);

@@ -642,13 +642,15 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       setAddError(stopped ? engineStoppedBody(res) : startFailureText(res));
       return false;
     }
+    // A private card's explicit retry can grant the queue access while page reads stay off.
+    const privateQueueGrant = privateOpen && accountOn && accountSite && postGeneration;
     const res = await maglevEngine.videoQueueStart({
       title: info.title || base,
       pageUrl: postLink(url),
       quality: all ? allQueueQuality(videoPrefs.streamQuality) : 'photo',
       // A queue can only say a folder, so the card offers only choices that can be said as one.
       ...(save.queue().folder ? { folder: save.queue().folder as string } : {}),
-      signIn: accountModeRef.current === 'off' ? 'off' : 'auto',
+      signIn: accountModeRef.current === 'off' && !privateQueueGrant ? 'off' : 'auto',
       // The queue reads the post again for each item, so the account this read used travels as the queue's grant.
       ...(accountSite && accountOn ? { usedSite: accountSite, useAccount: true } : {}),
       ...(privateOpen && postGeneration ? { postGeneration } : {}),
