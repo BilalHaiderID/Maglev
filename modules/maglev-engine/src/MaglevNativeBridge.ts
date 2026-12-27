@@ -1,5 +1,7 @@
 import { Platform, requireOptionalNativeModule } from 'expo-modules-core';
 import type {
+  ShareTorrentFile,
+  ShareDownloadFile,
   ActiveBlock,
   NewsState,
   NewsUse,
@@ -216,8 +218,8 @@ export const READ_METHODS: readonly string[] = [
   // A duplicate lookup can be an automatic poll during Undo. It must respect Shut down.
   'downloadConflict', 'shutdown', 'stopMaglev', 'restartEngine', 'cancelResolve', 'getResolveActivity', 'listTorrents', 'getDetail', 'fileHealth', 'exportTorrent',
   'shareExportedTorrent', 'shareViewPng', 'getFreeSpace', 'applyConfig', 'getEffectiveConfig', 'exportDebugLog', 'shareDebugLog', 'getPieceBitfield', 'streamUrl',
-  'version', 'sortPreview', 'pickDownloadFolder', 'useDefaultDownloadFolder', 'pickFolder', 'getPlaybackSupport', 'getStorageStatus', 'folderWritable', 'openFile', 'shareFile',
-  'openFolder', 'openOldFolder', 'openDefaultFolder', 'openDownloadFolder', 'openDownload', 'shareDownload', 'getActiveBlocks', 'getNetworkState', 'setFollowed', 'getFollowed',
+  'version', 'sortPreview', 'pickDownloadFolder', 'useDefaultDownloadFolder', 'pickFolder', 'getPlaybackSupport', 'getStorageStatus', 'folderWritable', 'openFile', 'shareFile', 'shareFiles',
+  'openFolder', 'openOldFolder', 'openDefaultFolder', 'openDownloadFolder', 'openDownload', 'shareDownload', 'shareDownloads', 'getActiveBlocks', 'getNetworkState', 'setFollowed', 'getFollowed',
   'getBoostStatus', 'boostStop', 'resetBoostCount', 'setLeaving',
   'openStream', 'setSchedule', 'getScheduleStatus', 'setFeedAutomation', 'getFeedAutomationStatus', 'setGovernance',
   // Debrid: account reads, and the calls that only forget or cancel
@@ -838,6 +840,10 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public shareFile(id: string, fileIndex: number): Promise<EngineResult> {
     return this.route('shareFile', id, fileIndex);
   }
+
+  public shareFiles(id: string, files: readonly ShareTorrentFile[]): Promise<EngineResult> {
+    return this.route('shareFiles', id, files);
+  }
   public openFolder(id: string): Promise<EngineResult> {
     return this.route('openFolder', id);
   }
@@ -1126,6 +1132,10 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   }
   public shareDownload(id: string): Promise<EngineResult> {
     return this.route('shareDownload', id);
+  }
+
+  public shareDownloads(files: readonly ShareDownloadFile[]): Promise<EngineResult> {
+    return this.route('shareDownloads', files);
   }
   public moveToPhoneStorage(id: string): Promise<EngineResult<{ folder: string; name?: string }>> {
     return this.route('moveToPhoneStorage', id);

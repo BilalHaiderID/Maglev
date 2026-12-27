@@ -420,6 +420,9 @@ class MaglevEngineModule : Module() {
         AsyncFunction("shareDownload") { id: String, promise: Promise ->
             engine(promise) { EngineHost.shareDownload(id) }
         }
+        AsyncFunction("shareDownloads") { files: List<Map<String, Any?>>, promise: Promise ->
+            io(promise) { EngineHost.shareDownloads(files) }
+        }
         // A rename on the same drive, or a copy of up to a few GB when it is refused: off the main thread.
         AsyncFunction("moveToPhoneStorage") { id: String, promise: Promise ->
             io(promise) { EngineHost.moveToPhoneStorage(id) }
@@ -686,6 +689,9 @@ class MaglevEngineModule : Module() {
         }
         AsyncFunction("shareFile") { id: String, fileIndex: Int, promise: Promise ->
             engine(promise) { EngineHost.shareFile(id, fileIndex) }
+        }
+        AsyncFunction("shareFiles") { id: String, files: List<Map<String, Any?>>, promise: Promise ->
+            io(promise) { EngineHost.shareFiles(id, files) }
         }
         AsyncFunction("openFolder") { id: String, promise: Promise ->
             engine(promise) { EngineHost.openFolder(id) }

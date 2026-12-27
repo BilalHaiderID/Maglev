@@ -59,6 +59,7 @@ import com.maglev.engine.service.MaglevTorrentService
 import com.maglev.engine.service.Notifications
 import com.maglev.engine.service.TransferSummary
 import com.maglev.engine.storage.FileActions
+import com.maglev.engine.storage.ShareSelection
 import com.maglev.engine.storage.GalleryHide
 import com.maglev.engine.storage.CopyFailures
 import com.maglev.engine.storage.SafCopyTemp
@@ -1728,7 +1729,7 @@ object EngineHost {
         return DownloadFileCheck.look(c, folder, name, StorageManager.copiedUri(c, DL_PREFIX + id), treeCache)
     }
 
-    private fun isFinished(t: Map<String, Any?>): Boolean {
+    private fun isFinished(t: Map<*, *>): Boolean {
         (t["finished"] as? Boolean)?.let { return it }
         val total = Json.long(t["total_bytes"])
         return total > 0 && Json.long(t["progress_bytes"]) >= total
@@ -6876,6 +6877,44 @@ object EngineHost {
     }
     fun shareFile(id: String, fileIndex: Int) = fileAction(id, fileIndex) { c, f, r, alt, exact, tree -> FileActions.shareFile(c, f, r, alt, exact, tree) }
 
+    /** Revalidates all selected file indices against a single native detail reply. */
+    fun shareFiles(id: String, files: List<Map<String, Any?>>): Map<String, Any?> {
+        val c = requireCtx() ?: return Json.failure("ENGINE_UNAVAILABLE", "Module is not attached")
+        if (id.isBlank()) return invalidShareSelection()
+        val indices = ShareSelection.uniqueKeys(files) { ShareSelection.fileIndex(it["index"]) }
+            ?: return invalidShareSelection()
+        val epoch = copying.snapshot()
+        val detail = call { NativeCore.nativeGetDetail(id) }
+        if (!isOk(detail)) return detail
+        val snapshot = detail["snapshot"] as? Map<*, *> ?: return missingShareFile()
+        if (snapshot["state"] == "MOVING" || snapshot["health"] == "files_foreign") {
+            return unavailableShareSelection()
+        }
+        val folder = snapshot["output_folder"] as? String ?: return missingShareFile()
+        val byIndex = Json.list(detail["files"]).associateBy { ShareSelection.fileIndex(it["index"]) }
+        val staged = StorageManager.isStagingPath(c, folder)
+        val deliveryTree = if (staged) StorageManager.deliveryTree(c, id, folder) else null
+        val publishedTree = if (staged) StorageManager.publishedTree(c, id, folder) else null
+        val pending = deliveryTree != null && isFinished(snapshot) &&
+            !StorageManager.isCopied(c, id, folder, deliveryTree) &&
+            !copyFailures.showFailure(id, copying.contains(id)) && !gaveUp(c, id, deliveryTree)
+        val recorded = publishedTree?.let { StorageManager.copiedFilesIn(c, id, it) }
+        val receipts = if (deliveryTree != null) torrentCopyProofs(c, id) else emptyMap()
+        val selection = indices.mapIndexed { position, index ->
+            val file = byIndex[index] ?: return missingShareFile()
+            if (!ShareSelection.torrentMatches(files[position], file)) return unavailableShareSelection()
+            val path = file["path"] as String
+            val receipt = deliveryTree?.let { receipts[TorrentPublicationKey(it, path)] }
+            val treePath = if (publishedTree != null) receipt?.path ?: recorded?.get(path) else null
+            if (!ShareSelection.mayResolveTorrent(pending, publishedTree != null, treePath, receipt?.unresolved == true)) {
+                return unavailableShareSelection()
+            }
+            FileActions.ShareSource(folder, path, Json.long(file["length"]), publishedTree, treePath,
+                torrentProof = if (publishedTree != null) receipt?.proof else null)
+        }
+        return shareOwned(c, epoch, copyTargets(folder, deliveryTree) + "row:$id", selection)
+    }
+
     /**
      * Opens a finished link download with the app the phone picks. Same file resolution as
      * [openFile]: FileProvider for a POSIX path, else the SAF tree once the staged copy was moved there.
@@ -6929,6 +6968,87 @@ object EngineHost {
         }
         return if (err == null) linkedMapOf("ok" to true) else Json.failure("NOT_FOUND", err)
     }
+
+    /** Shares only finished link downloads whose fresh visible name still matches the request. */
+    fun shareDownloads(files: List<Map<String, Any?>>): Map<String, Any?> {
+        val c = requireCtx() ?: return Json.failure("ENGINE_UNAVAILABLE", "Module is not attached")
+        val ids = ShareSelection.uniqueKeys(files) { (it["id"] as? String)?.takeIf(String::isNotBlank) }
+            ?: return invalidShareSelection()
+        val held = ArrayList<String>(ids.size)
+        return try {
+            for (id in ids) {
+                if (!changingFile.add(id)) return unavailableShareSelection()
+                held.add(id)
+            }
+            shareDownloadsOwned(c, ids, files)
+        } finally {
+            held.forEach { changingFile.remove(it) }
+        }
+    }
+
+    private fun shareDownloadsOwned(
+        c: Context, ids: List<String>, files: List<Map<String, Any?>>,
+    ): Map<String, Any?> {
+        val epoch = copying.snapshot()
+        val result = call { NativeCore.nativeListTorrents() }
+        if (!isOk(result)) return result
+        val downloads = Json.list(result["downloads"])
+        val byId = downloads.associateBy { it["id"] }
+        val priorRoots by lazy { priorBatchRoots(c, downloads) }
+        val targets = mutableSetOf<String>()
+        val selection = ids.mapIndexed { position, id ->
+            val download = byId[id] ?: return missingShareFile()
+            if (id in missingDownloads) return missingShareFile()
+            if (download["state"] != "finished") return unavailableShareSelection()
+            val folder = download["folder"] as? String ?: return missingShareFile()
+            val name = download["name"] as? String ?: return missingShareFile()
+            val key = DL_PREFIX + id
+            val moved = StorageManager.movedTo(c, key)?.let { File(it) }
+            val currentName = moved?.name ?: name
+            if (files[position]["name"] != currentName || !ShareSelection.isRelativePath(currentName) ||
+                '/' in currentName
+            ) return unavailableShareSelection()
+            val currentFolder = moved?.parent ?: folder
+            targets += "row:$key"
+            val copyUri = if (moved == null) StorageManager.copiedUri(c, key)?.let(Uri::parse) else null
+            val deliveryTree = if (moved == null && StorageManager.isStagingPath(c, folder)) {
+                stagedDownloadTree(c, download, id, folder, downloads) { priorRoots[it] }
+            } else null
+            if (deliveryTree != null && !StorageManager.isCopied(c, key, folder, deliveryTree) &&
+                !copyFailures.showFailure(key, copying.contains(key)) && !gaveUp(c, key, deliveryTree)
+            ) return unavailableShareSelection()
+            targets += copyTargets(currentFolder, deliveryTree)
+            val size = (download["size"] as? Number)?.toLong()?.takeIf { it >= 0 }
+            FileActions.ShareSource(currentFolder, currentName, size, savedUri = copyUri)
+        }
+        return shareOwned(c, epoch, targets, selection)
+    }
+
+    private fun shareOwned(
+        c: Context, epoch: Any, targets: Set<String>, files: List<FileActions.ShareSource>,
+    ): Map<String, Any?> {
+        // A writer or cleanup can retire a file between the native snapshot and the provider lookup.
+        val read = copying.reserveCleanup(epoch, targets) ?: return unavailableShareSelection()
+        return try {
+            when (FileActions.shareSelection(c, files)) {
+                FileActions.ShareResult.Launched -> mapOf("ok" to true)
+                FileActions.ShareResult.Missing -> missingShareFile()
+                FileActions.ShareResult.NoAccess -> Json.failure("PERMISSION", "Maglev couldn't read all the selected files.")
+                FileActions.ShareResult.Refused -> Json.failure("SHARE_FAILED", "Couldn't open sharing. Try again.")
+            }
+        } finally {
+            copying.cancelCleanup(read)
+        }
+    }
+
+    private fun invalidShareSelection() =
+        Json.failure("INVALID_ARGUMENT", "Select one or more files to share.")
+
+    private fun unavailableShareSelection() =
+        Json.failure("INVALID_STATE", "Some selected files have changed or aren't ready to share.")
+
+    private fun missingShareFile() =
+        Json.failure("NOT_FOUND", "Some selected files are no longer available.")
 
     /**
      * Whether the phone is online and whether the current link counts as mobile data. `metered` is true on any

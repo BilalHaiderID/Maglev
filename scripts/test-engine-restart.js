@@ -87,6 +87,28 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
     return b;
   };
 
+  for (const [method, args] of [
+    ['shareFiles', ['t1', [{ index: 1, path: 'A/a.mp4', length: 23 }, { index: 7, path: 'B/b.txt', length: 19 }]]],
+    ['shareDownloads', [[{ id: 'dl_1', name: 'a.zip' }, { id: 'dl_2', name: 'b.pdf' }]]],
+  ]) {
+    const b = await fresh();
+    check(method + ' is available', typeof b[method] === 'function');
+    if (typeof b[method] !== 'function') continue;
+    const received = [];
+    native[method] = async (...payload) => {
+      received.push(payload);
+      return running ? { ok: true } : { ok: false, code: 'NOT_INITIALIZED' };
+    };
+    const expected = JSON.stringify(args);
+    const result = await b[method](...args);
+    check(method + ' sends the complete selection once', result.ok && received.length === 1 && JSON.stringify(received[0]) === expected);
+    running = false;
+    const stopped = await b[method](...args);
+    check(method + ' never reopens the chooser after shutdown', !stopped.ok && stopped.code === 'NOT_INITIALIZED' &&
+      received.length === 2 && !running && !inits().length);
+    delete native[method];
+  }
+
   // A restart must not submit a superseded key as a new attempt.
   for (const action of ['replace', 'disconnect', 'cancel', 'other service']) {
     const b = await fresh();

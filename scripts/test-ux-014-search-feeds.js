@@ -106,14 +106,14 @@ function noticeApp() {
   const cut = (src, from, to) => src.slice(src.indexOf(from), src.indexOf(to));
   const helpers = cut(ctx, '/** A notice with an action shows', 'type TapKind').replace(/^export /gm, '');
   // The effect reads the notice from state: here it asks for it.
-  const body = cut(ctx, '  const putNotice = useCallback(', '  /** Every change to the pending map')
-    .replace('if (notice) return;', 'if (current()) return;').replace('[notice, putNotice]', '[]');
+  const body = cut(ctx, '  const dismissNotice = useCallback(', '  /** Every change to the pending map')
+    .replace('if (notice ||', 'if (current() ||').replace('[notice, putNotice]', '[]');
   const { VIEW_NOTICE_MS, viewNoticeMs } = require('../utils/viewNotice.ts');
   const make = new Function('setTimeout', 'clearTimeout', 'setNotice', 'useEffect', 'current', 'viewNoticeMs', 'VIEW_NOTICE_MS',
     js(`const ERROR_NOTICE_MS = 4000; const useCallback = (f) => f;
       const ref = (current) => ({ current });
       const pendingRemoval = ref(null);
-      const noticeSeq = ref(0), noticeTimer = ref(null), noticeHold = ref(null), noticeQueue = ref([]), noticeShown = ref(null), noticeAction = ref(null), briefTimeout = ref(VIEW_NOTICE_MS), screenReader = ref(false);
+      const noticeSeq = ref(0), noticeId = ref(null), noticeTimer = ref(null), noticeHold = ref(null), noticeQueue = ref([]), noticeShown = ref(null), noticeAction = ref(null), briefTimeout = ref(VIEW_NOTICE_MS), screenReader = ref(false);
       ${helpers}
       ${body}`) + '\nreturn { showNotice, dismissNotice, pendingRemoval };');
   let notice = null;
@@ -130,7 +130,7 @@ function noticeApp() {
   // Feeds' own add, with the downloader stopped until `app.up`.
   const { addErrorNotice, addErrorSnackbar } = require('../utils/addErrorNotice.ts');
   const { notices } = require('../constants/copy.ts');
-  const app = { ...api, flush, up: false, restarts: 0, startsOk: true, get notice() { return notice; }, remove: () => set(null) };
+  const app = { ...api, flush, up: false, restarts: 0, startsOk: true, get notice() { return notice; }, remove: () => api.dismissNotice(notice?.id) };
   const deps = {
     useCallback: (f) => f, peersFirst: true, oneTapAddNote: () => null, onMeteredNetwork: false, settings: { network: { wifiOnly: false } },
     setMobileAsk() {}, setBusyId() {}, setSessionAdded() {}, markSeen() {}, router: { push() {} }, notices, addErrorNotice, addErrorSnackbar,
