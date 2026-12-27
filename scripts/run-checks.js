@@ -77,6 +77,7 @@ test-cached-startup|engine,transfers|Saved transfers remain accessible during a 
 test-download-native|downloads,engine|Link download native actions: open folder, completion Open, notification routing.
 test-download-gaps|downloads|Open folder everywhere, Saved to row, Clear finished, undo for link removal.
 test-add-menu|downloads,ui|Add menu sheet and the add-download rename.
+test-notice-dismissal|downloads,ui|Swipe dismisses only its own transient notice and leaves actions available for taps.
 test-ux-014-adds|downloads,ui|One notice host, mobile-data note and folder row in the browser sheets.
 test-ux-014-search-feeds|search,feeds|Search rows and preview, Feeds refresh and new markers, plain settings wording.
 test-ux-014-transfers|transfers|Resume anyway, Done while seeding, Open on finished cards, one merged list.

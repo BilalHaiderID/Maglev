@@ -21,6 +21,7 @@ import { useSubtitleAvailability } from '../../components/subtitles/useSubtitleE
 import { fileEntryMode, torrentEntryMode, torrentTarget, type SubtitleTarget } from '../../components/subtitles/flow';
 import { OPEN_FOLDER_FAILED_TEXT } from '../../utils/downloadCopy';
 import { friendlyPath } from '../../components/settings/SettingsParts';
+import { SwipeNotice, noticeDismissAccessibility } from '../../components/ui/SwipeNotice';
 import { Banner, Button, ButtonPair, Dialog, EDGES_NO_BOTTOM, EmptyBlock, IconButton, ListRow, LongName, ProgressBar, Screen, SegmentedControl, useBottomBarPadding, useNarrowText } from '../../components/ui';
 import { SpeedChart } from '../../components/SpeedChart';
 import { PiecesMatrix } from '../../components/PiecesMatrix';
@@ -199,12 +200,24 @@ export default function TorrentDetailScreen() {
   const revealBar = useCallback((y: number) => listRef.current?.scrollToOffset({ offset: filterBlockY.current + y, animated: false }), []);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // An old button can fire after replacement or twice before React commits the change.
+  const liveNotice = useRef<Notice | null>(null);
+  const dismissDetailNotice = useCallback((expected: Notice) => {
+    if (liveNotice.current !== expected) return false;
+    liveNotice.current = null;
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = null;
+    setNotice(null);
+    return true;
+  }, []);
   const showNotice = useCallback((n: Notice) => {
-    setNotice(n);
+    const next = { ...n };
+    liveNotice.current = next;
+    setNotice(next);
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
     // A notice with a button stays long enough to read it and reach the button.
-    noticeTimer.current = setTimeout(() => setNotice(null), n.actionLabel ? 8000 : 3500);
-  }, []);
+    noticeTimer.current = setTimeout(() => dismissDetailNotice(next), n.actionLabel ? 8000 : 3500);
+  }, [dismissDetailNotice]);
   useEffect(() => () => {
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
   }, []);
@@ -1508,13 +1521,18 @@ export default function TorrentDetailScreen() {
           (a refusal, "Freed 2 GB") would otherwise land in the header, far above the files. */}
       {notice ? (
         <View style={[styles.noticeDock, { paddingBottom: selection ? spacing.sm : barPadding }]}>
-          <Banner
-            tone={notice.tone}
-            title={notice.text}
-            actionLabel={notice.actionLabel}
-            onAction={notice.onAction ? () => { setNotice(null); notice.onAction?.(); } : undefined}
-            onDismiss={() => setNotice(null)}
-          />
+          <SwipeNotice identity={notice} onDismiss={() => dismissDetailNotice(notice)}>
+            {(guard, dismissNow) => (
+              <Banner
+                tone={notice.tone}
+                title={notice.text}
+                actionLabel={notice.actionLabel}
+                onAction={notice.onAction && guard(() => { if (dismissDetailNotice(notice)) notice.onAction?.(); })}
+                onDismiss={dismissNow}
+                titleAccessibility={noticeDismissAccessibility(dismissNow)}
+              />
+            )}
+          </SwipeNotice>
         </View>
       ) : null}
 
