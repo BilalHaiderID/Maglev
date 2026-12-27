@@ -5,6 +5,7 @@ import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -26,6 +27,31 @@ class ReaderSitesTest {
             assertEquals("$url may be a page", row.getBoolean("mayBePage"), may)
             assertEquals("$url $answer", row.getString("then").uppercase(), ReaderSites.afterCheck(probe, may).name)
         }
+    }
+
+    @Test fun onlyDataWaitsForAPageThatWasReallyRead() {
+        for (mime in listOf("application/json", "application/ld+json; charset=utf-8", "text/javascript", "application/xml", "text/xml", "TEXT/PLAIN")) {
+            assertTrue(mime, ReaderSites.isData(mime, ""))
+            assertTrue(mime, ReaderSites.isData(mime, "watch.php"))
+        }
+        assertTrue(ReaderSites.isData(null, "player.json") && ReaderSites.isData("application/octet-stream", "app.js"))
+        for ((mime, name) in listOf(
+            "video/mp4" to "", "audio/mpeg" to "a.mp3", "image/svg+xml" to "", "application/pdf" to "a.pdf", "application/zip" to "",
+            "application/vnd.android.package-archive" to "app.apk", "text/plain" to "film.mp4", "text/plain" to "app.apk", "application/octet-stream" to "",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" to "", null to "",
+        )) assertFalse("$mime $name", ReaderSites.isData(mime, name))
+    }
+
+    @Test fun aReadThatNeverHappenedProvesNothing() {
+        for (code in listOf("READ_TIMEOUT", "NETWORK", "SITE_READER_FAILED", "VIDEO_SITES_UNAVAILABLE", "SITE_RATE_LIMITED", "SITE_NEEDS_LOGIN", "SIGN_IN_MISSING"))
+            assertTrue(code, ReaderSites.notRead(code))
+        for (code in listOf("SITE_NO_VIDEO", "SITE_NO_FORMAT", "SITE_NOT_SUPPORTED", "SITE_PROTECTED", "STREAM_LIVE", "SITE_FAILED"))
+            assertFalse(code, ReaderSites.notRead(code))
+        // The kept file is only reached by reading again.
+        val kept = JSONObject().put("file", JSONObject().put("name", "a.json"))
+        assertEquals("try_again", VideoJobs.stepOf(kept, "SITE_RATE_LIMITED"))
+        assertEquals("open", VideoJobs.stepOf(kept, "SITE_NEEDS_LOGIN"))
+        assertEquals("show", VideoJobs.stepOf(JSONObject(), "SITE_RATE_LIMITED"))
     }
 
     /** The file holds SHA-256 hashes: a host is left out when it, or a domain above it, is among them. */

@@ -491,7 +491,7 @@ object VideoJobs {
             limit.cancel(false)
             when {
                 e.code == VideoSites.CANCELLED && EngineHost.videoHeld(c, id) -> Unit
-                addKnownFile(c, id) -> Unit
+                addKnownFile(c, id, notRead = timedOut.get() || ReaderSites.notRead(e.code)) -> Unit
                 timedOut.get() -> fail(c, id, VideoSites.READ_TIMEOUT)
                 // Nothing else kills a job's read, so a kill here is a read that went wrong: it still ends visibly.
                 e.code == VideoSites.CANCELLED -> fail(c, id, VideoSites.FAILED)
@@ -724,20 +724,22 @@ object VideoJobs {
     /**
      * Ends a job whose read found no video or sound on the file the server named, to the card or now ([askForFile]), when
      * there is one: the add and its result are written under one lock, as in [add]. False when there is no file, or the job is
-     * gone. An add cut off before the job was deleted reads again, and the engine then knows the link.
+     * gone. An add cut off before the job was deleted reads again, and the engine then knows the link. [notRead]: the read
+     * failed before it could say what the page holds. A site's JSON, script, XML or text is then not saved as the media: the
+     * job says why it stopped and keeps the file for a Try again whose read finds that the page holds nothing.
      */
-    private fun addKnownFile(c: Context, id: String): Boolean {
+    private fun addKnownFile(c: Context, id: String, notRead: Boolean = false): Boolean {
         askForFile(c, id)
-        return addNamedFile(c, id)
+        return addNamedFile(c, id, notRead)
     }
 
-    private fun addNamedFile(c: Context, id: String): Boolean = synchronized(VideoWork.lock) {
+    private fun addNamedFile(c: Context, id: String, notRead: Boolean): Boolean = synchronized(VideoWork.lock) {
         val j = VideoWork.load(c, id) ?: return false
         val file = j.optJSONObject("file")
         if ((file == null && !j.optBoolean("askFile")) || j.optString("state") !in BUSY) return false
         // Stop Maglev holds the job as it is, also when it may still have to ask.
         if (EngineHost.videoAddHeld(c, id)) return true
-        if (file == null) return false
+        if (file == null || (notRead && isPageData(c, j))) return false
         val info = QuickShareAdd.Info(
             file.optString("name"), null, null, null,
             mime = file.optString("mime").ifEmpty { null }, plan = file.optString("plan").ifEmpty { null },
@@ -758,6 +760,12 @@ object VideoJobs {
             notify(c, j, ended, null)
         }
         true
+    }
+
+    /** The file job [j] knows of is data from a site whose pages the reader takes, so most likely not what you asked for. */
+    private fun isPageData(c: Context, j: JSONObject): Boolean {
+        val file = j.optJSONObject("file") ?: return false
+        return ReaderSites.isData(file.optString("mime"), file.optString("name")) && ReaderSites.mayBePage(c, j.optString("url"))
     }
 
     /** A private job can only pass on an account used for this post before revocation. */
@@ -921,6 +929,11 @@ object VideoJobs {
         else -> VideoErrorSteps.jobAction(code).let { if (hidden && it == "open_browser") "open" else it }
     }
 
+    /** The step for job [j]: one that keeps a named file because its page wasn't really read always has a Try again to end on. */
+    internal fun stepOf(j: JSONObject, code: String): String = actionOf(code, j.optBoolean("noSession")).let {
+        if (it == "show" && j.optJSONObject("file") != null && ReaderSites.notRead(code)) "try_again" else it
+    }
+
     private fun titleOf(c: Context, code: String, url: String, source: String?): String = when (code) {
         PLAYLIST -> QuickShareText.PLAYLIST_TITLE
         NO_SPACE -> QuickShareText.NO_SPACE_TITLE
@@ -950,7 +963,7 @@ object VideoJobs {
         // The site that asked for an account and where it would have come from (`details` on the bridge's errors).
         if (site != null) j.put("site", site) else j.remove("site")
         if (source != null) j.put("source", source) else j.remove("source")
-        j.put("action", actionOf(code, j.optBoolean("noSession")))
+        j.put("action", stepOf(j, code))
         preservePostVideo(j)
         j.remove("answer")
         j.remove("readAt")
@@ -979,7 +992,7 @@ object VideoJobs {
         val source = j.optString("source").ifEmpty { null }
         val id = j.getString("id")
         val url = j.getString("url")
-        val step = actionOf(code, j.optBoolean("noSession"))
+        val step = stepOf(j, code)
         val hidden = privateParam(j.optBoolean("noSession"))
         val (label, route) = when (step) {
             "choose_videos" -> QuickShareText.CHOOSE_VIDEOS to "choose-videos?url=" + Uri.encode(url) + hidden

@@ -256,7 +256,8 @@ const checks = {
     assert.deepEqual(recover(true), { pathname: '/download-options', params: { url, private: '1' } });
   },
   'notification and failure share a private recovery decision'() {
-    assert.equal((jobs.match(/actionOf\(code, j.optBoolean\("noSession"\)\)/g) ?? []).length, 2);
+    assert.equal((jobs.match(/actionOf\(code, j.optBoolean\("noSession"\)\)/g) ?? []).length, 1);
+    assert.equal((jobs.match(/stepOf\(j, code\)/g) ?? []).length, 2);
   },
   'options keep errors, tickets and same-link navigation private'() {
     assert(options.includes("params.private !== '1' && typeof params.signInTicket"));

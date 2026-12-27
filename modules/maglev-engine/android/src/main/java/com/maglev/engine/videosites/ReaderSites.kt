@@ -24,6 +24,10 @@ object ReaderSites {
     private val ENDING = Regex("\\.([a-z0-9]{1,5})$", RegexOption.IGNORE_CASE)
     private val DATA_TYPE = Regex("^(?:application|text)/(?:[\\w.-]+\\+)?(?:json|javascript|x-javascript|ecmascript)\\s*(?:;|$)", RegexOption.IGNORE_CASE)
 
+    /** What a site sends to its own pages' scripts: JSON, a script, XML or plain text. */
+    private val PAGE_DATA = Regex("^(?:application|text)/(?:[\\w.-]+\\+)?(?:json|javascript|x-javascript|ecmascript|xml|plain)\\s*(?:;|$)", RegexOption.IGNORE_CASE)
+    private val DATA_ENDING = Regex("^(?:json|jsonp|m?js|xml|rss|txt)$", RegexOption.IGNORE_CASE)
+
     private val MOBILE = Regex("^(?:www|m|mobile)\\.")
 
     /**
@@ -80,6 +84,28 @@ object ReaderSites {
         knows(sites, hosts, url) && !ShareHosts.isShareLink(url) && !namesFile(url)
 
     fun mayBePage(context: Context, url: String): Boolean = mayBePage(sites(context), VideoHosts.all(context), url)
+
+    /**
+     * True for a named file that is data and no media: JSON, a script, XML or plain text. The ending of its name goes first,
+     * because many servers call any file plain text; a name with no ending of a file goes by the type.
+     */
+    internal fun isData(mime: String?, name: String?): Boolean {
+        val ending = ENDING.find(name?.trim() ?: "")?.groupValues?.get(1)?.takeIf { e -> e.any { it.isLetter() } && !PAGE_ENDING.matches(e) || DATA_ENDING.matches(e) }
+        if (ending != null) return DATA_ENDING.matches(ending)
+        return PAGE_DATA.containsMatchIn((mime ?: "").trim())
+    }
+
+    /**
+     * True for a read that failed before it could say what the page holds: its time was up, the phone had no connection, the
+     * reader didn't start, or the site asked for a pause or an account. Such a page may still hold a video.
+     */
+    internal fun notRead(code: String): Boolean = code in NOT_READ || code.startsWith("SIGN_IN_")
+
+    private val NOT_READ = setOf(
+        VideoSites.READ_TIMEOUT, VideoSites.NETWORK, VideoSites.READER_FAILED, VideoSites.JS_ENGINE_FAILED, VideoSites.UNAVAILABLE,
+        VideoSites.RESTORE_PENDING, VideoSites.OUTDATED, VideoSites.RATE_LIMITED, VideoSites.NEEDS_LOGIN, VideoSites.MAY_NEED_LOGIN,
+        VideoSites.SIGN_IN_REFUSED, VideoSites.BLOCKED_WITH_SIGN_IN,
+    )
 
     /**
      * What a `probeUrl` answer leads to. A web page and a refusal without a reason lead to a read for any link. Another
