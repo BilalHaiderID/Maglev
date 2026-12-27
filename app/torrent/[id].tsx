@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { FlatList, Linking, ScrollView, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { FlatList, Linking, ScrollView, Share, StyleSheet, Text, View, type LayoutChangeEvent, useWindowDimensions } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { maglevEngine, type DetailFile, type FilePriority, type TorrentLimits } from 'maglev-engine';
@@ -150,6 +150,12 @@ export default function TorrentDetailScreen() {
   const [actionsWrappedAt, setActionsWrappedAt] = useState<string | null>(null);
   const stackSelectHead = availableTextWidth < 344 || headWrappedAt === barKey;
   const stackSharePair = availableTextWidth < 160 || sharePairWrappedAt === barKey;
+  const [stackedPairMeasure, setStackedPairMeasure] = useState<{ key: string; height: number } | null>(null);
+  const stackedPairMin = stackSharePair && stackedPairMeasure?.key === barKey ? stackedPairMeasure.height : undefined;
+  const measureStackedAction = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
+    const height = nativeEvent.layout.height;
+    setStackedPairMeasure((current) => current?.key === barKey && current.height >= height ? current : { key: barKey, height });
+  }, [barKey]);
   const onSharePairWrap = useCallback(() => {
     if (!stackSelectHead) setHeadWrappedAt(barKey);
     else setSharePairWrappedAt(barKey);
@@ -1577,11 +1583,11 @@ export default function TorrentDetailScreen() {
                 </Text>
               </View>
               <View style={[styles.selectSharePair, !stackSelectHead && styles.selectSharePairInline, stackSharePair && styles.selectSharePairStacked]}>
-                <View style={stackSharePair ? undefined : styles.selectShareAction}>
+                <View style={stackSharePair ? undefined : styles.selectShareAction} onLayout={stackSharePair ? measureStackedAction : undefined}>
                   <PressableScale
                     accessibilityRole="button"
                     accessibilityState={{ disabled: false }}
-                    style={(pressed) => [styles.selectAll, !stackSharePair && styles.selectAllFill, pressed && styles.selectAllPressed]}
+                    style={(pressed) => [styles.selectAll, !stackSharePair && styles.selectAllFill, stackedPairMin !== undefined && { minHeight: Math.max(stackedPairMin, touch.min) }, pressed && styles.selectAllPressed]}
                     accessibilityLabel={
                       browser.filtering
                         ? allShown ? addTorrentFilterCopy.deselectAllMatching : addTorrentFilterCopy.selectAllMatching
@@ -1603,12 +1609,13 @@ export default function TorrentDetailScreen() {
                     </Text>
                   </PressableScale>
                 </View>
-                <View style={stackSharePair ? undefined : styles.selectShareAction}>
+                <View style={stackSharePair ? undefined : styles.selectShareAction} onLayout={stackSharePair ? measureStackedAction : undefined}>
                   <Button
                     label="Share"
                     icon="share"
                     variant="ghost"
                     accessibilityLabel="Share selected files"
+                    minHeight={stackedPairMin}
                     compact={!stackSharePair}
                     onLabelWrap={stackSharePair ? undefined : onSharePairWrap}
                     fullWidth

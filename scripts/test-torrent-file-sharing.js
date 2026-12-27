@@ -183,6 +183,13 @@ async function verifyAccessibleRow({ width, height, fontScale, inline }) {
     await app.run(() => selectLabel().onTextLayout(wraps));
     assert.equal(headerPair().style[2]?.flexDirection, 'column');
     assert.equal(allFill(), undefined, 'Stacked Select all does not grow');
+    const heightEvent = (height) => ({ nativeEvent: { layout: { height } } });
+    await app.run(() => headerPair().children[0].props.onLayout(heightEvent(131 / 2.75)));
+    await app.run(() => headerPair().children[1].props.onLayout(heightEvent(137 / 2.75)));
+    assert.equal(selectAll().style[0].minHeight, 137 / 2.75);
+    assert.equal(share().style[0].minHeight, 137 / 2.75);
+    await app.run(() => headerPair().children[0].props.onLayout(heightEvent(131 / 2.75)));
+    assert.equal(selectAll().style[0].minHeight, share().style[0].minHeight, 'A late shorter measurement cannot shrink the pair');
     await app.run(() => selectAll().onPressIn());
     assert.equal(allFill(), undefined, 'Pressed stacked Select all does not grow');
     await app.run(() => selectAll().onPressOut());
