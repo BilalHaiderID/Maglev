@@ -874,9 +874,22 @@ async function phoneChecks(outDir) {
           // Touch after using a keyboard shortcut must move both the image and keyboard target.
           const session = await page.context().newCDPSession(page);
           const area = await picked.boundingBox();
-          const touch = (type, x) => session.send('Input.dispatchTouchEvent', {
-            type, touchPoints: x ? [{ x, y: area.y + 90 }] : [],
+          const touch = (type, x, y = area.y + 90) => session.send('Input.dispatchTouchEvent', {
+            type, touchPoints: x == null ? [] : [{ x, y }],
           });
+          // A vertical swipe over the screenshots should scroll the page, not the tilted previews.
+          const top = await page.evaluate(() => window.scrollY);
+          await touch('touchStart', 180, area.y + 210);
+          for (let y = 194; y >= 98; y -= 16) {
+            await touch('touchMove', 180, area.y + y);
+            await page.waitForTimeout(26);
+          }
+          await page.waitForTimeout(120);
+          await touch('touchEnd');
+          if (!await picked.evaluate((a, start) => window.scrollY > start && a.parentElement.scrollTop === 0, top))
+            fail(tag + ': vertical swipe moved the gallery instead of the page');
+          await page.evaluate(y => window.scrollTo({ top: y, behavior: 'instant' }), top);
+          await checkShot('browser');
           await touch('touchStart', 266);
           for (let x = 250; x >= 74; x -= 16) {
             await touch('touchMove', x);

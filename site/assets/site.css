@@ -620,7 +620,8 @@ details[open] > summary .chev { transform: rotate(180deg); }
   .reel {
     --frame: clamp(196px, min(60vw, 28svh), 276px);
     display: flex; gap: 12px; padding: 4px calc((100% - var(--frame)) / 2);
-    overflow-x: auto; scroll-snap-type: x mandatory; overscroll-behavior-x: contain;
+    overflow-x: auto; overflow-y: hidden;
+    scroll-snap-type: x mandatory; overscroll-behavior-x: contain;
     scrollbar-width: none;
   }
   .reel::-webkit-scrollbar { display: none; }
