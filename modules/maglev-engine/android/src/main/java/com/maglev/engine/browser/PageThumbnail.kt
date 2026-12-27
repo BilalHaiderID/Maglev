@@ -23,6 +23,8 @@ internal class PageThumbnail(
 ) {
     /** The document an open tab list shows. The list covers the page, so a picture taken for it stays right. */
     private var requested = ""
+    /** The document taken from the screen as the tab list opened. That picture stays while the list is open. */
+    private var copied = ""
     private var generation = 0L
     private var discards = 0L
     private var drawn = ""
@@ -37,6 +39,11 @@ internal class PageThumbnail(
 
     /** Stop a picture that is still to come. The one already kept stays. */
     fun cancel() {
+        copied = ""
+        stop()
+    }
+
+    private fun stop() {
         if (requested.isNotEmpty() && requested == drawn) took(drawn)
         requested = ""
         generation++
@@ -50,8 +57,12 @@ internal class PageThumbnail(
         forget()
     }
 
-    /** The page has loaded, so a picture from halfway through may be drawn again. */
+    /**
+     * The page has loaded, so a picture from halfway through may be drawn again. Not over one from the screen: drawing
+     * would turn its playing video black.
+     */
     fun loaded() {
+        if (copied.isNotEmpty()) return
         drawn = ""
         cancel()
     }
@@ -75,9 +86,15 @@ internal class PageThumbnail(
             val asked = discards
             PixelCopy.request(window, area, bitmap, { result ->
                 if (asked == discards && eligible(view, document)) {
-                    if (result == PixelCopy.SUCCESS) keep(document, address, bitmap) else draw(view, document)
+                    if (result == PixelCopy.SUCCESS) {
+                        keep(document, address, bitmap)
+                    } else {
+                        copied = ""
+                        draw(view, document)
+                    }
                 }
             }, Handler(Looper.getMainLooper()))
+            copied = document
             took(document)
         }
     }
@@ -85,7 +102,7 @@ internal class PageThumbnail(
     /** The tab list shows [document]. An older picture stays on its card until this one is ready. */
     fun request(view: WebView, document: String) {
         if (requested == document) return
-        cancel()
+        stop()
         if (!view.isShown || !eligible(view, document)) return
         requested = document
         if (fresh(document)) return
