@@ -478,12 +478,12 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   /** The page just saved, while its folder is being chosen (the tab may have moved on). */
   const [folderFor, setFolderFor] = useState<{ url: string; title: string } | null>(null);
   // Saving or removing a bookmark says at once which icons to keep.
-  useSiteIcons(null);
+  useSiteIcons(null, prefs.showSiteIcons);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const stripHosts = useMemo(() => {
-    if (!prefs.groupTabIcons || !group || group.private || prefs.privateBrowsing || !showPages || !isOwner || switcherOpen) return [];
+    if (!prefs.showSiteIcons || !group || group.private || prefs.privateBrowsing || !showPages || !isOwner || switcherOpen) return [];
     return strip.filter((t) => !t.private && !isBlank(t) && !signInForTab(t.id)).map((t) => hostOf(t.url));
-  }, [prefs.groupTabIcons, group, prefs.privateBrowsing, showPages, isOwner, switcherOpen, strip]);
+  }, [prefs.showSiteIcons, group, prefs.privateBrowsing, showPages, isOwner, switcherOpen, strip]);
   const stripIcons = usePageIcons(stripHosts);
   /** The group page to open the switcher on (the strip's group button), or null for the Tabs list. */
   const [switcherGroup, setSwitcherGroup] = useState<string | null>(null);
@@ -2119,6 +2119,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
                     allImages={getData(t.id).allImages === true}
                     textZoom={prefs.browserTextZoom}
                     privateMode={prefs.privateBrowsing && !signInForTab(t.id)}
+                    showSiteIcons={prefs.showSiteIcons}
                     mediaInspection={!prefs.privateBrowsing && !signInForTab(t.id)}
                     popupPolicy={prefs.popupPolicy}
                     popupAllowHosts={prefs.popupAllowHosts}
@@ -2253,7 +2254,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
         <GroupStrip
           group={group}
           tabs={strip}
-          experimental={prefs.groupTabIcons}
+          showIcons={prefs.showSiteIcons}
           icons={stripIcons}
           activeButtonRef={stripButtonRef}
           onClose={(id) => {

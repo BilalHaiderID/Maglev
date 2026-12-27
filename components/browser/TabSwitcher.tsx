@@ -27,6 +27,7 @@ import { GroupDot, colourName, groupTitle } from './groupParts';
 import { GroupPage, type TabRowPart } from './GroupPage';
 import { GroupPicker } from './GroupPicker';
 import { GroupSheet } from './GroupSheet';
+import { PixelIcon } from '../PixelIcon';
 import { TabIcon } from './TabIcon';
 import { TabMenu } from './TabMenu';
 import type { GroupActions } from './useGroupActions';
@@ -72,7 +73,9 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
   const insets = useSafeAreaInsets();
   const [prefs] = useBrowserPrefs();
   // Only a normal web page can supply a site icon. Sign-in tabs are ephemeral.
-  const hosts = prefs.privateBrowsing ? [] : state.tabs.filter((t) => !t.private && canGroup(t.id)).map((t) => hostOf(t.url)).filter(Boolean);
+  const hosts = prefs.showSiteIcons && !prefs.privateBrowsing
+    ? state.tabs.filter((t) => !t.private && canGroup(t.id)).map((t) => hostOf(t.url)).filter(Boolean)
+    : [];
   const icons = usePageIcons(hosts);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<any>(null);
@@ -195,6 +198,11 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
     }
   };
 
+  const renderTabIcon = (tab: Tab) => {
+    if (!prefs.showSiteIcons) return tab.private ? <PixelIcon name="eye-off" color={colors.textMuted} /> : null;
+    return <TabIcon tab={tab} icons={canGroup(tab.id) ? icons : {}} />;
+  };
+
   const renderTab = (item: Tab) => {
     const title = titleOf(item);
     const host = isBlank(item) ? '' : hostOf(item.url);
@@ -223,7 +231,7 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
           }}
           style={styles.rowMain}
         >
-          <TabIcon tab={item} icons={canGroup(item.id) ? icons : {}} />
+          {renderTabIcon(item)}
           <View style={styles.labels}>
             <Text style={styles.title} numberOfLines={1}>
               {title}
@@ -267,7 +275,7 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
           accessibilityState={{ selected: active }}
           style={styles.rowMain}
         >
-          <TabIcon tab={current ?? tabs[0]} icons={icons} />
+          {renderTabIcon(current ?? tabs[0])}
           <View style={styles.labels}>
             <View style={styles.groupLine}>
               <GroupDot group={group} />
@@ -342,7 +350,7 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
         <GroupPage
           group={pageGroup}
           tabs={pageTabs}
-          icons={icons}
+          renderTabIcon={renderTabIcon}
           activeId={activeId}
           onBack={back}
           onSelect={onSelect}

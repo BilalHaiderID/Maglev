@@ -179,7 +179,7 @@ export default function BrowserGeneralSettings() {
           <ListRow
             title={browserTabs.groups.stripSetting}
             subtitle={browserTabs.groups.stripSubtitle}
-            accessory={<Toggle value={prefs.groupTabIcons} onValueChange={(groupTabIcons) => setPrefs({ groupTabIcons })} accessibilityLabel={browserTabs.groups.stripSetting} />}
+            accessory={<Toggle value={prefs.showSiteIcons} onValueChange={(showSiteIcons) => setPrefs({ showSiteIcons })} accessibilityLabel={browserTabs.groups.stripSetting} />}
           />
           <ListRow
             title={browserTabs.groups.setting}

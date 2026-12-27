@@ -6,6 +6,7 @@ const { createApp } = require('./lib/render-screen');
 async function run() {
   const app = createApp({ realUi: true, fontScale: 2 });
   const { GroupStrip } = app.use('components/browser/GroupStrip');
+  assert.equal(app.use('constants/copy').browserTabs.groups.stripSetting, 'Site icons');
   const tabs = [
     { id: 'a', url: 'https://first.example/news', title: 'News' },
     { id: 'b', url: 'https://first.example/map', title: 'News' },
@@ -31,7 +32,7 @@ async function run() {
   assert.equal(fades().length, 0);
   assert.equal(app.all('Image').length, 0);
   assert.equal(button('Close News'), undefined);
-  await app.show(strip({ experimental: true }));
+  await app.show(strip({ showIcons: true }));
   assert.equal(fades().length, 2);
   for (const edge of fades()) {
     assert.equal(edge.pointerEvents, 'none');
@@ -66,7 +67,7 @@ async function run() {
   await press('New tab in Travel');
   await press(next);
   assert.deepEqual(actions, ['overview', 'add', 'select:b']);
-  await app.show(strip({ experimental: true, activeId: 'b' }));
+  await app.show(strip({ showIcons: true, activeId: 'b' }));
   assert.equal(button(close(next)).accessibilityState.selected, true);
   assert.equal(button(close(first)), undefined);
   assert.equal(button(first).accessibilityState.selected, false);
@@ -104,19 +105,19 @@ async function run() {
   assert.deepEqual(actions, beforeScroll, 'scroll without activating a tab');
   button('New tab, 3 of 3').onLayout(layout(180, 48));
   const prior = scrolls.length;
-  await app.show(strip({ experimental: true, activeId: 'c' }));
+  await app.show(strip({ showIcons: true, activeId: 'c' }));
   assert.equal(scrolls.length, prior, 'a visible selection must not shift its neighbors');
   slot().onLayout(layout(16, 48));
   visible(16, 124);
   await press('Close New tab, 3 of 3');
   assert.equal(actions.at(-1), 'close:c');
-  await app.show(strip({ experimental: true, tabs: tabs.map((t) => ({ ...t, private: true })) }));
+  await app.show(strip({ showIcons: true, tabs: tabs.map((t) => ({ ...t, private: true })) }));
   assert.equal(app.all('Image').length, 0, 'private group ignores cached site icons');
   scroll.ref(null);
   await app.show(strip());
   assert.equal(button('Close News'), undefined);
   const rtlTabs = Array.from({ length: 10 }, (_, i) => ({ ...tabs[0], id: String(i) }));
-  const showRtl = (activeId) => app.show(strip({ experimental: true, tabs: rtlTabs, activeId }));
+  const showRtl = (activeId) => app.show(strip({ showIcons: true, tabs: rtlTabs, activeId }));
   await showRtl('0');
   const rtl = app.find('ScrollView');
   scrolls.length = 0;
@@ -136,7 +137,7 @@ async function run() {
     app.primitive('I18nManager').isRTL = reverse;
     const row = rtlTabs;
     const ordinal = (i, n) => reverse ? n - i : i + 1;
-    const show = (list, index) => app.show(strip({ experimental: true, tabs: reverse ? [...list].reverse() : list, activeId: list[index].id }));
+    const show = (list, index) => app.show(strip({ showIcons: true, tabs: reverse ? [...list].reverse() : list, activeId: list[index].id }));
     await show(row, 3);
     const tile = (index) => app.find('Pressable', (p) => p.accessibilityLabel?.endsWith(', ' + ordinal(index, 10) + ' of 10'));
     const place = (list) => list.forEach((_, i) =>
@@ -177,7 +178,7 @@ async function run() {
     await app.run(() => tile(1).onPress(touch));
     assert.equal(actions.at(-1), 'close:' + row[1].id);
   }
-  await app.show(strip({ experimental: true, onClose: undefined }));
+  await app.show(strip({ showIcons: true, onClose: undefined }));
   assert.equal(button(first).accessibilityState.selected, true);
   assert.equal(app.all('View').some((v) => v.testID === 'group-strip-close'), false);
   const beforeDisabled = actions.slice();

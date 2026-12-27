@@ -392,6 +392,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     @Volatile private var titleStale = false
     /** Width of the best icon the page being shown has offered so far. */
     private var iconWidth = 0
+    internal var showSiteIcons = true
     private var iconGeneration = SiteIcons.generation
     @Volatile private var nonce: String = ""
     // Sniffers can run in the page world. Never give them the scanner bridge nonce.
@@ -1209,9 +1210,15 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         }.toSet()
     }
 
+    // WebView enables icons process-wide. Wait for all privacy props and gate each callback independently.
+    private fun enableSiteIconsIfAllowed() {
+        if (showSiteIcons && mediaInspection && !privateMode && !privateDocument) SiteIcons.turnOn(context)
+    }
+
     /** Called after all props of an update are set. Loads the url prop when it changed. */
     fun applyProps() {
         if (destroyed) return
+        enableSiteIconsIfAllowed()
         val u = pendingUrl ?: return
         pendingUrl = null
         // A woken tab takes back its history and scroll position instead of loading the url again.
@@ -1890,8 +1897,6 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         // After applyPrivate: a private tab's service workers live in its own profile and need the check there too.
         watchServiceWorkers(w, profileName)
         w.webChromeClient = chromeClient()
-        // Page icons for bookmarks and the start page: WebView fetches none until this is called.
-        SiteIcons.turnOn(context)
         w.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             if (currentView(w)) onDownload(url, userAgent, contentDisposition, mimeType, contentLength)
         }
@@ -3675,6 +3680,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             if (privateDocument && !privateMode) cosmetic.dropPrivate()
             // "Reload without blocking" lasts one visit: another site ends it.
             pageState = pageState.starts(pageHost, url, privateMode)
+            enableSiteIconsIfAllowed()
             // A new top-level load starts a new document; a server redirect hop continues the current load.
             if (!redirectInFlight) loadedOnce = false
             if (!redirectInFlight) {
@@ -3873,7 +3879,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
         override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
             // Nothing from a private tab is kept, not even in memory.
-            if (destroyed || privateMode || privateDocument || icon == null) return
+            if (!showSiteIcons || destroyed || privateMode || privateDocument || icon == null) return
             // The browser enables inspection only on ordinary pages. Sign-in tabs can use a normal profile.
             if (!mediaInspection || view !== webView || pageForgotten || loadFailed) return
             // A page can offer several icons, in any order: the largest one wins.

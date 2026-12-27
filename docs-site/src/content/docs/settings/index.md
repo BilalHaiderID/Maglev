@@ -227,7 +227,7 @@ Use the search box at the top of the **Settings** tab in Maglev to jump directly
 | <span id="setting-browser-open-links">Open links from other apps</span> | Links from other apps | Makes Maglev your default browser for links that other apps open. Default: On. Turn it off to let Android use another browser or ask you each time. |
 | <span id="setting-browser-desktop-site">Desktop site by default</span> | Pages | Asks sites for their desktop version by default. Default: Off. |
 | <span id="setting-browser-text-size">Text size</span> | Text size | Sets the text size for pages, from 50% to 200%. Default: 100%. Raise it when text is hard to read on small pages. |
-| <span id="setting-browser-group-tab-icons">Tab icons in groups (experimental)</span> | Tabs | Shows icons in the bottom bar for grouped tabs. Tap an icon to switch tabs or tap the current icon to close it. Default: On. |
+| <span id="setting-browser-group-tab-icons">Site icons</span> | Tabs | Shows site icons in tabs, groups, bookmarks, history and on the start page. In the bottom bar, tap another icon to switch tabs or the current icon to close it. Turning this off shows site names in the bar and hides site icons throughout the browser. Default: On. |
 | <span id="setting-browser-links-in-group">Open links in this group</span> | Tabs | Puts a link that a tab opens into that tab's group. Default: Off. Turn it on if you keep your tabs in groups. |
 | <span id="setting-browser-dark-pages">Dark pages</span> | Pages | Darkens pages that only have a light look while Maglev is dark. Default: On. |
 

@@ -277,7 +277,8 @@ export default function BrowserHistoryScreen() {
     // Headers and footers are also reported by SectionList, with a null index.
     setVisibleHosts(viewableItems.filter((v) => v.index != null).map((v) => v.item.host));
   }, []);
-  const icons = usePageIcons(focused && status === 'ready' && rows.length > 0 && !prefs.privateBrowsing ? visibleHosts : []);
+  const loadIcons = prefs.showSiteIcons && focused && status === 'ready' && rows.length > 0 && !prefs.privateBrowsing;
+  const icons = usePageIcons(loadIcons ? visibleHosts : []);
 
   const toggleDay = useCallback((day: number) => {
     haptic('select');
@@ -324,7 +325,7 @@ export default function BrowserHistoryScreen() {
         sections={sections}
         onViewableItemsChanged={onViewable}
         viewabilityConfig={ICON_VIEWABILITY}
-        extraData={icons}
+        extraData={prefs.showSiteIcons ? icons : null}
         keyExtractor={(i) => i.url}
         stickySectionHeadersEnabled
         keyboardShouldPersistTaps="handled"
@@ -361,7 +362,7 @@ export default function BrowserHistoryScreen() {
               accessibilityLabel={`${item.title || item.host}, ${item.host}, ${timeLabel(item.lastVisited)}`}
               style={styles.rowMain}
             >
-              <SiteIcon compact host={item.host} uri={icons[item.host]} />
+              {prefs.showSiteIcons ? <SiteIcon compact host={item.host} uri={icons[item.host]} /> : null}
               <View style={styles.labels}>
                 <Text style={styles.title} numberOfLines={1}>
                   {item.title || item.host}

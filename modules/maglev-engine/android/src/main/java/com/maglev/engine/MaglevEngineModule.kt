@@ -1046,6 +1046,17 @@ class MaglevEngineModule : Module() {
                 }
             }
         }
+        AsyncFunction("pruneSiteIcons") { bookmarks: List<String>, frequent: List<String>?, promise: Promise ->
+            val c = context
+            if (c == null) {
+                promise.resolve(null)
+            } else {
+                SiteIcons.io.execute {
+                    runCatching { SiteIcons.pruneSaved(c, bookmarks, frequent) }
+                    promise.resolve(null)
+                }
+            }
+        }
         AsyncFunction("getPageIcons") { hosts: List<String>, promise: Promise ->
             val c = context
             if (c == null) {
@@ -1121,6 +1132,7 @@ class MaglevEngineModule : Module() {
             Prop("redirectAllowPairs") { view: MaglevBrowserView, pairs: List<List<String>> -> view.setRedirectAllowPairs(pairs) }
             Prop("allImages") { view: MaglevBrowserView, value: Boolean -> view.setAllImages(value) }
             Prop("textZoom") { view: MaglevBrowserView, value: Int -> view.setTextZoom(value) }
+            Prop("showSiteIcons") { view: MaglevBrowserView, value: Boolean -> view.showSiteIcons = value }
             Prop("mediaInspection") { view: MaglevBrowserView, value: Boolean -> view.mediaInspection = value }
             Prop("privateMode") { view: MaglevBrowserView, value: Boolean -> view.setPrivateMode(value) }
             Prop("pullToRefresh") { view: MaglevBrowserView, value: Boolean -> view.setPullToRefresh(value) }

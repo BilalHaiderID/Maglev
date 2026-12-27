@@ -532,13 +532,16 @@ async function main() {
 
   console.log('Prefs');
   const dp = defaultBrowserPrefs();
-  check('group icons default on for new installs and upgrades without a saved choice',
-    dp.groupTabIcons && normalizeBrowserPrefs({}).groupTabIcons &&
-    normalizeBrowserPrefs({ openLinksInGroup: true }).groupTabIcons);
-  for (const groupTabIcons of [true, false]) {
-    const saved = normalizeBrowserPrefs(JSON.parse(JSON.stringify({ ...dp, groupTabIcons })));
-    check('group icons keep ' + groupTabIcons + ' without changing how links open',
-      saved.groupTabIcons === groupTabIcons && !saved.openLinksInGroup);
+  check('site icons default on for new installs and upgrades without a saved choice',
+    dp.showSiteIcons && normalizeBrowserPrefs({}).showSiteIcons &&
+    normalizeBrowserPrefs({ openLinksInGroup: true }).showSiteIcons);
+  check('the former strip preference migrates without overriding a new choice',
+    !normalizeBrowserPrefs({ groupTabIcons: false }).showSiteIcons &&
+    normalizeBrowserPrefs({ showSiteIcons: true, groupTabIcons: false }).showSiteIcons);
+  for (const showSiteIcons of [true, false]) {
+    const saved = normalizeBrowserPrefs(JSON.parse(JSON.stringify({ ...dp, showSiteIcons })));
+    check('site icons keep ' + showSiteIcons + ' without changing how links open',
+      saved.showSiteIcons === showSiteIcons && !saved.openLinksInGroup);
   }
   check('defaults', dp.popupPolicy === 'ask' && eq(dp.popupAllowHosts, []));
   check('normalize empty', normalizeBrowserPrefs(null).popupPolicy === 'ask' && eq(normalizeBrowserPrefs({}).popupAllowHosts, []));

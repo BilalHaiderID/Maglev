@@ -674,8 +674,8 @@ export const browserTabs = {
     setting: 'Open links in this group',
     settingSubtitle: 'New tabs opened from a tab in a group join that group.',
     settingsSection: 'Tabs',
-    stripSetting: 'Tab icons in groups (experimental)',
-    stripSubtitle: 'Use site icons to switch tabs and close the current tab from the bottom bar.',
+    stripSetting: 'Site icons',
+    stripSubtitle: 'Show icons in tabs, bookmarks, history and on the start page. Turn off to see site names in the bottom bar.',
     colours: {
       blue: 'Blue',
       purple: 'Purple',

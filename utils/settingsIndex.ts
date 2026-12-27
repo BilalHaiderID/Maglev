@@ -2714,10 +2714,10 @@ const ALL_SETTINGS: SettingEntry[] = [
   ),
   e(
     "browser-group-tab-icons",
-    "Tab icons in groups (experimental)",
+    "Site icons",
     "browser-general",
     "Browser · General",
-    ["tab groups", "favicons", "site icons", "bottom bar", "strip", "switch tabs", "close tab"],
+    ["tab groups", "tab icons", "favicon", "favicons", "bookmarks", "history", "frequent sites", "start page", "bottom bar", "strip", "switch tabs", "close tab"],
     "Tabs",
   ),
   e(

@@ -28,7 +28,7 @@ export interface GroupStripProps {
   tabs: Tab[];
   activeId: string;
   icons: SiteIconMap;
-  experimental?: boolean;
+  showIcons?: boolean;
   activeButtonRef?: React.Ref<React.ComponentRef<typeof View>>;
   onClose?: (id: string) => void;
   onSelect: (id: string) => void;
@@ -46,13 +46,13 @@ const chipText = (t: Tab): string => {
  * so it is gone the moment the tab on screen is not in a group.
  */
 export function GroupStrip({
-  group, tabs, activeId, icons, experimental, activeButtonRef, onClose, onSelect, onOpenGroup, onNewTab,
+  group, tabs, activeId, icons, showIcons, activeButtonRef, onClose, onSelect, onOpenGroup, onNewTab,
 }: GroupStripProps) {
   const { colors } = useTheme();
   const groupColor = colors.groups[group.color];
   const s = useMemo(() => makeStyles(colors), [colors]);
   const bar = useRef<React.ComponentRef<typeof View>>(null);
-  useNoticeObstacle(bar, (y, h) => ({ top: y, bottom: y + h }), String(experimental));
+  useNoticeObstacle(bar, (y, h) => ({ top: y, bottom: y + h }), String(showIcons));
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const viewport = useRef(0);
   const focused = useRef<string | null>(null);
@@ -86,12 +86,12 @@ export function GroupStrip({
   }, [activeId]);
 
   useLayoutEffect(() => {
-    if (!experimental) return;
+    if (!showIcons) return;
     // Closing can move a surviving tab before Android delivers its next layout.
     const order = new Map(tabs.map((t, i) => [t.id, I18nManager.isRTL ? tabs.length - 1 - i : i]));
     for (const [id, slot] of slots.current) if (order.get(id) !== slot.index) slots.current.delete(id);
     if (focused.current && !order.has(focused.current)) focused.current = null;
-  }, [experimental, tabs]);
+  }, [showIcons, tabs]);
   useLayoutEffect(reveal, [reveal]);
 
   function measureViewport(event: LayoutChangeEvent) {
@@ -101,7 +101,7 @@ export function GroupStrip({
   }
 
   return (
-    <View ref={experimental ? bar : undefined} collapsable={false} style={[s.bar, experimental && s.iconBar]} testID="group-strip">
+    <View ref={showIcons ? bar : undefined} collapsable={false} style={[s.bar, showIcons && s.iconBar]} testID="group-strip">
       <PressableScale
         onPress={() => {
           haptic('select');
@@ -109,10 +109,10 @@ export function GroupStrip({
         }}
         accessibilityRole="button"
         accessibilityLabel={G.stripGroupLabel(group.name, tabs.length)}
-        focusRingOffset={experimental ? -2 : undefined}
-        style={experimental ? s.overview : s.groupButton}
+        focusRingOffset={showIcons ? -2 : undefined}
+        style={showIcons ? s.overview : s.groupButton}
       >
-        {experimental ? (
+        {showIcons ? (
           <>
             <View style={s.up}>
               <PixelIcon name="chevron-down" size={20} color={groupColor} />
@@ -132,16 +132,16 @@ export function GroupStrip({
         )}
       </PressableScale>
       <ScrollView
-        key={experimental ? 'icons' : 'hosts'}
+        key={showIcons ? 'icons' : 'hosts'}
         ref={attachScroll}
         horizontal
-        showsHorizontalScrollIndicator={!!experimental}
-        onScroll={experimental ? (event) => { offset.current = event.nativeEvent.contentOffset.x; } : undefined}
+        showsHorizontalScrollIndicator={!!showIcons}
+        onScroll={showIcons ? (event) => { offset.current = event.nativeEvent.contentOffset.x; } : undefined}
         scrollEventThrottle={16}
         scrollsChildToFocus
-        keyboardShouldPersistTaps={experimental ? 'handled' : undefined}
-        onLayout={experimental ? measureViewport : undefined}
-        contentContainerStyle={experimental ? s.icons : s.chips}
+        keyboardShouldPersistTaps={showIcons ? 'handled' : undefined}
+        onLayout={showIcons ? measureViewport : undefined}
+        contentContainerStyle={showIcons ? s.icons : s.chips}
         style={s.scroll}
       >
         {tabs.map((t, index) => {
@@ -149,12 +149,12 @@ export function GroupStrip({
           const host = isBlank(t) ? '' : hostOf(t.url);
           const title = titleOf(t);
           const label = host && host !== title ? `${title}, ${host}` : title;
-          const canClose = experimental && active && !!onClose;
-          const name = experimental ? `${label}, ${index + 1} of ${tabs.length}` : label;
+          const canClose = showIcons && active && !!onClose;
+          const name = showIcons ? `${label}, ${index + 1} of ${tabs.length}` : label;
           return (
             <PressableScale
               key={t.id}
-              onTouchStart={experimental ? (event) => {
+              onTouchStart={showIcons ? (event) => {
                 touchClose.current = canClose ? { tab: t.id, finger: event.nativeEvent.identifier } : null;
               } : undefined}
               onPress={(event) => {
@@ -170,23 +170,23 @@ export function GroupStrip({
               }}
               accessibilityRole="button"
               accessibilityLabel={canClose ? browserTabs.switcher.closeTabLabel(name) : name}
-              onLayout={experimental ? (event) => {
+              onLayout={showIcons ? (event) => {
                 const { x, width } = event.nativeEvent.layout;
                 slots.current.set(t.id, { index: I18nManager.isRTL ? tabs.length - 1 - index : index, x, width });
                 if (active) reveal();
               } : undefined}
-              pressableRef={experimental && active ? activeButtonRef : undefined}
-              onFocus={experimental ? () => { focused.current = t.id; } : undefined}
-              onBlur={experimental ? () => {
+              pressableRef={showIcons && active ? activeButtonRef : undefined}
+              onFocus={showIcons ? () => { focused.current = t.id; } : undefined}
+              onBlur={showIcons ? () => {
                 if (focused.current !== t.id) return;
                 focused.current = null;
                 if (deferred.current) queueMicrotask(reveal);
               } : undefined}
-              focusRingOffset={experimental ? -2 : undefined}
+              focusRingOffset={showIcons ? -2 : undefined}
               accessibilityState={{ selected: active }}
-              style={experimental ? s.iconTarget : s.chipTarget}
+              style={showIcons ? s.iconTarget : s.chipTarget}
             >
-              {experimental ? (
+              {showIcons ? (
                 <>
                   <View pointerEvents="none" style={[s.tile, active && s.selected]}>
                     <TabIcon tab={t} icons={icons} />
@@ -208,7 +208,7 @@ export function GroupStrip({
           );
         })}
       </ScrollView>
-      {experimental && [true, false].map((start) => {
+      {showIcons && [true, false].map((start) => {
         const left = start !== !!I18nManager.isRTL;
         const id = start ? 'groupStart' : 'groupEnd';
         return (

@@ -120,6 +120,27 @@ object SiteIcons {
         return out
     }
 
+    /** While icons are off, a saved host can move between lists, but no new host can acquire a file. */
+    @Synchronized
+    fun pruneSaved(context: Context, bookmarks: List<String>, frequent: List<String>?) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val oldBookmarks = prefs.getStringSet(BOOKMARKS, null)?.toSet().orEmpty()
+        val oldFrequent = prefs.getStringSet(FREQUENT, null)?.toSet().orEmpty()
+        val existing = oldBookmarks + oldFrequent
+        if (existing.isEmpty()) return
+        val retained = bookmarks.mapNotNull { keyOf(it) }.intersect(existing)
+        val sites = frequent?.mapNotNull { keyOf(it) }?.intersect(existing) ?: oldFrequent
+        if (retained == oldBookmarks && sites == oldFrequent) return
+        val edit = prefs.edit()
+        if (retained != oldBookmarks) edit.putStringSet(BOOKMARKS, retained)
+        if (sites != oldFrequent) edit.putStringSet(FREQUENT, sites)
+        edit.apply()
+        for (key in existing - retained - sites) {
+            val file = fileFor(context, key)
+            if (file.isFile) delete(context, file)
+        }
+    }
+
     private fun fileUri(file: File, tone: String) =
         Uri.fromFile(file).toString() + "?v=" + file.lastModified() + "&tone=" + tone
 

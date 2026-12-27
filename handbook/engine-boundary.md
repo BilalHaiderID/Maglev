@@ -389,6 +389,8 @@ On a phone with no working WebView, or with little memory (Android's low-RAM fla
 
 ### Site icons
 
+The browser passes the **Site icons** preference to each tab as the boolean view prop `showSiteIcons`. New installs and upgrades without a saved choice default to On. Off hides site icons and letter tiles on all browser surfaces, shows names in the group strip, skips icon lookups and subscriptions, and prevents new WebView icons from entering Maglev’s cache. It keeps bookmarked and frequent icons already on disk. Offers accepted before the preference changed may finish. Turning icons off does not delete bookmarks or browsing history. Clearing browsing data still works while Off. The setting does not control page content or requests made by WebView itself.
+
 The icon beside a bookmark, start-page tile, tab or history entry (`browser/SiteIcons.kt`). It comes only from a page the person opened in Maglev's browser: `MaglevBrowserView` passes `WebChromeClient.onReceivedIcon` to it, never from a private or sign-in tab, and Maglev asks no icon service and sends no request of its own. Current WebView downloads a page's icon only after `WebIconDatabase.open()` has been called once in the process ([Chromium's adapter](https://chromium.googlesource.com/chromium/src/+/main/android_webview/glue/java/src/com/android/webview/chromium/WebIconDatabaseAdapter.java) sets the flag [`ShouldDownloadFavicon`](https://chromium.googlesource.com/chromium/src/+/main/android_webview/browser/aw_settings.cc) reads), so the view calls it; the WebView then fetches the icon as part of loading the page.
 
 A dark icon on a dark page, or a light one on a light page, gets a tile in the text colour behind it. Kotlin measures each icon when it saves it (`SiteIconTone.kt`; older files the first time they are asked for) and adds `&tone=<lo>-<hi>` to its URI: the luminance, in thousandths, of its darker and lighter visible pixels (empty when it has none). The screen compares both with the theme's page colour (`utils/browser/siteIconTone.ts`) and draws the tile only when neither reaches 2:1.
@@ -399,6 +401,7 @@ The open tab switcher reads normal tabs in one batch for the list and its group 
 
 | Function | Side | What it does |
 |---|---|---|
+| `pruneSiteIcons(bookmarkHosts, frequentHosts)` | Kotlin (`AsyncFunction`) | While icons are off, remove saved hosts and files that no longer qualify. Never add new hosts, read image bytes or return icons. A null frequent list preserves its saved hosts. |
 | `syncSiteIcons(bookmarkHosts, frequentHosts)` | Kotlin (`AsyncFunction`) | Says which hosts may keep an icon, writes the ones waiting in memory, removes the files of every other host, and resolves `{<host as given>: <file URI>}` for the hosts that have one. `frequentHosts` `null` means "unchanged" (the caller doesn't know them). `{}` with no native module. |
 | `getPageIcons(hosts)` | Kotlin (`AsyncFunction`) | Reads up to 50 hosts, keyed as given, on the same worker as icon updates. At most 24 KiB per in-memory PNG before encoding. Resolves `{}` without native support. |
 | `onSiteIconsChanged` | Kotlin event | `{ cleared: boolean }` without addresses or image data. Visible lists refresh after a changed icon or drop their icons and ignore outstanding results after clearing. |

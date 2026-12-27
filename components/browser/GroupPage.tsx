@@ -7,7 +7,6 @@ import { useTheme } from '../../context/ThemeContext';
 import { ThemeColors, motion, radius, spacing, touch, type } from '../../constants/theme';
 import { browserTabs } from '../../constants/copy';
 import { haptic } from '../../constants/haptics';
-import type { SiteIconMap } from '../../utils/browser/siteIcons';
 import { hostOf } from '../../utils/browserUrl';
 import { isBlank, type Tab, type TabGroup } from '../../utils/browser/tabs';
 import { notePressed } from '../../utils/lastPressed';
@@ -15,7 +14,6 @@ import { NEVER_DP, useReduceMotion } from '../motion';
 import { PixelIcon } from '../PixelIcon';
 import { IconButton, ListRow, PressableScale, Sheet } from '../ui';
 import { GroupDot, colourName, groupTitle } from './groupParts';
-import { TabIcon } from './TabIcon';
 import { titleOf } from './TabSwitcher';
 
 const G = browserTabs.groups;
@@ -28,7 +26,7 @@ export interface GroupPageProps {
   group: TabGroup;
   /** The group's tabs, in group order. */
   tabs: Tab[];
-  icons: SiteIconMap;
+  renderTabIcon: (tab: Tab) => React.ReactNode;
   activeId: string;
   onBack: () => void;
   onSelect: (id: string) => void;
@@ -62,7 +60,7 @@ interface DragState {
 
 interface RowProps {
   tab: Tab;
-  icons: SiteIconMap;
+  renderTabIcon: GroupPageProps['renderTabIcon'];
   rowHeight: number;
   index: number;
   count: number;
@@ -79,7 +77,7 @@ interface RowProps {
   onRowNode?: (id: string, part: TabRowPart, node: any) => void;
 }
 
-function GroupTabRow({ tab, icons, rowHeight, index, count, active, drag, removeTop, onLift, onOverRemove, onSelect, onCloseTab, onTabMenu, onMove, onRemove, onRowNode }: RowProps) {
+function GroupTabRow({ tab, renderTabIcon, rowHeight, index, count, active, drag, removeTop, onLift, onOverRemove, onSelect, onCloseTab, onTabMenu, onMove, onRemove, onRowNode }: RowProps) {
   const { colors } = useTheme();
   const s = useMemo(() => makeStyles(colors), [colors]);
   const reduceMotion = useReduceMotion();
@@ -216,7 +214,7 @@ function GroupTabRow({ tab, icons, rowHeight, index, count, active, drag, remove
           }}
           style={s.rowMain}
         >
-          <TabIcon tab={tab} icons={icons} />
+          {renderTabIcon(tab)}
           <View style={s.labels}>
             <Text style={s.title} numberOfLines={1}>
               {title}
@@ -309,7 +307,7 @@ export function GroupPage(props: GroupPageProps) {
           <GroupTabRow
             key={t.id}
             tab={t}
-            icons={props.icons}
+            renderTabIcon={props.renderTabIcon}
             rowHeight={rowHeight}
             index={i}
             count={tabs.length}
