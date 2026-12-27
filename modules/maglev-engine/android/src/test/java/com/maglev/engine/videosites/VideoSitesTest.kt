@@ -962,7 +962,7 @@ class VideoSitesTest {
         }
         // The site's own short and share links are opened by the plain reader, whose line holds the end of the link it was given.
         fun plain(id: String, code: Int, site: String, link: String) =
-            VideoSites.classify("ERROR: [generic] $id: Unable to download webpage: HTTP Error $code: Refused (caused by <HTTPError $code: Refused>)", linkSite = site, link = link)
+            VideoSites.classify("ERROR: [generic] $id: Unable to download webpage: HTTP Error $code: Refused (caused by <HTTPError $code: Refused>)", linkSite = site, link = link, mediaSite = true)
         assertEquals(VideoSites.MAY_NEED_LOGIN, plain("x", 404, "pinterest.com", "https://pin.it/x").code)
         for (link in listOf("https://www.reddit.com/r/pics/s/aB3", "https://redd.it/aB3", "https://www.reddit.com/u/someone/s/aB3/")) {
             assertEquals(VideoSites.MAY_NEED_LOGIN, plain("aB3", 403, "reddit.com", link).code)
@@ -988,6 +988,12 @@ class VideoSitesTest {
             assertEquals(VideoSites.VIDEO_UNAVAILABLE, VideoSites.classify(gone, pinAccount, "pinterest.com").code)
         }
         assertEquals(VideoSites.SIGN_IN_REFUSED, VideoSites.classify("ERROR: [Pinterest] 12: HTTP Error 403: Forbidden", pinAccount, "pinterest.com").code)
+        // A refusal is about the account on every post site, so it never says the site blocks Maglev, which has no Try again.
+        for ((tag, site) in listOf("Reddit" to "reddit.com", "Tumblr" to "tumblr.com")) for (code in listOf(401, 403)) {
+            val e = VideoSites.classify("ERROR: [$tag] 5: HTTP Error $code: Refused", VideoSites.AccountUse(site, SignInSource.BROWSER, emptyList()), site)
+            assertEquals(VideoSites.SIGN_IN_REFUSED, e.code)
+            assertEquals(site, e.site)
+        }
         assertEquals(VideoSites.FAILED, VideoSites.classify("ERROR: [Pinterest] 12: HTTP Error 500: Server Error").code)
 
         fun after(site: String, code: String, signedIn: Boolean = false) = VideoSites.refusedPhotos(site, VideoSites.VideoSitesException(code, "x"), signedIn).code
@@ -1014,6 +1020,26 @@ class VideoSitesTest {
                 assertEquals(site, e.site)
             }
         }
+    }
+
+    /** Any page can answer 429. Only a media site's stops a list; an ordinary page stays a failed read that can be tried again and proves no video. */
+    @Test fun tooManyRequestsOnAnOrdinaryPageIsAFailedRead() {
+        val plain = "ERROR: [generic] page: Unable to download webpage: HTTP Error 429: Too Many Requests"
+        val ordinary = VideoSites.classify(plain, linkSite = "blog.example")
+        assertEquals(VideoSites.FAILED, ordinary.code)
+        assertFalse(BatchRules.provesVideo(ordinary.code))
+        assertEquals(VideoSites.FAILED, VideoSites.classify("ERROR: HTTP Error 429: Too Many Requests", linkSite = "blog.example").code)
+        // Another site's reader on that page doesn't name the page.
+        assertEquals(VideoSites.FAILED, VideoSites.classify("ERROR: [Streamable] x: HTTP Error 429: Too Many Requests", linkSite = "blog.example").code)
+        // A site on Maglev's list, whatever reader ran, and one whose own reader says so.
+        val listed = VideoSites.classify(plain, linkSite = "streamable.com", mediaSite = true)
+        assertEquals(VideoSites.RATE_LIMITED, listed.code)
+        assertEquals("streamable.com", listed.site)
+        assertTrue(BatchRules.provesVideo(listed.code))
+        assertEquals(VideoSites.RATE_LIMITED, VideoSites.classify("ERROR: [Dailymotion] x: HTTP Error 429: Too Many Requests", linkSite = "blog.example").code)
+        val named = VideoSites.classify("ERROR: [Rutube] x: HTTP Error 429: Too Many Requests", linkSite = "rutube.ru")
+        assertEquals(VideoSites.RATE_LIMITED, named.code)
+        assertEquals("rutube.ru", named.site)
     }
 
     @Test fun aPinterestPhotoPinKeepsItsSizes() {

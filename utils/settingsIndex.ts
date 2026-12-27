@@ -3256,7 +3256,7 @@ const ALL_SETTINGS: SettingEntry[] = [
     "Saved passwords",
     "passwords",
     "Browser · Passwords",
-    ["saved", "list", "show password", "copy password", "add password", "new login", "restore previous password", "old password", "edit", "delete", "search", "saved sign-ins", "sign-ins", "logins"],
+    ["saved", "list", "show password", "copy password", "add password", "new login", "restore previous password", "old password", "edit", "delete", "search", "saved sign-ins", "sign-ins", "logins", "can't read passwords"],
     "Saved in Maglev",
   ),
   e(

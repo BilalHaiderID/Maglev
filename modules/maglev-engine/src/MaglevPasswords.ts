@@ -129,6 +129,8 @@ export const passwordDelete = (id: string) => callNative('passwordDelete', id);
 export const passwordsNeverRemove = (origin: string) => callNative('passwordsNeverRemove', origin);
 /** Clears only the vault revision reviewed before the unlock. */
 export const passwordsClear = (expectedRevision: number) => callNative<{ removed: number }>('passwordsClear', expectedRevision);
+/** Deletes a store that can't be read for good, and nothing else. The native side reads it again after the unlock. */
+export const passwordsClearUnreadable = () => callNative('passwordsClearUnreadable');
 
 /** Completes only the foreground check. Never deletes passwords. */
 export const passwordsFinishClearReview = (expectedRevision: number) => callNative('passwordsFinishClearReview', expectedRevision);

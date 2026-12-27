@@ -57,7 +57,7 @@ export function endedWithProblems(q: VideoQueue): boolean {
  * from before a restart is not news), and every one but the newest of its kind (a batch or a playlist), so an "Added 3
  * of 5" never stacks under a later one. A batch inside its Undo window stays, since Undo needs the saved list, and so
  * does one whose Needs you notice is still in the shade: its Show details opens that queue, which must still be there.
- * One with entries that still wait stays too (keepsWaiting): they are only in that list, and the person was told to come
+ * One with entries that still wait, for their site or for space, stays too (keepsWaiting): they are only in that list, and the person was told to come
  * back later. Pending cleanup keeps the row until the cleanup result is known.
  */
 export function staleQueueIds(queues: readonly VideoQueue[], carried: ReadonlySet<string>, now: number): string[] {

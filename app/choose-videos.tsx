@@ -658,7 +658,7 @@ function QueueView({ id, onClose }: { id: string; onClose: () => void }) {
     if (busy || stopInFlight.current) return;
     if (queue && (queuePaused(queue) || queue.cleanupPending || queue.undoRetryable)) { onClose(); return; }
     setBusy(true);
-    // Entries that wait are only in this list, so Done just closes it. Remove forgets it.
+    // Entries that wait, for their site or for space, are only in this list, so Done just closes it. Remove forgets it.
     if (queue && keepsWaiting(queue)) await maglevEngine.videoWorkSeen(id);
     else await maglevEngine.videoWorkDismiss(id);
     onClose();
@@ -807,12 +807,12 @@ function QueueView({ id, onClose }: { id: string; onClose: () => void }) {
   const needAccount = isBatch ? 0 : needAccountCount(queue);
   const sites = Object.keys(queue.stoppedSites ?? {});
   const stoppedLine = isBatch ? (sites.length ? sites.map((site) => BC.siteStopped(site)).join(' ') : null) : listStoppedLine(queue);
-  // A batch's Try again would start a playlist queue, so only a playlist queue offers it.
+  // A batch of links offers Try again only after it filled the storage; its failed links are added again by hand.
   const undoIncomplete = queue.state === 'undoIncomplete';
   const reopen = settled && !undoIncomplete ? reselectPost(queue) : null;
   // What a finished list's site stopped before its turn has not failed: one tap on Resume goes on with all of it.
   const unreached = reopen ? 0 : unreachedCount(queue);
-  const retryable = isBatch || reopen || undoIncomplete ? 0 : queue.state === 'done' ? bulkRetryCount(queue) ?? safeBulkRetryCount(queue) : retryableEntries(queue.entries, queue.state, queue.cleanupPending).length;
+  const retryable = (isBatch && queue.state !== 'full') || reopen || undoIncomplete ? 0 : queue.state === 'done' ? bulkRetryCount(queue) ?? safeBulkRetryCount(queue) : retryableEntries(queue.entries, queue.state, queue.cleanupPending).length;
   const batchFailed = (queue.counts?.failed ?? 0) + (queue.counts?.timeout ?? 0);
   const requested = queue.total + (queue.omittedVideos ?? 0);
   const headline = queuePaused(queue) ? workRowCopy.paused : undoIncomplete

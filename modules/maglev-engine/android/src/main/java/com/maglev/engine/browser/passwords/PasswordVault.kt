@@ -345,11 +345,36 @@ internal class PasswordVault(
 
     /**
      * Compare the reviewed revision while holding the deletion lock. Nothing that waited before a successful clear can
-     * be saved after it. An unreadable document cannot authorize deletion.
+     * be saved after it. An unreadable document cannot authorize deletion: that is [clearUnreadable].
      */
     fun clear(expectedRevision: Long): Int = synchronized(lock) {
         val before = reviewedDocument(expectedRevision)
-        val count = before.rows.size
+        erase()
+        before.rows.size
+    }
+
+    /**
+     * The separate way out for a store that never opens again, since nobody can review it. Only a new read under this lock
+     * may say so. "Try later" deletes nothing, and a store that opens after all is for [clear].
+     */
+    fun clearUnreadable(): Unit = synchronized(lock) {
+        // The cached document says nothing about the file.
+        doc = null
+        val opens = try {
+            load()
+        } catch (e: PasswordException) {
+            if (e.code != PwCode.STORE_UNREADABLE) throw e
+            null
+        }
+        if (opens != null) {
+            changed(opens.rev)
+            throw PasswordException(PwCode.CLEAR_CHANGED, null, "Maglev can read your saved passwords again. Nothing was deleted.")
+        }
+        erase()
+    }
+
+    /** What both ways to clear do once they are allowed to. Runs under the lock. */
+    private fun erase() {
         // Proof of unlink belongs only to the previous attempt. If this fresh
         // Clear fails before unlink, status must leave its marker unconfirmed.
         clearNeedsFinish = false
@@ -376,7 +401,6 @@ internal class PasswordVault(
         clearNeedsFinish = false
         crypto.dropKeys(emptySet())
         crypto.dropListKey()
-        count
     }
 
     /** Everything that waits for a save is over. */

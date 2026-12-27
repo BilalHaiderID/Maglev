@@ -296,9 +296,20 @@ export function waitingCount(q: VideoQueue): number {
   return q.batch || reselectPost(q) ? 0 : q.entries.filter((e) => e.result === 'listStopped').length;
 }
 
-/** Whether a list stays for the entries that wait in it. One from a private tab doesn't: it leaves no title or link behind. */
+/** What a list that filled the storage, a batch of links too, still has to add: Try again runs it once there is space. */
+export function fullLeftCount(q: VideoQueue): number {
+  if (q.state !== 'full' || reselectPost(q)) return 0;
+  // Transfers gets a batch without its entries, only their counts.
+  if (q.entries.length === 0 && q.counts) return q.total - q.counts.added - q.counts.duplicate;
+  return retryableEntries(q.entries, q.state).length;
+}
+
+/**
+ * Whether a list stays for the entries that wait in it, for their site or for space. One from a private tab doesn't: it
+ * leaves no title or link behind.
+ */
 export function keepsWaiting(q: VideoQueue): boolean {
-  return !q.noSite && waitingCount(q) > 0;
+  return !q.noSite && (waitingCount(q) > 0 || fullLeftCount(q) > 0);
 }
 
 /**

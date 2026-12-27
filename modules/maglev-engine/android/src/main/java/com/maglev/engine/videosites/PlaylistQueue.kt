@@ -522,8 +522,9 @@ object PlaylistQueue {
      * Without [entryId] the entries the list stopped itself before reaching run too, whatever stopped it: they never failed,
      * and if the site still limits you the first read stops the list again. Entries that need your account, and the rest of a
      * list that stopped for want of one, run again only while its revocable grant still exists; otherwise they are left to
-     * Try these with my account. `INVALID_STATE` for a batch, an ineligible queue or a queue with nothing to run. A queue that is
-     * already running again (a second tap) answers ok. A full queue retries its remaining entries in place; a stopped queue starts over from the screen.
+     * Try these with my account. A full queue, a batch of links too (`YouRetryFull`), retries every entry that isn't in, in place;
+     * a stopped queue starts over from the screen. `INVALID_STATE` for a batch that ended any other way, an ineligible queue or
+     * a queue with nothing to run. A queue that is already running again (a second tap) answers ok.
      * One retry at a time ([retryLock]), like the retry with your account.
      */
     fun retryFailed(c: Context, id: String, entryId: String?): Map<String, Any?> = synchronized(retryLock) { retryFailedLocked(c, id, entryId) }
@@ -535,11 +536,12 @@ object PlaylistQueue {
         } catch (t: Throwable) {
             return saveFailure(t, "videos")
         } ?: return refused
-        if (q0.optString("kind") != "queue" || q0.optBoolean("batch")) return refused
+        if (q0.optString("kind") != "queue") return refused
         // A second tap finds the first one's run already going: that is what it asked for.
         if (q0.optString("state") == "running") return mapOf("ok" to true)
         val wasFull = q0.optString("state") == "full"
         if (q0.optString("state") != "done" && !wasFull) return refused
+        if (q0.optBoolean("batch") && !wasFull) return refused
         if (wasFull && entryId != null) return refused
         // A saved site or old flag cannot restore permission after a site or queue stop. Resume only a grant
         // that still exists in the revocable grant store, before writing the running queue.
@@ -551,7 +553,7 @@ object PlaylistQueue {
         val ok = try {
             synchronized(addLock) {
                 val q = VideoWork.load(c, id) ?: return@synchronized false
-                if (q.optString("kind") != "queue" || q.optBoolean("batch") || q.optString("state") != q0.optString("state")) return@synchronized false
+                if (q.optString("kind") != "queue" || q.optString("state") != q0.optString("state")) return@synchronized false
                 val list = entries(q)
                 val why = q.optString("stoppedWhy")
                 val again = list.filter { x ->
@@ -573,6 +575,8 @@ object PlaylistQueue {
                 }
                 if (list.none { it.optString("result") == "listStopped" }) {
                     q.remove("listStoppedBy"); q.remove("listStoppedSite"); q.remove("stoppedWhy")
+                    // A batch keeps its reasons per site.
+                    q.remove("stoppedSites")
                 }
                 q.put("state", "running")
                 q.put("cleanupRun", UUID.randomUUID().toString())
@@ -623,8 +627,13 @@ object PlaylistQueue {
         if (q.optString("kind") != "queue" || !canCloseQueue(q)) return@synchronized
         if (q.optString("state") in setOf("full", "done")) SignInGrants.parkQueue(c, qid)
         else SignInGrants.revokeQueue(c, qid)
-        if (q.optString("state") in UNDO_ENDED) VideoNotices.cancel(c, qid)
-        else VideoNotices.queueEnded(c, q)
+        val told = qid + ":" + q.optString("cleanupRun")
+        if (q.optString("state") in UNDO_ENDED) {
+            VideoNotices.cancel(c, qid)
+        } else if (told !in toldRuns) {
+            VideoNotices.queueEnded(c, q)
+            toldRuns.add(told)
+        }
         synchronized(addLock) finishLock@ {
             val fresh = VideoWork.load(c, qid) ?: return@finishLock
             if (fresh.optBoolean("cleanupDue") && fresh.optString("cleanupRun") == q.optString("cleanupRun")) {
@@ -640,7 +649,10 @@ object PlaylistQueue {
     }
 
     private val closeRetries = QueueCloseRetryGate()
+    /** Lists whose close failed and waits for the person. In memory: a restart tries each once more before it asks. */
     private val closePending = HashSet<String>()
+    /** Runs whose result notice went out, so a close tried again (its last save failed) doesn't post it a second time. */
+    private val toldRuns = HashSet<String>()
     internal fun <T> withCleanupLock(block: () -> T): T = synchronized(retryLock, block)
     internal fun cleanupPending(id: String): Boolean = synchronized(retryLock) { id in closePending }
     internal fun forgetCleanup(id: String) = synchronized(retryLock) {
@@ -658,8 +670,9 @@ object PlaylistQueue {
     private fun closeOutSafely(c: Context, qid: String): Boolean = synchronized(retryLock) {
         closeRetries.cancel(qid)
         val run = try { VideoWork.load(c, qid)?.optString("cleanupRun")?.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
+        // Marked before the attempt, so a close cut off by a fatal error stays one to try again. The lock hides the mark meanwhile.
+        closePending.add(qid)
         val ok = attemptClose({ closeOut(c, qid) }) { t ->
-            closePending.add(qid)
             Log.w(TAG, "queue cleanup failed: ${t.javaClass.simpleName}")
             if (run != null) {
                 val ticket = closeRetries.arm(qid)
@@ -687,11 +700,14 @@ object PlaylistQueue {
         ok
     }
 
-    /** Recover saved Undo cleanup without putting an ended queue back on the removal runner. */
-    internal fun resumeUndoCleanup(c: Context) = synchronized(retryLock) {
+    /**
+     * Finishes the close of every ended list that Android cut off after its end was saved, its notice included, without
+     * running the list again. One that failed in this process waits for its own retry or for the person.
+     */
+    internal fun resumeCleanup(c: Context) = synchronized(retryLock) {
         for (q in VideoWork.all(c)) {
             val id = q.optString("id")
-            if (q.optString("kind") == "queue" && undoCleanupDue(q) && id !in closePending) closeOutSafely(c, id)
+            if (q.optString("kind") == "queue" && canCloseQueue(q) && q.optBoolean("cleanupDue") && id !in closePending) closeOutSafely(c, id)
         }
     }
 
@@ -781,9 +797,10 @@ object PlaylistQueue {
             // start itself again, or an engine that can't start would spin.
             var drained = false
             try {
-                resumeUndoCleanup(c)
+                resumeCleanup(c)
                 drained = loop(c)
-            } catch (t: Exception) {
+            } catch (t: Throwable) {
+                // Out of memory too: the lists stay on disk and the next start goes on, where letting it through would close Maglev.
                 Log.w(TAG, "queue runner stopped: ${t.javaClass.simpleName}")
             } finally {
                 running.set(false)
@@ -1273,8 +1290,9 @@ object PlaylistQueue {
             }
             try {
                 runEntry(c, q, e, iterSnap)
-            } catch (t: Exception) {
-                // One entry going wrong in an unexpected way still gets a result, so the queue moves on and finishes.
+            } catch (t: Throwable) {
+                // One entry going wrong in an unexpected way still gets a result, so the queue moves on and finishes. An error
+                // counts too (out of memory, a page nested too deep): it would close Maglev, and every start would read the entry again.
                 Log.w(TAG, "entry failed: ${t.javaClass.simpleName}")
                 val eid = e.optString("id")
                 update(c, qid, eid, settled = true) { _, y -> y.put("result", "failed").put("code", VideoSites.FAILED) }

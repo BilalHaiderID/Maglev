@@ -89,6 +89,8 @@ internal class PasswordDesk(
             Triple(null, try { vault.oldClearPending() } catch (_: PasswordException) { null }, false)
         }
         val why = when {
+            // First, because setting a screen lock doesn't help then: the page has to offer the way out without one too.
+            wrong == PwCode.STORE_UNREADABLE -> wrong
             !hasScreenLock() -> PwCode.NO_SCREEN_LOCK
             wrong != null -> wrong
             !pagesWork -> PwCode.OLD_WEBVIEW
@@ -159,17 +161,23 @@ internal class PasswordDesk(
 
     suspend fun neverRemove(origin: String) = withContext(io) { vault.neverRemove(origin) }
 
-    suspend fun clear(expectedRevision: Long): Map<String, Any?> {
+    suspend fun clear(expectedRevision: Long): Map<String, Any?> = mapOf("removed" to erasing { vault.clear(expectedRevision) })
+
+    /** Only for a store that never opens again. The vault finds that out itself, after the unlock. */
+    suspend fun clearUnreadable() = erasing { vault.clearUnreadable() }
+
+    /** With no screen lock there is nobody to ask, as in [delete]. */
+    private suspend fun <T> erasing(block: () -> T): T {
         if (hasScreenLock()) unlockEach(UnlockFor.DELETE_ALL)
-        val removed = try {
-            withContext(io) { vault.clear(expectedRevision) }
+        val done = try {
+            withContext(io) { block() }
         } catch (e: PasswordException) {
             // Unlink already invalidated the document even if its marker needs another sync.
             if (e.details?.get("clearUnconfirmed") == true) endClearedSession()
             throw e
         }
         endClearedSession()
-        return mapOf("removed" to removed)
+        return done
     }
 
     suspend fun finishClearReview(expectedRevision: Long) = withContext(io) {

@@ -852,13 +852,13 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       const bare = (name) => new RegExp(vs2.match(new RegExp(name + ' = Regex\\("([^"]+)"\\)'))[1].replace(/\\\\/g, '\\'));
       check('too many requests is never an account matter: no refusal pattern holds 429, and it is read before every sign-in word',
         ['REFUSED', 'PIN_HIDDEN'].every((n) => !bare(n).test('http error 429: too many requests') && bare(n).test('http error 403: forbidden'))
-          && /TOO_MANY in m && errorSite != null/.test(vs2) && vs2.indexOf('TOO_MANY in m') < vs2.indexOf('m.contains("--cookies") -> signIn'));
+          && /TOO_MANY in m && errorSite != null && \(mediaSite \|\| readerNames\(errors, errorSite\)\)/.test(vs2) && vs2.indexOf('TOO_MANY in m') < vs2.indexOf('m.contains("--cookies") -> signIn'));
       check('a photo lookup told "too many requests" says that, not that the photos are closed to Maglev',
         /if \(code == 429\) stop\?\.limited = true/.test(pr) && (vs2.match(/read\.photoStop\.limited\) throw tooMany\(/g) || []).length === 2);
       check('a refusal from a page a post links to is not blamed on the post site: only its own reader, or the plain reader opening the shared link itself',
         /val errorSite = extractorSite\(errors\) \?: linkSite\?\.takeIf \{ it !in POSTS_THAT_LINK_OUT \|\| answeredItself\(errors, it, link\) \}/.test(vs2)
           && /if \(tag != "generic"\) return SignInSites\.readsSite\(tag, site\)[\s\S]{0,200}it\.startsWith\("ERROR: \[generic\] \$id: "\)/.test(vs2)
-          && vs2.includes('classify(t.message, acct?.use, SignInSites.siteOf(read.url), read.url)'));
+          && vs2.includes('classify(t.message, acct?.use, SignInSites.siteOf(read.url), read.url, VideoHosts.siteOf(VideoHosts.all(context), read.url) != null)'));
       check('a removed pin read with your account is unavailable, not an account matter',
         /errorSite == "pinterest\.com" && PIN_GONE\.containsMatchIn\(m\) -> failed\(VIDEO_UNAVAILABLE/.test(vs2));
       check('the extra look for a pin\'s other pictures gives a finished read up to a few seconds, not the whole photo limit',
@@ -2632,6 +2632,20 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
         for (const state of ['running', 'stopped', 'full']) check('a list in the state ' + state + ' gives no reason of its own, after ' + what, why({ ...q, state }) === null, why({ ...q, state }));
       }
       const disk = [{ id: 'a', result: 'added' }, { id: 'b', result: 'no_space' }, { id: 'c', result: 'listStopped' }, { id: 'd', result: 'failed', code: 'SITE_BLOCKS_READER' }];
+      // A list that filled the storage waits for space: Done and a restart keep it, for a playlist and for a batch, which
+      // Transfers knows by its counts and the list's own screen by its entries.
+      const count = (o) => ({ added: 0, duplicate: 0, failed: 0, timeout: 0, noSpace: 0, stopped: 0, listStopped: 0, removed: 0, waiting: 0, ...o });
+      for (const [what, q] of [
+        ['a playlist', { entries: disk.filter((e) => e.result !== 'listStopped') }], ['a batch on its own screen', { batch: true, entries: disk, counts: count({ added: 1, noSpace: 1, listStopped: 1, failed: 1 }) }],
+        ['a batch on Transfers', { batch: true, entries: [], counts: count({ added: 1, duplicate: 1, noSpace: 2 }) }],
+      ]) {
+        const full = { id: 'full', title: 'List', pageUrl: '', state: 'full', createdAt: 1, total: 4, done: 4, ...q };
+        check('a full list stays for what is left: ' + what, PL.keepsWaiting(full) && PL.waitingCount(full) === 0 && (q.batch || VW.staleQueueIds([full, newer], new Set(['full']), 9e9).join() === ''));
+        check('a full list from a private tab goes as any finished list: ' + what, !PL.keepsWaiting({ ...full, noSite: true }));
+        check('a list that ended another way is not kept for space: ' + what, !PL.keepsWaiting({ ...full, state: 'stopped' }));
+      }
+      check('a full list with everything in is not kept', !PL.keepsWaiting({ id: 'f', state: 'full', batch: true, total: 2, entries: [], counts: count({ added: 1, duplicate: 1 }) })
+        && !PL.keepsWaiting({ id: 'f', state: 'full', total: 1, entries: [disk[0]] }));
       const { noRoomLeft } = await import('../components/transfers/freeSpace.ts'), GB = 1024 ** 3, MB = 1024 ** 2, phone = { totalBytes: 128 * GB };
       check('storage still full: known when what is free is no more than the reserve, on the phone or on the card it saves to',
         noRoomLeft({ ...phone, freeBytes: 0 }) && noRoomLeft({ ...phone, freeBytes: GB }) && noRoomLeft({ ...phone, freeBytes: 50 * GB, targetFreeBytes: 100 * MB }) && noRoomLeft({ totalBytes: 16 * GB, freeBytes: 500 * MB }));

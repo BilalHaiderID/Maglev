@@ -164,10 +164,9 @@ object VideoWork {
             row["usesAccount"] = mayUseAccount(state == "running" || state == "waitingNetwork", held) {
                 com.maglev.engine.videosites.signin.SignInGrants.sitesOf(c, it.optString("id")).isNotEmpty()
             }
-            // Undo owns cleanup until it finishes. A held Undo needs Resume, not a cleanup retry.
-            if (state != "undoing" && (it.optBoolean("cleanupDue") || PlaylistQueue.cleanupPending(it.optString("id")))) {
-                row["cleanupPending"] = true
-            }
+            // Only a close that failed is the person's to retry: one that is merely saved as due is under way, or finishes at
+            // the next start. Undo owns cleanup until it finishes. A held Undo needs Resume, not a cleanup retry.
+            if (state != "undoing" && PlaylistQueue.cleanupPending(it.optString("id"))) row["cleanupPending"] = true
             row
         }
         val jobs = items.filter { it.optString("kind") == "job" }.map {
