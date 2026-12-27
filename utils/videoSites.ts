@@ -145,6 +145,8 @@ export function isVideoPageUrl(url: string): boolean {
 export interface VideoSitePart {
   /** Local evidence for a pending tap. The link itself may expire between reads. */
   soundIdentity?: { language: string; rank: number | null; isDescription: boolean };
+  /** Different identified languages share this HLS address at the same height. */
+  sharedStreamSoundConflict?: true;
   url: string;
   headers: Record<string, string>;
   size: number | null;
@@ -796,10 +798,16 @@ function hdrCodecRank(vcodec: string | null | undefined): number {
   return (vcodec ?? '').trim().toLowerCase().startsWith('av01') ? 1 : 0;
 }
 
+/** Normalize the reader and playlist language tags for exact comparisons. */
+export function normalizedSoundLanguage(value: unknown): string | undefined {
+  const language = typeof value === 'string' ? value.trim().toLowerCase().replace(/_/g, '-') : '';
+  return language && !/^(und|mul|zxx|unknown)(-|$)/.test(language) ? language : undefined;
+}
+
 /** Keep the site's language and role on the actual rendition, including streams outside the AAC picker. */
 function soundIdentity(f: RawFormat): VideoSitePart['soundIdentity'] {
-  const language = typeof f.language === 'string' ? f.language.trim().toLowerCase().replace(/_/g, '-') : '';
-  if (!language || /^(und|mul|zxx|unknown)(-|$)/.test(language)) return undefined;
+  const language = normalizedSoundLanguage(f.language);
+  if (!language) return undefined;
   return { language, rank: f.language_preference ?? null, isDescription: isDescriptionTrack(f) };
 }
 
@@ -818,9 +826,37 @@ function part(f: RawFormat): VideoSitePart {
   return { url: f.url as string, headers: { ...(f.http_headers ?? {}) }, size: num(f.filesize), soundIdentity: soundIdentity(f) };
 }
 
+function streamSoundKey(f: RawFormat): string | null {
+  const kind = kindOf(f);
+  if (streamKindOf(f) !== 'hls' || kind === 'video') return null;
+  return JSON.stringify([streamUrlOf(f), kind, kind === 'audio' ? null : num(f.height)]);
+}
+
+/** Keep the evidence from every stream before filtering rows to the chosen language. */
+function streamSoundConflicts(streams: readonly Cand[]): Set<string> {
+  const firstLanguage = new Map<string, string>();
+  const conflicts = new Set<string>();
+  for (const { fmt } of streams) {
+    const key = streamSoundKey(fmt);
+    const language = normalizedSoundLanguage(fmt.language);
+    if (key === null || !language) continue;
+    const first = firstLanguage.get(key);
+    if (!first) firstLanguage.set(key, language);
+    else if (first !== language) conflicts.add(key);
+  }
+  return conflicts;
+}
+
 /** The part of a stream format: its playlist, with the headers yt-dlp says the player sends. */
-function streamPart(f: RawFormat): VideoSitePart {
-  return { url: streamUrlOf(f) as string, headers: { ...(f.http_headers ?? {}) }, size: null, soundIdentity: soundIdentity(f) };
+function streamPart(f: RawFormat, conflicts: ReadonlySet<string>): VideoSitePart {
+  const key = streamSoundKey(f);
+  return {
+    url: streamUrlOf(f) as string,
+    headers: { ...(f.http_headers ?? {}) },
+    size: null,
+    soundIdentity: soundIdentity(f),
+    ...(key !== null && conflicts.has(key) ? { sharedStreamSoundConflict: true } : {}),
+  };
 }
 
 /** A stream's size is never stated: the bitrate (audio streams give `abr`) times the length, or null when either is unknown. */
@@ -960,7 +996,7 @@ function audioSource(c: Cand, codec: AudioCodec, duration: number | null): Audio
  * The sound ladder's already-matched sources: plain files first, or AAC playlists when the chosen track has no plain
  * file. Prefer stereo and never substitute another track when the selection is unavailable.
  */
-function audioSourcesOf(all: Cand[], streams: Cand[], duration: number | null): AudioSource[] {
+function audioSourcesOf(all: Cand[], streams: Cand[], duration: number | null, conflicts: ReadonlySet<string>): AudioSource[] {
   const plain = all.filter((c) => kindOf(c.fmt) === 'audio' && !/-drc$/.test(c.fmt.format_id ?? '') && !locked(c.fmt) && audioCodecOf(c.fmt) !== null);
   if (plain.length === 0) {
     return streams
@@ -968,7 +1004,7 @@ function audioSourcesOf(all: Cand[], streams: Cand[], duration: number | null): 
       .map((c) => {
         const kbps = num(c.fmt.abr) ?? num(c.fmt.tbr);
         const est = streamSizeOf(c.fmt, duration);
-        return { id: String(c.fmt.format_id ?? `audio-${c.index}`), codec: 'aac' as const, kbps: kbps === null ? null : Math.round(kbps), ext: 'm4a', estBytes: est, sizeExact: false, part: streamPart(c.fmt), stream: streamKindOf(c.fmt) as 'hls' | 'dash' };
+        return { id: String(c.fmt.format_id ?? `audio-${c.index}`), codec: 'aac' as const, kbps: kbps === null ? null : Math.round(kbps), ext: 'm4a', estBytes: est, sizeExact: false, part: streamPart(c.fmt, conflicts), stream: streamKindOf(c.fmt) as 'hls' | 'dash' };
       });
   }
   const stereo = plain.filter((c) => (num(c.fmt.audio_channels) ?? 2) <= 2);
@@ -1100,6 +1136,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     .map((fmt, index) => ({ fmt, index }))
     .filter((c) => c.fmt && isFile(c.fmt) && !locked(c.fmt));
   const streams: Cand[] = rawFormats.map((fmt, index) => ({ fmt, index })).filter((c) => c.fmt && isStream(c.fmt));
+  const conflicts = streamSoundConflicts(streams);
   const singleEstimate = (fmt: RawFormat): number | null =>
     (isX ? xSizeOf(fmt, rawFormats, duration) : sizeOf(fmt)) ?? sizeOrRate(fmt, duration);
 
@@ -1370,7 +1407,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
         ext: 'mp4',
         estBytes: est,
         sizeExact: false,
-        video: streamPart(c.fmt),
+        video: streamPart(c.fmt, conflicts),
         audio: null,
         stream: streamKindOf(c.fmt) as 'hls' | 'dash',
       });
@@ -1391,7 +1428,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
         ext: 'm4a',
         estBytes: est,
         sizeExact: false,
-        video: streamPart(c.fmt),
+        video: streamPart(c.fmt, conflicts),
         audio: null,
         stream: streamKindOf(c.fmt) as 'hls' | 'dash',
       });
@@ -1439,7 +1476,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     audioOptions: chosen?.tiers ?? [],
     audioTracks: orderTracks(audioTracks),
     trackKey: chosen?.key ?? null,
-    audioSources: selectedLead ? audioSourcesOf(all.filter((c) => sameSound(c, selectedLead)), streams.filter((c) => sameSound(c, selectedLead)), duration) : [],
+    audioSources: selectedLead ? audioSourcesOf(all.filter((c) => sameSound(c, selectedLead)), streams.filter((c) => sameSound(c, selectedLead)), duration, conflicts) : [],
     subtitles: subtitlesOf(r),
     lyricsCaptions: lyricsCaptionsOf(r),
     lyricsTrack: typeof r.track === 'string' && r.track.trim() ? r.track.trim() : null,

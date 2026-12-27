@@ -2265,6 +2265,85 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     probeStream: async (u, o) => { calls.push(['probe', u, o.headers]); return { ok: true, ...media }; },
     startDownload: async (u, o) => { calls.push(['add', u, o.stream, o.name, o]); return { ok: true, id: 'd1' }; },
   };
+  const sharedUrl = 'https://site.test/master.m3u8';
+  const readerAudio = (language, rank) => ({
+    format_id: `audio-${language}`, language, language_preference: rank, vcodec: 'none', acodec: 'mp4a.40.2',
+    url: `https://site.test/${language}.m4a`, ext: 'm4a', protocol: 'https', abr: 128,
+  });
+  const readerVideo = { url: sharedUrl, protocol: 'm3u8_native', height: 720 };
+  const originalVideo = { ...readerVideo, format_id: 'original', language: 'en', vcodec: 'avc1', acodec: 'aac', width: 1280, tbr: 2000 };
+  const dubbedVideo = { ...readerVideo, format_id: 'dubbed', language: 'de', vcodec: 'hvc1', acodec: 'mp4a.40.2', width: 960, tbr: 3000 };
+  const readerSounds = [readerAudio('en', 10), readerAudio('de', -1)];
+  const readPicture = (videos, pick, sounds = readerSounds) => V.buildVideoSiteInfo({ formats: [...sounds, ...videos] }, pick).options.find((row) => !row.audioOnly);
+  const originalRow = readPicture([originalVideo, dubbedVideo]);
+  const dubbedRow = readPicture([originalVideo, dubbedVideo], { track: 'de' });
+  check('shared HLS: default and explicit reads pick different languages', originalRow?.id === 'original' && dubbedRow?.id === 'dubbed');
+
+  const bestMuxed = { ...master.variants[1], id: 'dubbed-child', bandwidth: 3000000 };
+  const sharedMuxed = { ...master, audioTracks: [], variants: [{ ...bestMuxed, id: 'original-child', bandwidth: 2000000 }, bestMuxed] };
+  const scoped = {
+    ...sharedMuxed,
+    audioTracks: [
+      { id: 'other-de', lang: 'de' }, { id: 'scoped-de', lang: ' DE ' }, { id: 'scoped-en', lang: 'EN' },
+    ],
+    variants: [{ ...bestMuxed, audio: 'separate', audioTrackIds: ['scoped-de', 'scoped-en'] }],
+  };
+  const startFromProbe = async (row, probe) => {
+    const adds = [];
+    const result = await S.startVideoSiteStream({
+      probeStream: async () => ({ ...probe, ok: true }),
+      startDownload: async (url, { stream }) => { adds.push({ url, stream }); return { ok: true, id: 'sound-matrix' }; },
+    }, row, {});
+    return { result, adds };
+  };
+  for (const [mode, row, audioId] of [['automatic', originalRow, 'scoped-en'], ['explicit', dubbedRow, 'scoped-de']]) {
+    const refused = await startFromProbe(row, sharedMuxed);
+    check(`shared HLS: ${mode} muxed selection refuses without starting`, refused.result.code === 'STREAM_UNSUPPORTED' && refused.adds.length === 0, refused);
+    const matched = await startFromProbe(row, scoped);
+    check(`shared HLS: ${mode} chooses the uniquely matching scoped ID`, matched.result.ok && matched.adds[0]?.stream.audioId === audioId, matched);
+  }
+
+  for (const [name, ids, replacement] of [
+    ['unscoped tracks', undefined, []],
+    ['empty scope', [], []],
+    ['base-language match alone', ['scoped-en'], [{ id: 'scoped-en', lang: 'en-US' }]],
+    ['duplicate language inside scope', ['scoped-en', 'also-en'], [{ id: 'also-en', lang: 'en' }]],
+    ['one ID with two languages', ['scoped-en'], [{ id: 'scoped-en', lang: 'en' }, { id: 'scoped-en', lang: 'de' }]],
+    ['duplicate ID in the scope', ['scoped-en', 'scoped-en'], []],
+    ['empty track ID', [''], [{ id: '', lang: 'en' }]],
+  ]) {
+    const tracks = scoped.audioTracks.filter((track) => !replacement.some((next) => next.id === track.id));
+    const probe = { ...scoped, audioTracks: [...tracks, ...replacement], variants: [{ ...scoped.variants[0], audioTrackIds: ids }] };
+    const refused = await startFromProbe(originalRow, probe);
+    check(`shared HLS: ${name} refuses without starting`, refused.result.code === 'STREAM_UNSUPPORTED' && refused.adds.length === 0, refused);
+  }
+
+  const unknownVideo = { ...originalVideo, format_id: 'unknown', language: undefined };
+  const unknownRow = readPicture([originalVideo, dubbedVideo, unknownVideo], {}, [readerAudio('fr', 10)]);
+  check('shared HLS: the original-language read falls back to the unlabeled row', unknownRow?.id === 'unknown');
+  const unknownRefused = await startFromProbe(unknownRow, scoped);
+  check('shared HLS: an unlabeled row cannot bypass known conflicts', unknownRefused.result.code === 'STREAM_UNSUPPORTED' && unknownRefused.adds.length === 0, unknownRefused);
+
+  const streamAudio = (language, rank) => ({ ...readerAudio(language, rank), url: sharedUrl, protocol: 'm3u8_native' });
+  const audioRead = V.buildVideoSiteInfo({ formats: [streamAudio('en', 10), streamAudio('de', -1)] });
+  const soundRow = audioRead.options.find((row) => row.audioOnly);
+  const soundSource = audioRead.audioSources[0];
+  for (const [name, row] of [['Audio only row', soundRow], ['Audio ladder source', { ...soundRow, video: soundSource.part }]]) {
+    const refused = await startFromProbe(row, media);
+    check(`shared HLS: ${name} refuses an unmapped variant without starting`, refused.result.code === 'STREAM_UNSUPPORTED' && refused.adds.length === 0, refused);
+  }
+
+  for (const [name, row, probe] of [
+    ['unknown-only', readPicture([{ ...originalVideo, language: 'und' }, { ...dubbedVideo, language: 'unknown' }], {}, []), sharedMuxed],
+    ['one identified language', readPicture([originalVideo, { ...dubbedVideo, language: 'mul' }]), sharedMuxed],
+    ['same-language ladder', readPicture([originalVideo, { ...dubbedVideo, language: ' EN ' }]), sharedMuxed],
+    ['different target height', readPicture([originalVideo, { ...dubbedVideo, height: 1080 }]), sharedMuxed],
+    ['distinct child URLs', readPicture([originalVideo, { ...dubbedVideo, url: 'https://site.test/de.m3u8' }]), media],
+    ['DASH', readPicture([originalVideo, dubbedVideo].map((f) => ({ ...f, protocol: 'http_dash_segments', manifest_url: 'https://site.test/master.mpd' }))), { ...sharedMuxed, kind: 'dash' }],
+  ]) {
+    const started = await startFromProbe(row, probe);
+    check(`stream start keeps ordinary ${name} behavior`, started.result.ok && started.adds.length === 1 && started.adds[0].url === row.video.url, started);
+  }
   const started = await S.startVideoSiteStream(deps, sc.options[0], { name: 'Flickermood.m4a', pageUrl: 'https://soundcloud.com/forss/flickermood' });
   check('stream start: reads the playlist, then adds with the stream selection and the row\'s headers', started.ok && calls[0][0] === 'probe' && calls[1][2].variantId === 'v0' && calls[1][2].kind === 'hls' && calls[1][1] === sc.options[0].video.url, calls);
   check('stream start: Audio only asks the engine to take the sound out, so the file is an .m4a', calls[1][4].extractAudio === true);

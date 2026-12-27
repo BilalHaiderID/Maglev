@@ -12,7 +12,15 @@ import kotlin.math.pow
  * reads scripts/test-video-sites.js uses, so the two picks can't drift apart unseen.
  */
 object VideoSiteInfo {
-    data class Part(val url: String, val headers: Map<String, String>, val size: Long?)
+    data class Part(
+        val url: String,
+        val headers: Map<String, String>,
+        val size: Long?,
+        val streamSoundConflict: StreamSoundConflict? = null,
+    )
+
+    /** Two identified languages share the reader's HLS URL and height. The selected row can itself be unlabelled. */
+    data class StreamSoundConflict(val selectedLanguage: String?)
 
     data class Option(
         val id: String,
@@ -353,10 +361,43 @@ object VideoSiteInfo {
         }
     }
 
-    private fun streamPart(f: JSONObject): Part {
+    private val unknownLanguage = setOf("und", "mul", "zxx", "unknown")
+
+    /** Reader and HLS probe labels must agree exactly after case and separator normalization. */
+    internal fun identifiedLanguage(value: Any?): String? {
+        val tag = (value as? String)?.trim()?.lowercase()?.replace('_', '-') ?: return null
+        return tag.takeIf { it.isNotEmpty() && it.substringBefore('-') !in unknownLanguage }
+    }
+
+    private data class HlsSoundTarget(val url: String, val audioOnly: Boolean, val height: Double?)
+
+    private fun hlsSoundTarget(f: JSONObject): HlsSoundTarget? {
+        if (streamKindOf(f) != "hls") return null
+        val url = streamUrlOf(f) ?: return null
+        val kind = kindOf(f)
+        if (kind == Kind.VIDEO) return null
+        val audioOnly = kind == Kind.AUDIO
+        return HlsSoundTarget(url, audioOnly, if (audioOnly) null else num(f, "height"))
+    }
+
+    /** Find language conflicts before the reader filters formats to the chosen sound. */
+    private fun streamSoundConflicts(streams: List<Cand>): Set<HlsSoundTarget> {
+        val languages = mutableMapOf<HlsSoundTarget, String>()
+        val conflicts = mutableSetOf<HlsSoundTarget>()
+        for (candidate in streams) {
+            val target = hlsSoundTarget(candidate.f) ?: continue
+            val language = identifiedLanguage(candidate.f.opt("language")) ?: continue
+            val first = languages.putIfAbsent(target, language)
+            if (first != null && first != language) conflicts += target
+        }
+        return conflicts
+    }
+
+    private fun streamPart(f: JSONObject, soundConflicts: Set<HlsSoundTarget>): Part {
         val headers = LinkedHashMap<String, String>()
         f.optJSONObject("http_headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
-        return Part(streamUrlOf(f) ?: "", headers, null)
+        val conflict = if (hlsSoundTarget(f) in soundConflicts) StreamSoundConflict(identifiedLanguage(f.opt("language"))) else null
+        return Part(streamUrlOf(f) ?: "", headers, null, conflict)
     }
 
     /** A stream's size is never stated: the bitrate (audio gives `abr`) times the length, or null when either is unknown. */
@@ -536,14 +577,14 @@ object VideoSiteInfo {
     /**
      * The ladder's already-matched sources: plain files of the selected track, or its AAC playlists, preferring stereo.
      */
-    private fun audioSourcesOf(all: List<Cand>, streams: List<Cand>, duration: Double?): List<AudioLadder.Source> {
+    private fun audioSourcesOf(all: List<Cand>, streams: List<Cand>, duration: Double?, soundConflicts: Set<HlsSoundTarget>): List<AudioLadder.Source> {
         val plain = all.filter {
             kindOf(it.f) == Kind.AUDIO && !(str(it.f, "format_id") ?: "").endsWith("-drc") && !it.f.optBoolean("has_drm", false) && audioCodecOf(it.f) != null
         }
         if (plain.isEmpty()) {
             return streams.filter { kindOf(it.f) == Kind.AUDIO && PLAYABLE_SOUND.containsMatchIn(str(it.f, "acodec") ?: "") }.map { c ->
                 AudioLadder.Source(
-                    str(c.f, "format_id") ?: "audio-${c.index}", "aac", kbpsOf(c.f), "m4a", streamSizeOf(c.f, duration), false, streamPart(c.f), streamKindOf(c.f),
+                    str(c.f, "format_id") ?: "audio-${c.index}", "aac", kbpsOf(c.f), "m4a", streamSizeOf(c.f, duration), false, streamPart(c.f, soundConflicts), streamKindOf(c.f),
                 )
             }
         }
@@ -573,6 +614,7 @@ object VideoSiteInfo {
         val isX = str(r, "extractor_key") == "Twitter"
         val all = raw.mapIndexed { i, f -> Cand(f, i) }.filter { isFile(it.f) && !it.f.optBoolean("has_drm", false) }
         val streams = raw.mapIndexed { i, f -> Cand(f, i) }.filter { isStream(it.f) }
+        val soundConflicts = streamSoundConflicts(streams)
         val savableAudio = all.filter {
             kindOf(it.f) == Kind.AUDIO && (str(it.f, "ext") == "m4a" || (str(it.f, "acodec") ?: "").startsWith("mp4a")) &&
                 !(str(it.f, "format_id") ?: "").endsWith("-drc")
@@ -717,7 +759,7 @@ object VideoSiteInfo {
                     val atHeight = pictures.filter { shortEdge(it.f) == h }
                     val known = atHeight.filter(::knownMatch)
                     val c = best(known.ifEmpty { atHeight }) ?: return@mapNotNull null
-                    Option(str(c.f, "format_id") ?: "stream-${c.index}", h, false, false, "mp4", streamSizeOf(c.f, duration), streamPart(c.f), null, false, streamKindOf(c.f))
+                    Option(str(c.f, "format_id") ?: "stream-${c.index}", h, false, false, "mp4", streamSizeOf(c.f, duration), streamPart(c.f, soundConflicts), null, false, streamKindOf(c.f))
                 }
             options.addAll(0, rows)
         }
@@ -725,7 +767,7 @@ object VideoSiteInfo {
             // AAC and MP3 tracks play as saved; others (Opus in Ogg) are left out rather than saved as a file that won't play.
             val sounds = streams.filter { kindOf(it.f) == Kind.AUDIO && (selectedLead == null || sameSound(it, selectedLead)) && matchesSound(it) && PLAYABLE_SOUND.containsMatchIn(str(it.f, "acodec") ?: "") }
             best(sounds)?.let { c ->
-                options += Option("audio-${str(c.f, "format_id") ?: c.index}", null, true, false, "m4a", streamSizeOf(c.f, duration), streamPart(c.f), null, false, streamKindOf(c.f))
+                options += Option("audio-${str(c.f, "format_id") ?: c.index}", null, true, false, "m4a", streamSizeOf(c.f, duration), streamPart(c.f, soundConflicts), null, false, streamKindOf(c.f))
             }
         }
         // A page whose only sound is a plain MP3 file (Bandcamp), or a FLAC or WAV one, has no row yet, so no screen could
@@ -757,7 +799,7 @@ object VideoSiteInfo {
         return Info(
             (str(r, "title") ?: "").trim(), id, str(r, "extractor_key") ?: "", str(r, "thumbnail")?.ifEmpty { null }, duration, options, soundName,
             str(r, "uploader")?.trim()?.ifEmpty { null },
-            if (selectedLead == null) emptyList() else audioSourcesOf(all.filter { sameSound(it, selectedLead) }, streams.filter { sameSound(it, selectedLead) }, duration),
+            if (selectedLead == null) emptyList() else audioSourcesOf(all.filter { sameSound(it, selectedLead) }, streams.filter { sameSound(it, selectedLead) }, duration, soundConflicts),
             photosOf(r),
             videoItemsOf(r),
             artistOf(r),

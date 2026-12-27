@@ -1,6 +1,7 @@
 package com.maglev.engine.videosites
 
 import com.maglev.engine.util.Json
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -11,6 +12,35 @@ class VideoStreamsTest {
     private fun variant(height: Int) = mapOf(
         "id" to "picture-$height", "height" to height, "bandwidth" to height * 1000, "audio" to "separate",
     )
+
+    @Test fun sharedHlsMasterUsesOnlyAnExactLanguageInThePickedVariantsAudioGroup() {
+        val read = JSONObject("""{"formats":[
+          {"format_id":"sound","url":"https://media.test/audio.m3u8","protocol":"m3u8_native","vcodec":"none","acodec":"mp4a.40.2","language":"en-US","language_preference":10},
+          {"format_id":"english","url":"https://media.test/master.m3u8","protocol":"m3u8_native","height":720,"width":1280,"vcodec":"avc1","acodec":"mp4a.40.2","language":"en-US"},
+          {"format_id":"german","url":"https://media.test/master.m3u8","protocol":"m3u8_native","height":720,"width":640,"vcodec":"hvc1","acodec":"ac3","language":"de"}
+        ]}""")
+        val info = VideoSiteInfo.build(read)
+        val variant = mapOf("id" to "picture", "height" to 720, "audio" to "separate")
+        val tracks = listOf(
+            mapOf("id" to "de", "lang" to "de"),
+            mapOf("id" to "en", "lang" to " EN_us "),
+            mapOf("id" to "gb", "lang" to "en-GB"),
+        )
+        fun probe(vararg ids: String) = mapOf(
+            "kind" to "hls",
+            "variants" to listOf(variant + ("audio_track_ids" to ids.toList())),
+            "audio_tracks" to tracks,
+        )
+        for (quality in listOf("best", "720")) {
+            val row = requireNotNull(VideoSiteInfo.pick(info, quality))
+            assertEquals("english", row.id)
+            fun select(answer: Map<String, Any?>) =
+                VideoStreams.selection(answer, row.height, row.audioOnly, row.video.streamSoundConflict)
+            assertNull(select(probe("de", "gb")))
+            assertNull(select(probe("de", "en", "en")))
+            assertEquals("en", select(probe("de", "en", "gb"))?.get("audioId"))
+        }
+    }
 
     @Test fun unattendedMixedAudioKeepsTheEngineDefaultOrDeclines() {
         for (camel in listOf(false, true)) {
