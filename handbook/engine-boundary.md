@@ -566,7 +566,7 @@ A screen keeps such a value in component state only, drops it when it closes, an
   "revision": 42,
   "oldClearPending": true | false | null, // null means the clear marker is unconfirmed; do not erase the legacy item
   "oldClearReviewPending": false, // acknowledged cleanup still awaiting foreground verification
-  "oldClearSavedKnown": true }             // false when the saved count could not be read
+  "oldClearSavedKnown": true }             // false when the stored counts could not be read. Do not show placeholder counts.
 ```
 
 **The list**
@@ -1431,7 +1431,7 @@ The codes come from Kotlin (`browser/passwords/PasswordError.kt`, and `passwords
 | `PW_UNLOCK_LOCKED` | "Too many tries. Lock your phone, unlock it, and try again." | Try again |
 | `PW_USE_PIN` | "Use your PIN, pattern or password this time." The unlock worked, but not in a way Android's key store accepts (some face unlocks on Android 10). | Try again |
 | `PW_BUSY` | "Your phone didn't open the passwords. Try again." The key store failed for a moment. Nothing is lost. | Try again |
-| `PW_STORE_UNREADABLE` | "Maglev can't read your saved passwords." The file is damaged or its key is gone. It is never deleted without a tap. | Try again, Delete all |
+| `PW_STORE_UNREADABLE` | "Maglev can't read your saved passwords." Maglev leaves the file in place. If it stays unreadable, saving and importing passwords can remain unavailable. | Try again |
 | `PW_WRITE_FAILED` | The usual save failure says "Couldn't save. Your phone may be full. Nothing was changed." A deletion may instead report that removal happened but durability remains unconfirmed; show its specific message. | Try again |
 | `PW_CLEAR_PARTIAL` | "Passwords were removed, but clearing isn't finished. Try again." The reply can give a more specific message when newer passwords or never-save exceptions remain. A cleanup retry never clears the vault again. | Try again; check the saved passwords and exceptions |
 | `PW_CLEAR_CHANGED` | "Your saved passwords changed. Check them before clearing again." Nothing was cleared by this attempt. | Check the saved passwords and try again |

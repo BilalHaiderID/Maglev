@@ -1020,7 +1020,8 @@ function check(name, fn) {
       usePasswords: { moveOldSignIns: async () => {}, usePasswordsStatus: () => ({ data, error: null, reload() { reloads++; } }) },
     } });
     const banner = p.one('Banner', { title: copy.page.unreadable.title });
-    assert.notEqual(p.one('ListRow', { title: copy.page.saved }).subtitle, copy.page.savedCount(0));
+    assert.equal(p.one('ListRow', { title: copy.page.saved }).subtitle, undefined);
+    assert.equal(p.one('ListRow', { title: copy.page.never }).subtitle, undefined);
     assert.equal(banner.actionLabel, copy.tryAgain);
     banner.onAction();
     await settle();
@@ -1028,7 +1029,8 @@ function check(name, fn) {
     assert.equal(clears, 0);
     assert(!banner.extraAction, 'Delete all cannot run without a readable revision');
     assert.doesNotMatch(banner.body ?? '', /delete|clear/i);
-    assert(!p.all('Dialog').some((d) => d.props.visible && d.props.title === copy.page.deleteAll.title));
+    assert(!p.all('Dialog').some((d) => d.props.visible && /delete all/i.test(d.props.title)));
+    assert.equal(failure({ ok: false, code: 'PW_STORE_UNREADABLE' }).action, 'retry');
   });
 
   await later('a tap on the one that is in charge only by default stores it, and one that is stored is left alone', async () => {

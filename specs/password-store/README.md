@@ -199,7 +199,7 @@ What Maglev makes of it:
 - **The question before an undo.** The screen asks with the counts and says that the passwords can't be got back. The model starts after the yes.
 - **The clock.** The day is counted by the phone's clock. Set back by a few hours, the undo lasts that much longer; set by more than a day either way, it is over.
 - **The cap of five previous passwords.** A sixth change drops the oldest. A site that rejects five new passwords in a row, each of which looked accepted, could lose the first.
-- **A damaged file.** It is never overwritten or deleted by itself. The person can try again or delete everything.
+- **A damaged file.** The Passwords screen offers Try again and keeps the file. If it stays unreadable, saving and importing passwords can remain unavailable.
 - **The keyboard, an accessibility app, a rooted phone.** They see what the person sees.
 
 ## Check on Android
