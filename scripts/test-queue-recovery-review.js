@@ -79,14 +79,18 @@ async function main() {
   assert.match(native, /fun mayUseAccount\([\s\S]{0,200}catch \(_: Exception\) \{ true \}/, 'unknown grant state retains Stop');
   assert.match(native, /row\["usesAccount"\] = mayUseAccount\([^\n]*"waitingNetwork"/, 'a network wait still offers revocation');
   assert.match(native, /row\["usesAccount"\] = mayUseAccount\([\s\S]{0,250}SignInGrants\.sitesOf\(/, 'queue list uses the fail-closed helper');
-  assert.match(native, /optBoolean\("cleanupDue"\)[\s\S]{0,100}cleanupPending/, 'durable obligations are exposed after restart');
+  assert.match(native, /if \(state != "undoing" && PlaylistQueue\.cleanupPending\(it\.optString\("id"\)\)\) row\["cleanupPending"\] = true/,
+    'only a close that failed is offered to the person: not one under way, not one a start will finish, not a running Undo');
   assert.match(native, /optBoolean\("cleanupDue"\)[\s\S]{0,150}Finish stopping this list first/, 'unfinished cleanup cannot be silently dismissed');
   const playlist = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/PlaylistQueue.kt');
   assert.match(playlist, /fun closeOutSafely\(/, 'cleanup errors must be contained and retried');
   assert.match(playlist, /closeOutSafely\(c, qid\)/, 'automatic completion uses the safe cleanup');
   assert.match(playlist, /timer\.schedule\(/, 'cleanup retry is scheduled');
   assert.match(playlist, /class QueueCloseRetryGate/, 'each delayed retry has a cancellable ticket');
-  assert.match(playlist, /catch \(t: Exception\)/, 'cleanup does not catch fatal errors');
+  assert.match(playlist, /fun attemptClose\([^\n]*try \{\s+cleanup\(\)\s+true\s+\} catch \(t: Exception\)/, 'cleanup does not catch fatal errors');
+  assert.match(playlist, /closePending\.add\(qid\)\s+val ok = attemptClose\(/, 'a close cut off by a fatal error stays one to try again');
+  assert.match(playlist, /runEntry\(c, q, e, iterSnap\)\s+\} catch \(t: Throwable\)/, 'one entry that runs out of memory fails alone and the list goes on');
+  assert.match(playlist, /drained = loop\(c\)\s+\} catch \(t: Throwable\)/, 'a fatal error stops the runner, not the app');
   assert.match(playlist, /closeRetries\.cancel\(id\)/, 'restarting a queue cancels its pending retry');
   assert.match(playlist, /closeRetries\.take\(qid, ticket\)/, 'a cancelled timer cannot act');
   assert.match(playlist, /optString\("cleanupRun"\) == run/, 'a timer checks the current run before cleanup');
@@ -100,9 +104,9 @@ async function main() {
   }
   const undo = playlist.slice(playlist.indexOf('    private fun beginUndoLocked('), playlist.indexOf('    private fun finishUndo('));
   assert.match(undo, /put\("cleanupDue", true\)\s+q\.put\("state", "undoing"\)\s+VideoWork\.save/, 'Undo persists cleanup before the worker is scheduled');
-  assert.match(native, /state != "undoing" && \(it\.optBoolean\("cleanupDue"\)/, 'a running Undo is not a failed cleanup');
-  assert.match(playlist, /resumeUndoCleanup\(c\)\s+drained = loop\(c\)/, 'startup retries ended Undo cleanup even if no live queues remain');
-  assert.match(playlist, /undoCleanupDue\(q\) && id !in closePending/, 'starting another queue cannot rearm an exhausted cleanup timer');
+  assert.match(playlist, /resumeCleanup\(c\)\s+drained = loop\(c\)/, 'startup finishes the close of ended lists even if no live queues remain');
+  assert.match(playlist, /canCloseQueue\(q\) && q\.optBoolean\("cleanupDue"\) && id !in closePending/, 'every ended list is closed at a start, and starting another queue cannot rearm an exhausted cleanup timer');
+  assert.match(playlist, /told !in toldRuns\) \{\s+VideoNotices\.queueEnded\(c, q\)\s+toldRuns\.add\(told\)/, 'a close tried again posts its result once');
   assert.match(playlist, /isJobReceipt\(fresh, qid\) && !fresh\.optBoolean\("cleanupDue"\)/, 'post receipts survive until cleanup succeeds');
   assert.match(playlist, /fun canCloseQueue[^\n]*undoCleanupDue\(q\)/, 'Undo completion cannot strand an existing cleanup obligation');
   assert.match(playlist, /if \(canCloseQueue\(q\)\)/, 'explicit Stop can retry cleanup after Undo');

@@ -620,8 +620,13 @@ object PlaylistQueue {
         if (q.optString("kind") != "queue" || !canCloseQueue(q)) return@synchronized
         if (q.optString("state") in setOf("full", "done")) SignInGrants.parkQueue(c, qid)
         else SignInGrants.revokeQueue(c, qid)
-        if (q.optString("state") in UNDO_ENDED) VideoNotices.cancel(c, qid)
-        else VideoNotices.queueEnded(c, q)
+        val told = qid + ":" + q.optString("cleanupRun")
+        if (q.optString("state") in UNDO_ENDED) {
+            VideoNotices.cancel(c, qid)
+        } else if (told !in toldRuns) {
+            VideoNotices.queueEnded(c, q)
+            toldRuns.add(told)
+        }
         synchronized(addLock) finishLock@ {
             val fresh = VideoWork.load(c, qid) ?: return@finishLock
             if (fresh.optBoolean("cleanupDue") && fresh.optString("cleanupRun") == q.optString("cleanupRun")) {
@@ -637,7 +642,10 @@ object PlaylistQueue {
     }
 
     private val closeRetries = QueueCloseRetryGate()
+    /** Lists whose close failed and waits for the person. In memory: a restart tries each once more before it asks. */
     private val closePending = HashSet<String>()
+    /** Runs whose result notice went out, so a close tried again (its last save failed) doesn't post it a second time. */
+    private val toldRuns = HashSet<String>()
     internal fun <T> withCleanupLock(block: () -> T): T = synchronized(retryLock, block)
     internal fun cleanupPending(id: String): Boolean = synchronized(retryLock) { id in closePending }
     internal fun forgetCleanup(id: String) = synchronized(retryLock) {
@@ -655,8 +663,9 @@ object PlaylistQueue {
     private fun closeOutSafely(c: Context, qid: String): Boolean = synchronized(retryLock) {
         closeRetries.cancel(qid)
         val run = try { VideoWork.load(c, qid)?.optString("cleanupRun")?.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
+        // Marked before the attempt, so a close cut off by a fatal error stays one to try again. The lock hides the mark meanwhile.
+        closePending.add(qid)
         val ok = attemptClose({ closeOut(c, qid) }) { t ->
-            closePending.add(qid)
             Log.w(TAG, "queue cleanup failed: ${t.javaClass.simpleName}")
             if (run != null) {
                 val ticket = closeRetries.arm(qid)
@@ -684,11 +693,14 @@ object PlaylistQueue {
         ok
     }
 
-    /** Recover saved Undo cleanup without putting an ended queue back on the removal runner. */
-    internal fun resumeUndoCleanup(c: Context) = synchronized(retryLock) {
+    /**
+     * Finishes the close of every ended list that Android cut off after its end was saved, its notice included, without
+     * running the list again. One that failed in this process waits for its own retry or for the person.
+     */
+    internal fun resumeCleanup(c: Context) = synchronized(retryLock) {
         for (q in VideoWork.all(c)) {
             val id = q.optString("id")
-            if (q.optString("kind") == "queue" && undoCleanupDue(q) && id !in closePending) closeOutSafely(c, id)
+            if (q.optString("kind") == "queue" && canCloseQueue(q) && q.optBoolean("cleanupDue") && id !in closePending) closeOutSafely(c, id)
         }
     }
 
@@ -778,9 +790,10 @@ object PlaylistQueue {
             // start itself again, or an engine that can't start would spin.
             var drained = false
             try {
-                resumeUndoCleanup(c)
+                resumeCleanup(c)
                 drained = loop(c)
-            } catch (t: Exception) {
+            } catch (t: Throwable) {
+                // Out of memory too: the lists stay on disk and the next start goes on, where letting it through would close Maglev.
                 Log.w(TAG, "queue runner stopped: ${t.javaClass.simpleName}")
             } finally {
                 running.set(false)
@@ -1270,8 +1283,9 @@ object PlaylistQueue {
             }
             try {
                 runEntry(c, q, e, iterSnap)
-            } catch (t: Exception) {
-                // One entry going wrong in an unexpected way still gets a result, so the queue moves on and finishes.
+            } catch (t: Throwable) {
+                // One entry going wrong in an unexpected way still gets a result, so the queue moves on and finishes. An error
+                // counts too (out of memory, a page nested too deep): it would close Maglev, and every start would read the entry again.
                 Log.w(TAG, "entry failed: ${t.javaClass.simpleName}")
                 val eid = e.optString("id")
                 update(c, qid, eid, settled = true) { _, y -> y.put("result", "failed").put("code", VideoSites.FAILED) }
