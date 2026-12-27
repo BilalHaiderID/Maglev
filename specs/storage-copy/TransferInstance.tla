@@ -1,6 +1,6 @@
 -------------------------- MODULE TransferInstance --------------------------
 EXTENDS Integers, TLC
-CONSTANT MaxInstance, CheckInstance, CheckUnfinished, PublishFailedSave
+CONSTANT MaxInstance, CheckInstance, CheckUnfinished, PublishFailedSave, RetireOnFailure
 VARIABLES current, durable, next, done, shown, request, kind, preRead, bad
 vars == <<current, durable, next, done, shown, request, kind, preRead, bad>>
 
@@ -57,6 +57,15 @@ Restart ==
     /\ current' = durable
     /\ UNCHANGED <<durable, next, done, shown, request, kind, preRead, bad>>
 
+(* A refused session write must leave the original confirmation usable. *)
+RemovalWriteFails ==
+    /\ kind # "none" /\ request > 0 /\ request = current /\ current = durable
+    /\ (kind = "notice" => (preRead /\ ~done))
+    /\ current' = IF RetireOnFailure THEN 0 ELSE current
+    /\ bad' = (bad \/ (current' # request))
+    /\ kind' = "none"
+    /\ UNCHANGED <<durable, next, done, shown, request, preRead>>
+
 NativeAdmission ==
     /\ kind # "none" /\ (kind = "notice" => preRead)
     /\ LET matched == request > 0 /\ request = current /\ current = durable
@@ -70,7 +79,7 @@ NativeAdmission ==
     /\ kind' = "none" /\ UNCHANGED <<next, shown, request, preRead>>
 
 Next == Admit \/ Legacy \/ SaveFails \/ Show \/ Capture \/ PreRead \/ Finish
-        \/ Retire \/ DownloadAgain \/ Restart \/ NativeAdmission
+        \/ Retire \/ DownloadAgain \/ Restart \/ RemovalWriteFails \/ NativeAdmission
 Spec == Init /\ [][Next]_vars
 SafeRemoval == ~bad
 IdentityWasSaved == current > 0 => current = durable

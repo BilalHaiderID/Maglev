@@ -306,24 +306,35 @@ impl MetaStore {
         }
     }
 
-    pub fn revoke_instance(&mut self, id: &str) -> Result<(), crate::EngineError> {
+    /// Keep the live token until the session commits. A concurrent metadata
+    /// save must leave this marker alone while the session write is pending.
+    pub fn stage_revocation(&self, id: &str) -> Result<Option<PathBuf>, crate::EngineError> {
         let Some(token) = self.get(id).and_then(|meta| meta.transfer_instance.as_deref()) else {
-            return Ok(());
+            return Ok(None);
         };
         if token.len() != 32 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(crate::transfer_instance::not_saved());
         }
         let note = self.path.with_file_name(format!("{id}.{token}.instance-revoked"));
-        std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&note)
-            .and_then(|file| file.sync_all())
+        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&note)
+            .map_err(|_| crate::transfer_instance::not_saved())?;
+        file.sync_all()
             .and_then(|()| {
                 let dir = std::fs::File::open(self.path.parent().expect("metadata file has a directory"))?;
                 ask_sync(|| dir.sync_all()).map(|_| ())
             })
-            .map_err(|_| crate::transfer_instance::not_saved())?;
-        self.update(id, |meta| meta.transfer_instance = None);
-        self.revoked_instances.push(note);
-        Ok(())
+            .map_err(|_| {
+                // Deletion never started. An orphan would invalidate Undo on restart.
+                let _ = std::fs::remove_file(&note);
+                crate::transfer_instance::not_saved()
+            })?;
+        Ok(Some(note))
+    }
+
+    /// Retire the marker only after a checkpoint without the removed row.
+    pub fn remove_revoked(&mut self, id: &str, note: Option<PathBuf>) -> Option<TorrentMeta> {
+        self.revoked_instances.extend(note);
+        self.remove(id)
     }
 
     pub fn mark_dirty(&mut self) {

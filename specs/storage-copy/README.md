@@ -282,6 +282,10 @@ instance. Legacy rows and failed persistence cannot authorize a removal.
 The stale variant omits the instance check, the finished variant lets a finish
 race through the notice's eligibility check, and the failed-save variant
 exposes an instance that did not reach disk.
+`RemovalWriteFails` covers a refused session write in `delete_instance`.
+Keep, Delete and notification Cancel can retry with the same confirmation.
+The failed-removal variant retires the live instance too soon. The crash
+marker still invalidates old confirmations if removal may have committed.
 
 `PendingFinalRemoval` covers a worker crashing after it creates a document but
 before it saves an ownership receipt. Retirement retains that pending evidence

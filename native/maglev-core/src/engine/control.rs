@@ -789,8 +789,9 @@ impl MaglevEngine {
             None
         };
         let _removal = self.reserve_removal(&id)?;
+        let mut revocation = None;
         {
-            let mut meta = self.meta.lock();
+            let meta = self.meta.lock();
             let current = meta.get(&id);
             if let Some(expected) = transfer_instance {
                 crate::transfer_instance::require(
@@ -803,29 +804,27 @@ impl MaglevEngine {
                 return Err(crate::transfer_instance::not_active());
             }
             if self.find(hash).is_none() {
-                meta.revoke_instance(&id)?;
+                revocation = meta.stage_revocation(&id)?;
             }
         }
         if let Some(task) = self.pending_tasks.lock().remove(&id) {
             task.abort();
         }
-        if deferred {
-            self.handle.block_on(self.session.forget_deferred(hash))
-                .map_err(|_| EngineError::internal("Couldn’t remove this torrent. Try again."))?;
-        }
         let had_handle = !deferred && self.find(hash).is_some();
-        let files_unconfirmed = if had_handle {
+        let removal = if deferred {
+            self.handle.block_on(self.session.forget_deferred(hash))
+                .map(|()| false)
+                .map_err(|_| EngineError::internal("Couldn’t remove this torrent. Try again."))
+        } else if had_handle {
             self.run(DELETE_TIMEOUT, async {
+                let before_delete = || {
+                    revocation = self.meta.lock().stage_revocation(&id)?;
+                    Ok(())
+                };
                 let result = if only_unfinished {
-                    self.session.remove_unfinished(TorrentIdOrHash::Hash(hash), || {
-                        self.meta.lock().revoke_instance(&id)?;
-                        Ok(())
-                    }).await
+                    self.session.remove_unfinished(TorrentIdOrHash::Hash(hash), before_delete).await
                 } else {
-                    self.session.remove_for_good(TorrentIdOrHash::Hash(hash), delete_files, || {
-                        self.meta.lock().revoke_instance(&id)?;
-                        Ok(())
-                    }).await
+                    self.session.remove_for_good(TorrentIdOrHash::Hash(hash), delete_files, before_delete).await
                 };
                 match result {
                     Ok(()) => Ok(false),
@@ -844,11 +843,18 @@ impl MaglevEngine {
                         Err(EngineError::new(code, message))
                     }
                 }
-            })??
+            }).and_then(|result| result)
         } else {
-            false
+            Ok(false)
         };
-        let in_meta = self.meta.lock().remove(&id).is_some();
+        // A failed or timed-out session write kept the original torrent.
+        // A partial file deletion already committed, so it follows success.
+        let files_unconfirmed = removal.inspect_err(|_| {
+            if let Some(note) = &revocation {
+                let _ = std::fs::remove_file(note);
+            }
+        })?;
+        let in_meta = self.meta.lock().remove_revoked(&id, revocation).is_some();
         let _ = std::fs::remove_file(held_torrent_path(&self.session_dir, &id));
         self.forget_take_over(&id);
         self.forget_priorities(&id);

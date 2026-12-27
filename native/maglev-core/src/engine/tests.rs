@@ -293,6 +293,73 @@ fn torrent_removal_preserves_the_handle_and_files_if_persistence_fails() {
 }
 
 #[test]
+fn transfer_instance_undo_retries_after_session_save_fails() {
+    retry_after_failed_save("undo-failed-save", false, true);
+}
+
+#[test]
+fn transfer_instance_keep_retries_after_session_save_fails() {
+    retry_after_failed_save("keep-failed-save", false, false);
+}
+
+#[test]
+fn transfer_instance_delete_retries_after_session_save_fails() {
+    retry_after_failed_save("delete-failed-save", true, false);
+}
+
+/// Block the session rename path while leaving the instance journal writable.
+fn retry_after_failed_save(label: &str, delete_files: bool, only_unfinished: bool) {
+    admission_fixture(label, |engine, resolved| {
+        let id = &resolved.info_hash;
+        let (_, hash) = MaglevEngine::parse_id(id).unwrap();
+        let payload = vec![9; 16_384];
+        let file = engine.session_dir.parent().unwrap().join("dl/a.bin");
+        std::fs::write(&file, &payload).unwrap();
+        let added = engine.add_torrent(&local_pending(engine).source, r#"{"paused":true}"#).unwrap();
+        let instance = added.transfer_instance.unwrap();
+        let handle = engine.find(hash).unwrap();
+        engine.run(OP_TIMEOUT, handle.wait_until_initialized()).unwrap().unwrap();
+
+        let blocked = engine.session_dir.join("session.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let result = engine.delete_instance(id, delete_files, &instance, only_unfinished);
+        std::fs::remove_dir(blocked).unwrap();
+
+        assert_ne!(result.unwrap_err().code, ErrorCode::NotActive);
+        assert_eq!(std::fs::read(&file).unwrap(), payload);
+        assert!(engine.owns_handle(&handle));
+        assert!(session_row_saved(engine, id));
+        assert_eq!(engine.detail(id).unwrap().snapshot.transfer_instance.as_ref(), Some(&instance));
+        assert_eq!(MetaStore::load(&engine.session_dir).get(id).unwrap().transfer_instance.as_ref(), Some(&instance));
+        let retry = engine.delete_instance(id, delete_files, &instance, only_unfinished).unwrap();
+        assert_eq!(retry["files_unconfirmed"], false);
+        assert!(!session_row_saved(engine, id));
+        assert_eq!(file.exists(), !delete_files);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn transfer_instance_marker_sync_failure_keeps_saved_identity() {
+    admission_fixture("failed-marker-sync", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let added = engine.add_torrent(&local_pending(engine).source, r#"{"paused":true}"#).unwrap();
+        let instance = added.transfer_instance.unwrap();
+        let (_, hash) = MaglevEngine::parse_id(id).unwrap();
+        let handle = engine.find(hash).unwrap();
+        engine.run(OP_TIMEOUT, handle.wait_until_initialized()).unwrap().unwrap();
+        let note = engine.session_dir.join(format!("{id}.{instance}.instance-revoked"));
+        // Linux accepts opening this device for writing but rejects fsync.
+        std::os::unix::fs::symlink("/dev/null", &note).unwrap();
+        assert!(engine.delete_instance(id, false, &instance, false).is_err());
+        assert!(!note.is_symlink());
+        assert!(session_row_saved(engine, id));
+        assert_eq!(MetaStore::load(&engine.session_dir).get(id).unwrap().transfer_instance.as_ref(), Some(&instance));
+        engine.delete_instance(id, false, &instance, false).unwrap();
+    });
+}
+
+#[test]
 fn torrent_removal_cancelled_before_commit_keeps_the_handle_and_saved_row() {
     admission_fixture("cancel-remove-store", |engine, resolved| {
         let id = &resolved.info_hash;
@@ -4657,7 +4724,8 @@ fn transfer_instance_revocation_survives_a_crash_before_metadata_checkpoint() {
         let id = &resolved.info_hash;
         let pending = local_pending(engine);
         let first = engine.add_torrent(&pending.source, r#"{"paused":true}"#).unwrap().transfer_instance.unwrap();
-        engine.meta.lock().revoke_instance(id).unwrap();
+        let _pending = engine.meta.lock().stage_revocation(id).unwrap().unwrap();
+        engine.meta.lock().save().unwrap();
         let mut restored = MetaStore::load(&engine.session_dir);
         assert!(restored.get(id).unwrap().transfer_instance.is_none());
         restored.assign_instances([id.clone()]);
@@ -4684,6 +4752,22 @@ fn transfer_instance_torrent_reports_partial_when_an_unlink_fails() {
     assert_eq!(std::fs::read(folder.join("a.bin")).unwrap(), vec![1; 16_384]);
     assert!(!engine.owns_handle(&handle));
     assert!(!engine.meta.lock().contains(&id));
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn whole_delete_preserves_the_preexisting_output_folder() {
+    let (engine, base, id, handle) = finished_torrent("preserve-output-folder");
+    let instance = engine.detail(&id).unwrap().snapshot.transfer_instance.unwrap();
+    let folder = handle.output_folder();
+    assert_eq!(folder, base.join("dl").join("Show"));
+
+    let result = engine.delete_instance(&id, true, &instance, false).unwrap();
+    assert_ne!(result["files_unconfirmed"], true);
+    assert!(!engine.owns_handle(&handle));
+    assert!(std::fs::read_dir(folder).unwrap().next().is_none());
+
     engine.shutdown().unwrap();
     std::fs::remove_dir_all(base).unwrap();
 }
