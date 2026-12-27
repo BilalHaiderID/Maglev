@@ -214,6 +214,7 @@ export interface QueueEntryLike {
 
 /** Old post queues know positions only. Reopen the post without replaying those positions. */
 export function reselectPost(queue: VideoQueue) {
+  if (queue.state === 'paused' || queue.state === 'undone' || (queue.state === 'stopped' && queue.cleanupPending)) return null;
   if (queue.batch || !queue.entries.some(e =>
     e.result !== 'added' && e.result !== 'duplicate' &&
     (queue.quality === 'photo' || e.kind === 'photo' || e.kind === 'video') &&
@@ -253,7 +254,9 @@ export function entryResultLabel(
  * before reaching (they never ran, so dropping them would lose most of a playlist that stopped at its first video).
  * A queue the person stopped, or that filled the storage, starts over with every entry that wasn't added.
  */
-export function retryableEntries<T extends QueueEntryLike>(entries: T[], queueState?: string): T[] {
+export function retryableEntries<T extends QueueEntryLike>(entries: T[], queueState = 'done', cleanupPending = false): T[] {
+  // Only a stopped list is replaced. Its old receipt cannot be dismissed until cleanup settles.
+  if (queueState !== 'done' && queueState !== 'full' && (queueState !== 'stopped' || cleanupPending)) return [];
   // The new list takes the old one's place, so an entry left out here would be lost.
   if (queueState === 'stopped' || queueState === 'full') return entries.filter((e) => e.result !== 'added' && e.result !== 'duplicate' && !blocksRetry(e.code));
   return entries.filter((e) => (e.result === 'failed' || e.result === 'timeout' || e.result === 'listStopped') && !blocksRetry(e.code));
@@ -281,6 +284,11 @@ export function bulkRetryCount(q: VideoQueue): number | null {
   if (q.state !== 'done') return 0;
   if (q.entries.some(asksForAccount) || (q.stoppedWhy === 'account' && waitingCount(q) > 0)) return null;
   return failedCount(q.entries, q.stoppedWhy) + unreachedCount(q);
+}
+
+/** A lower bound that never counts an entry requiring a queue grant. */
+export function safeBulkRetryCount(q: VideoQueue): number {
+  return q.state === 'done' ? failedCount(q.entries, 'account') + unreachedCount(q) : 0;
 }
 
 /** The entries of an ended list that its site stopped before their turn. They say Waiting. None in a batch, or in an old post list that only Choose again helps: nothing goes on with those. */

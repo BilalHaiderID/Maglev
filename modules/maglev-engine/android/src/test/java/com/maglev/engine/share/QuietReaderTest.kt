@@ -146,6 +146,48 @@ class QuietReaderTest {
         assertFalse("headers" in QuickShareAdd.namedOptions("", paused = false, noSession = false) { emptyMap() })
     }
 
+    @Test fun aNamedQueuedFallbackUsesTheCheckedDestinationAndDoesNotReadPrivateHeaders() {
+        val info = QuickShareAdd.Info("episode.mp4", null, null, null, mime = "video/mp4")
+        val url = "https://example.test/episode"
+        val result = QuickShareAdd.addNamedChecked(
+            url, info, paused = true, noSession = true,
+            lookup = { link, hints ->
+                assertEquals(url, link)
+                assertEquals(mapOf("name" to "episode.mp4", "duplicateMime" to "video/mp4"), hints)
+                mapOf("ok" to true, "plan" to "selected-tree")
+            },
+            add = { link, options ->
+                assertEquals(url, link)
+                assertEquals("check", options["duplicateAction"])
+                assertEquals("selected-tree", options["duplicatePlan"])
+                assertEquals("video/mp4", options["duplicateMime"])
+                assertEquals(true, options["paused"])
+                assertEquals(true, options["queued"])
+                assertEquals(true, options["privateTab"])
+                assertFalse("headers" in options)
+                mapOf("ok" to true, "id" to "new")
+            },
+        ) { error("private fallback must not read normal headers") }
+        assertEquals("new", VideoJobs.newDownloadId(result))
+    }
+
+    @Test fun aNamedFallbackCannotAddOrOwnAnUncheckedOrConflictingFile() {
+        val info = QuickShareAdd.Info("episode.mp4", null, null, null, plan = "previous-tree")
+        for ((lookup, code) in listOf(
+            mapOf("ok" to false) to "CHECK_LINK",
+            mapOf("ok" to true) to "CHECK_LINK",
+            mapOf("ok" to true, "plan" to "different-tree") to "CHECK_LINK",
+            mapOf("ok" to true, "conflict" to mapOf("id" to "existing"), "plan" to "previous-tree") to "DUPLICATE",
+        )) {
+            val result = QuickShareAdd.addNamedChecked(
+                "https://example.test/different-url", info, paused = true, noSession = true,
+                lookup = { _, _ -> lookup }, add = { _, _ -> error("invalid lookup cannot add") },
+            ) { error("no sign-in before local admission") }
+            assertEquals(code, result["code"])
+            assertNull(VideoJobs.newDownloadId(result))
+        }
+    }
+
     @Test fun unknownAndNoVideoRepliesKeepThePageFallback() {
         for (probe in probes.keys) {
             for (code in listOf("UNRECOGNIZED_READER_ERROR", "SITE_NO_VIDEO")) {

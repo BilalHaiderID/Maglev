@@ -7,9 +7,9 @@ const read = path => fs.readFileSync(path, 'utf8');
 const options = read('app/download-options.tsx');
 const rows = read('components/transfers/WorkRows.tsx');
 const native = name => read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/' + name + '.kt');
-const card = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickVideoFlow.kt');
 const sites = native('VideoSites'), jobs = native('VideoJobs'), lyrics = native('LyricsStaging');
 const url = 'https://example.test/song';
+const { BROWSER_ACTION_ACCESSIBILITY_LABEL } = require('../utils/signIn.ts');
 function callback(source, start, end, name, context) {
   const from = source.indexOf(start), to = source.indexOf(end, from);
   assert(from >= 0 && to > from);
@@ -18,24 +18,27 @@ function callback(source, start, end, name, context) {
   return vm.runInNewContext(code + '\n;' + name, { ...setters, ...context });
 }
 
-async function open(privateOpen, used, mode, marked = false, explicit, holder = 'options-held', reload = false) {
-  const state = { lookups: 0 }, ref = current => ({ current });
+async function open(privateOpen, used, mode, marked = false, explicit, holder = 'options-held', reload = false, timeout = false) {
+  const state = { lookups: 0, cancels: 0 }, ref = current => ({ current });
   const account = ref(privateOpen ? 'off' : null);
+  let timer;
   const start = callback(options, 'const startRead =', '// Update now:', 'startRead', {
     READ_WITH_ACCOUNT: 'maglev_read_with_account', privateOpen, url, file: false, since: null, accountModeRef: account,
-    useCallback: fn => fn, cancelRead() {}, dropLimit() {}, msLeftOfReadLimit: () => 1000, setTimeout: () => 0,
+    useCallback: fn => fn, cancelRead() {}, dropLimit() {}, msLeftOfReadLimit: () => 1000, setTimeout: (fn) => { timer = fn; return 0; },
     readIdRef: ref(null), limitTimer: ref(null), refreshingRef: ref(false), token: ref(0), startAfterReadRef: ref(false),
     previousTiles: ref(null), modeRef: ref({ mode: 'video' }), videoPrefs: {}, router: {},
     privateReadMode: m => m, loadPlaybackSupport: async () => null, buildVideoSiteInfo: () => ({ photos: [], videoItems: [], options: [{}] }),
     defaultVideoOption: () => ({}), postItemTiles: () => [], postChangedSince: () => false, modeChoices: () => [], activeModeOf: () => 'video',
     isPostLink: () => false, isMusicLink: () => false, linkKind: () => 'page', videoSiteErrorMessage: () => 'failed',
-    setPhase: p => { state.phase = p; }, setRaw: () => { state.accepted = true; },
+    setPostGeneration: v => { state.postGeneration = v; }, setAccountOn: v => { state.accountOn = v; }, setPhase: p => { state.phase = p; }, setRaw: () => { state.accepted = true; },
     maglevEngine: {
       noteNewsUse() {},
+      videoSitesCancel() { state.cancels++; },
       signInStatus: async () => { state.lookups++; return { ok: false }; },
       videoSitesOptions: async (...args) => {
         state.sent = args[5];
-        return { ok: true, signIn: { used, explicit, site: 'example.test' }, json: JSON.stringify({ formats: [{}], maglev_read_with_account: marked }) };
+        if (timeout) timer();
+        return { ok: true, signIn: { used, explicit, site: 'example.test', postGeneration: 'first-read' }, json: JSON.stringify({ formats: [{}], maglev_read_with_account: marked }) };
       },
     },
   });
@@ -47,7 +50,8 @@ async function open(privateOpen, used, mode, marked = false, explicit, holder = 
 function recover(hidden) {
   let route;
   const fix = callback(rows, 'function jobFix(', 'function jobRow(', 'jobFix', {
-    BROWSER_ACTION_ACCESSIBILITY_LABEL: 'Open in browser', C: { openJob: 'Open' }, quickShareCopy: { video: { openInBrowser: 'Browser' } },
+    BROWSER_ACTION_ACCESSIBILITY_LABEL,
+    C: { openJob: 'Open' }, quickShareCopy: { video: { openInBrowser: 'Browser' } },
     openBrowser: () => { route = 'browser'; },
   });
   fix({ private: hidden, action: 'open_browser', code: 'SITE_NO_VIDEO', url }, { push: to => { route = to; } }).onPress();
@@ -122,11 +126,14 @@ const checks = {
     const asked = await open(true, true, undefined, false, true);
     assert.equal(asked.sent, 'off');
     assert.equal(asked.phase, 'open');
-    assert.equal(asked.mode, 'on');
+    assert.equal(asked.mode, 'off');
+    assert.equal(asked.accountOn, true);
+    assert.equal(asked.postGeneration, 'first-read');
+    assert(options.includes('privateOpen && postGeneration ? { postGeneration }'));
     assert.equal(asked.lookups, 0);
     const refresh = await open(true, true, undefined, true, true, 'options-held', true);
-    assert.equal(refresh.sent, 'on');
-    assert.equal(refresh.phase, 'open');
+    assert.equal(refresh.sent, 'off');
+    assert.equal(refresh.phase, 'error');
     const revoked = await open(true, true, undefined, true, true, 'options-held', 'revoke');
     assert.equal(revoked.sent, 'off');
     assert.equal(revoked.mode, 'off');
@@ -139,18 +146,29 @@ const checks = {
     const authorized = await save(true, 'audio', true);
     assert(authorized.stats.noSite && authorized.stats.account && authorized.lyricsPrivate);
   },
-  async 'a completed native holder carries the explicit answer into private Options'() {
-    const launch = card.slice(card.indexOf('fun moreOptions()'), card.indexOf('private fun launchLink('));
-    assert(launch.includes('video?.takeIf { it.readUrl == link }'));
-    assert(launch.includes('keepPrivate = completed?.privateRead == true'));
-    assert(launch.includes('VideoSites.issueCompletedOptions(link, completed.answer, completed.readAt, generation)'));
-    const grant = sites.slice(sites.indexOf('completedOptions.take(takeOver'), sites.indexOf('// A job may have already'));
-    assert(grant.includes('privateReadAt.set(grant.readAt)'));
-    assert(grant.includes('answer.signIn.copy(explicit = true)'));
-    const result = await open(true, true, undefined, false, true, 'options-completed-proof');
-    assert.equal(result.phase, 'open');
-    assert.equal(result.mode, 'on');
-    assert.equal(result.lookups, 0);
+  async 'a timed out handoff cannot authorize an account after cancellation'() {
+    const result = await open(true, true, undefined, true, true, 'options-held', false, true);
+    assert.equal(result.cancels, 1);
+    assert.equal(result.phase, 'error');
+    assert.equal(result.mode, 'off');
+    assert(!result.accepted);
+  },
+  'only the native card can issue a completed or startup private Options holder'() {
+    const card = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickVideoFlow.kt');
+    assert.match(card, /taken = VideoSites\.handoffToOptions\(h, options, link, held\)/);
+    assert.match(card, /!list && fresh && mode == SIGN_ON\) VideoSites\.reserveAccountRetry\(h, link\)/);
+    assert.match(sites, /from in reserved && request\?\.currentFor\(clean\) == true -> completedPrivateAnswers\.issueStartup\(clean, now, request\.generation, request\.postGeneration\)/);
+    assert.match(sites, /if \(held && readsByHolder\[from\] == null\).*handoffUnclaimedAccount/);
+    assert.match(sites, /retainForOptions && fresh && read.mode == SIGN_IN_ON[\s\S]{0,150}stageCardRetry/);
+    assert.match(card, /if \(held && !list && fresh && mode == SIGN_ON\) VideoSites\.bindPrivateCardRetry\(h\)/);
+    assert.match(card, /retainForOptions = explicit && held/);
+    assert.match(sites, /fun currentFor\(link: String\?\): Boolean = privateRead && url == link/);
+    assert.match(sites, /val completedPrivate = takeOver\?\.startsWith\(COMPLETED_PRIVATE_PREFIX\) == true/);
+    assert.match(sites, /val mode = if \(completedPrivate\) SIGN_IN_OFF else modeOf\(signIn\)/);
+    assert.match(sites, /privateReadAt\.set\(grant\.readAt\)/, 'handoff keeps the age of the original answer');
+    assert.match(sites, /entry\.generation == currentGeneration\(\)/);
+    assert.match(sites, /read\.inheritedAccount \?: Need\.Explicit/);
+    assert.match(native('signin/SignInGrants'), /SignInFiles\.invalidateReadGeneration\(\)/);
   },
   async 'private options reject a completed account retry before using its answer'() {
     for (const used of [true, false]) {
@@ -165,17 +183,56 @@ const checks = {
     assert.equal(result.phase, 'open');
     assert.equal(result.lookups, 0);
   },
+  'the checked named fallback cannot skip its local destination or claim a duplicate'() {
+    const share = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickShareAdd.kt');
+    assert.match(share, /fun addNamedChecked\([\s\S]*?val checked = .*lookup\(/);
+    assert.match(share, /"duplicateAction" to "check"[\s\S]{0,160}"duplicatePlan" to plan/);
+    assert.match(jobs, /file\.optString\("mime"\)/);
+    const named = jobs.slice(jobs.indexOf('private fun addNamedFile('), jobs.indexOf('internal fun privateJobPost('));
+    assert.match(named, /newDownloadId\(res\)\?\.let \{ remember\(id, it, res\["transferInstance"\] as\? String\) \}\s*VideoWork\.delete\(c, id\)/);
+    assert.doesNotMatch(jobs, /recovering = !strict/);
+  },
+  'a revoked private job read releases its preassigned holder before returning'() {
+    assert.match(sites, /synchronized\(readsLock\)\s*\{\s*claimLocked\(holder\)\s*if \(accountGeneration != null && accountGeneration != SignInGrants\.postGeneration\(\)\)\s*\{\s*cancel\(holder\)\s*throw VideoSitesException\(CANCELLED,/);
+  },
   'private handoff detaches incompatible live and preassigned reads'() {
     assert(sites.includes('checkPrivateHolder(takeOver, clean)') && sites.includes('checkPrivateHolder(holder, clean)'));
-    assert(sites.includes('read.explicitHolders.remove(from)') && sites.includes('read.explicitHolders.add(to)'));
+    assert(sites.includes('read.explicitHolders.remove(from)') && sites.includes('read.explicitHolders[to] = explicit'));
     assert(sites.includes('read.url == url') && sites.includes('read.mode == SIGN_IN_ON && read.fresh'));
-    assert(sites.includes('answer.signIn.copy(explicit = true)') && sites.includes('"explicit" to true'));
+    assert(sites.includes('answer.signIn.copy(explicit = explicitGeneration != null, postGeneration = read.postGeneration)') && sites.includes('"explicit" to true'));
   },
-  'fresh and restored jobs reject signed answers and cannot grant private retries'() {
+  'jobs keep only a proved private retry and reject incompatible signed answers'() {
     assert(jobs.includes('canUseAnswer(noSession, account, answer)') && jobs.includes('discardAccountAnswer(j)'));
-    assert(jobs.includes('if (noSession && usable && account)') && jobs.includes('answer.signIn.explicit'));
+    assert.match(jobs, /if \(noSession && \(\(usable && account\) \|\| \(cardHolder != null && VideoSites\.hasExplicitCardChoice\(cardHolder, url\)\)\)\) \{\s*j\.put\("explicitAccount", true\)/);
+    assert(jobs.includes('answer.signIn.explicit'));
     assert(jobs.includes('val account = hidden && explicitAccount(j)'));
-    assert(!jobs.includes('hidden && j.optBoolean("account")') && jobs.includes('privatePostSpec(post, account = explicitAccount(j))'));
+    assert(!jobs.includes('hidden && j.optBoolean("account")') && jobs.includes('privateJobPost(j, post)'));
+  },
+  'a private post queue never looks in the ordinary cache or grants an unrelated account'() {
+    const queue = native('PlaylistQueue');
+    const card = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickVideoFlow.kt');
+    assert(queue.includes('privateRead = q.optBoolean("noSite")'));
+    assert(sites.includes('Need.Grant(read.queueId, grantOnly = read.memoryOnly)'));
+    assert(sites.includes('if (memoryOnly && mode != SIGN_IN_OFF) null else cachedAnswer(context, clean, mode)'));
+    assert(card.includes('SignInGrants.postGeneration()') && card.includes('postGeneration = generation'));
+    assert(jobs.includes('privateJobPost(j, post)') && jobs.includes('postReadSite = answer.signIn.site'));
+    const submit = card.slice(card.indexOf('private fun downloadItems('), card.indexOf('fun moreOptions('));
+    assert(submit.includes('v.privateRead || runCatching { LinkSignIn.heldBack(app) }.getOrDefault(true)'));
+    assert(submit.includes('v.accountSite, generation') && !submit.includes('askSite'));
+    assert(submit.includes('if (id != readId || host.gone()) return@post'));
+    assert(card.includes('accountSite = if (asked && answer.signIn.used) answer.signIn.site else null'));
+    assert(queue.includes('postGeneration = spec["postGeneration"] as? String ?: if (parentJob != null || spec["noSite"] == true)'));
+    assert(queue.includes('if (hidden) info.copy(thumbnail = null) else info'));
+    assert(queue.includes('if (!hidden && audio?.wantsCover == true)'));
+  },
+  'an explicitly used private playlist site is independent of the next-time question'() {
+    const picker = read('app/choose-videos.tsx');
+    assert(picker.includes("setPrivateSite(privateOpen && mode === 'on' && used ? res.signIn : null)"));
+    assert(picker.includes('postGeneration: privateSite.postGeneration'));
+    assert(sites.includes('val postGeneration: String = SignInGrants.postGeneration()') && sites.includes('use.copy(postGeneration = read.postGeneration)'));
+    assert(picker.includes('setPrivateSite(null)'));
+    assert(picker.includes('const queueSite = privateOpen ? privateSite?.site : accountSite'));
+    assert(picker.includes('...(queueSite ? { usedSite: queueSite, useAccount } : {})'));
   },
   'private takeover discards a prepared disk write before the last release'() {
     assert(sites.includes('read.cache.makePrivate()'));

@@ -9,7 +9,6 @@ import androidx.documentfile.provider.DocumentFile
 import com.maglev.engine.EngineHost
 import com.maglev.engine.NativeCore
 import com.maglev.engine.share.QuickSharePrefs
-import com.maglev.engine.storage.SafStorageManager
 import com.maglev.engine.storage.StorageManager
 import com.maglev.engine.subtitles.SubtitleException
 import com.maglev.engine.subtitles.SubtitleFiles
@@ -90,10 +89,10 @@ object LyricsStaging {
     /** Download ids being written out right now. Guarded by [lock]. */
     private val placing = HashSet<String>()
     /**
-     * Download ids removed while their `.lrc` was being written, with whether their files went too: [placeOne] then
-     * deletes or keeps what it just wrote instead of recording it. Guarded by [lock].
+     * Download ids removed while their `.lrc` was being written. [placeOne] then leaves it where it was
+     * written without recording it under the retired id. Guarded by [lock].
      */
-    private val removedWhilePlacing = HashMap<String, Boolean>()
+    private val removedWhilePlacing = HashSet<String>()
 
     private fun root(context: Context) = File(context.filesDir, "lyrics-staging")
     private fun dir(context: Context, id: String) = File(root(context), id)
@@ -300,21 +299,14 @@ object LyricsStaging {
 
     private fun placedPrefs(context: Context) = context.getSharedPreferences("lyrics-placed", Context.MODE_PRIVATE)
 
-    /**
-     * Delete files on a song also removes the `.lrc` Maglev wrote next to it, and only that one (the path or document
-     * URI [placeOne] recorded). A `.lrc` the user made, or another song's, is never touched. The record goes either way.
-     */
-    fun removePlaced(context: Context, downloadId: String, deleteFiles: Boolean) {
+    /** Retire location-only receipts. A write already in progress may leave a file behind. */
+    fun removePlaced(context: Context, downloadId: String, deleteFiles: Boolean): Boolean = synchronized(lock) {
         val prefs = placedPrefs(context)
-        val where = synchronized(lock) {
-            // Its .lrc is being written right now: placeOne finishes the removal once the file is there.
-            if (downloadId in placing) removedWhilePlacing[downloadId] = deleteFiles
-            val w = prefs.getString(downloadId, null)
-            if (w != null) prefs.edit().remove(downloadId).apply()
-            w
-        }
-        if (!deleteFiles || where == null) return
-        deleteWritten(context, where)
+        val wasPlacing = downloadId in placing
+        if (wasPlacing) removedWhilePlacing.add(downloadId)
+        val hasPlaced = prefs.contains(downloadId)
+        if (hasPlaced) prefs.edit().remove(downloadId).apply()
+        !deleteFiles || (!wasPlacing && !hasPlaced)
     }
 
     /**
@@ -410,23 +402,16 @@ object LyricsStaging {
                 else Log.w(TAG, "could not write the lyrics file${if (lrcAgain) " yet" else ""}: ${code ?: t.javaClass.simpleName}")
             }
         }
-        val dropWritten = synchronized(lock) {
+        synchronized(lock) {
             val removed = removedWhilePlacing.remove(id)
             // Done placing in the same step as recording, so a removal after this finds the record, not a write.
             placing.remove(id)
             // Recorded under this download's id only, so removing another download never reaches this file.
-            if (written != null && removed == null) placedPrefs(context).edit().putString(id, written).apply()
+            if (written != null && !removed) placedPrefs(context).edit().putString(id, written).apply()
             val staging = dir(context, id)
             // A full storage or a read or write error may pass: what failed stays staged for a later poll, a few times.
             val tagAgain = tagged == Retag.RETRY && !late.isNullOrEmpty()
-            if (removed != null || !(tagAgain || lrcAgain) || !keepForRetry(staging, if (tagAgain) late else null, lrcAgain)) staging.deleteRecursively()
-            removed == true
-        }
-        // The download was removed with its files while this was written: its .lrc goes too, and the song if the swap
-        // put it back.
-        if (dropWritten) {
-            written?.let { deleteWritten(context, it) }
-            if (tagged == Retag.DONE && folder != null && name != null) File(folder, name).delete()
+            if (removed || !(tagAgain || lrcAgain) || !keepForRetry(staging, if (tagAgain) late else null, lrcAgain)) staging.deleteRecursively()
         }
     }
 
@@ -533,13 +518,5 @@ object LyricsStaging {
             for (f in files) if (f.isFile && TEMP_NAME.matches(f.name) && f.delete()) n++
         }
         return n
-    }
-
-    private fun deleteWritten(context: Context, where: String) {
-        try {
-            if (where.startsWith("content://")) SafStorageManager.deleteDocument(context, Uri.parse(where)) else File(where).delete()
-        } catch (t: Throwable) {
-            Log.w(TAG, "could not delete a lyrics file: ${t.javaClass.simpleName}")
-        }
     }
 }

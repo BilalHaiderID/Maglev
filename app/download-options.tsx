@@ -202,6 +202,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   const [refresh, setRefresh] = useState<'checking' | null>(null);
   // Your account: what the last read said, whether the Your account row shows, and the person's pick for this screen.
   const [signInUse, setSignInUse] = useState<SignInUse | null>(null);
+  const [postGeneration, setPostGeneration] = useState<string | undefined>(undefined);
   const [accountSite, setAccountSite] = useState<string | null>(null);
   const [accountOn, setAccountOn] = useState(false);
   // The account mode later reads keep (the stale-answer read must not undo a pick); null until the person picks one, or
@@ -340,8 +341,8 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
         readIdRef.current = null;
         if (id) void maglevEngine.videoSitesCancel(id);
       }, limit);
-      // A route parameter cannot turn on a private account. Only a verified card handoff or the
-      // account control for this video can do so. A stale read keeps that same choice.
+      // A route parameter cannot turn on a private account. A verified card handoff supplies one answer;
+      // only an explicit account choice in Options can authorize another read.
       if (privateOpen) {
         if (mode === 'off' || accountModeRef.current !== 'on') accountModeRef.current = 'off';
       } else if (mode) accountModeRef.current = mode;
@@ -373,10 +374,14 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
         setErrorDetails(details ?? null);
         setPhase('error');
       };
+      if (timedOut) {
+        if (!endOnFile()) fail('READ_TIMEOUT');
+        return;
+      }
       if (!res.ok) {
         if (endOnFile()) return;
         // The engine ends a read at the limit itself (CANCELLED): nothing else cancels a read this screen still waits for.
-        const limitHit = timedOut || res.code === 'CANCELLED';
+        const limitHit = res.code === 'CANCELLED';
         fail(limitHit ? 'READ_TIMEOUT' : (res.code ?? 'SITE_FAILED'), limitHit ? null : res.details);
         return;
       }
@@ -452,14 +457,15 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
         setStartAfterRead(true);
         setStartTick((n) => n + 1);
       }
-      if (consent) {
-        accountModeRef.current = 'on';
-        if (res.signIn.site) setAccountSite(res.signIn.site);
+      const privateAccount = privateOpen && (consent || (accountModeRef.current === 'on' && !!res.signIn?.used));
+      if (privateOpen) {
+        setPostGeneration(privateAccount ? res.signIn?.postGeneration : undefined);
+        if (privateAccount && res.signIn?.site) setAccountSite(res.signIn.site);
       }
       // A per-video choice never asks about saving the site or looks up the browser's account status.
       const use = privateOpen ? null : res.signIn ?? null;
       setSignInUse(use);
-      setAccountOn(accountModeRef.current === 'on' || (accountModeRef.current !== 'off' && !!use?.used));
+      setAccountOn(privateAccount || accountModeRef.current === 'on' || (accountModeRef.current !== 'off' && !!use?.used));
       // The Your account row shows when the read used your account, the site is listed, or Maglev knows you're signed
       // in. Once shown it stays, so choosing Don't use doesn't take the row away.
       if (use?.site) {
@@ -645,6 +651,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       signIn: accountModeRef.current === 'off' ? 'off' : 'auto',
       // The queue reads the post again for each item, so the account this read used travels as the queue's grant.
       ...(accountSite && accountOn ? { usedSite: accountSite, useAccount: true } : {}),
+      ...(privateOpen && postGeneration ? { postGeneration } : {}),
       // Private browsing: the queue's adds (photos and videos) ask Stats to store no host.
       ...(privateOpen ? { noSite: true } : {}),
       entries: postEntries(itemTiles, url, base, all),

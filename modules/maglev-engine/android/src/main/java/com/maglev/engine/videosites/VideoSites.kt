@@ -59,10 +59,11 @@ object VideoSites {
     }
 
     /** What `signIn` says about an answer: whether it came from a read with your account, for which site and from where. */
-    data class SignInUse(val used: Boolean, val site: String, val source: String?, val stale: Boolean, val explicit: Boolean = false) {
+    data class SignInUse(val used: Boolean, val site: String, val source: String?, val stale: Boolean, val explicit: Boolean = false, val postGeneration: String? = null) {
         // Only the private card holder receives the marker. Never serialize it into the shared read cache.
         fun toMap(): Map<String, Any?> = linkedMapOf("used" to used, "site" to site, "source" to source, "stale" to stale) +
-            (if (used && explicit) mapOf("explicit" to true) else emptyMap())
+            (if (used && explicit) mapOf("explicit" to true) else emptyMap()) +
+            (if (used && postGeneration != null) mapOf("postGeneration" to postGeneration) else emptyMap())
     }
 
     /**
@@ -71,6 +72,66 @@ object VideoSites {
      * would hand out links whose cookies are gone, and the site would refuse them.
      */
     class Answer(val json: String, val signIn: SignInUse, val keepsCookies: Boolean = false)
+
+    private const val COMPLETED_PRIVATE_PREFIX = "options-private-completed-"
+
+    /** Native card answers and one-use Options starts. The caller holds readsLock for every access. */
+    internal class CompletedPrivateAnswers(
+        private val currentGeneration: () -> Long = SignInFiles::readCacheGeneration,
+        private val currentPostGeneration: () -> String = SignInGrants::postGeneration,
+    ) {
+        internal class Entry(val url: String, val answer: Answer?, val readAt: Long, val issuedAt: Long, val generation: Long, val postGeneration: String)
+        private val pending = LinkedHashMap<String, Entry>()
+        private val cards = LinkedHashMap<String, Entry>()
+
+        private fun usable(entry: Entry, now: Long): Boolean =
+            entry.generation == currentGeneration() && entry.postGeneration == currentPostGeneration() && now - entry.issuedAt in 0 until VideoJobs.READ_LIMIT_MS &&
+                now - entry.readAt in 0 until FRESH_MS
+
+        fun issue(url: String, answer: Answer, readAt: Long, now: Long, generation: Long = currentGeneration(), postGeneration: String = currentPostGeneration()): String? {
+            val entry = Entry(url, answer, readAt, now, generation, postGeneration)
+            if (!answer.signIn.used || !usable(entry, now)) return null
+            return issue(entry, now)
+        }
+
+        fun issueStartup(url: String, now: Long, generation: Long = currentGeneration(), postGeneration: String = currentPostGeneration()): String? =
+            Entry(url, null, now, now, generation, postGeneration).takeIf { usable(it, now) }?.let { issue(it, now) }
+
+        private fun issue(entry: Entry, now: Long): String {
+            pending.values.removeAll { !usable(it, now) }
+            if (pending.size >= 4) pending.remove(pending.keys.first())
+            val holder = COMPLETED_PRIVATE_PREFIX + java.util.UUID.randomUUID()
+            pending[holder] = entry
+            return holder
+        }
+
+        fun take(holder: String, url: String, privateOptions: Boolean, now: Long): Entry? =
+            pending.remove(holder)?.takeIf { privateOptions && it.url == url && usable(it, now) }
+
+        fun stageCard(holder: String, url: String, answer: Answer?, readAt: Long, generation: Long = currentGeneration(), postGeneration: String = currentPostGeneration()) {
+            if (answer?.signIn?.used == false || generation != currentGeneration() || postGeneration != currentPostGeneration()) return
+            cards.values.removeAll { !usable(it, readAt) }
+            if (cards.size >= 4) cards.remove(cards.keys.first())
+            cards[holder] = Entry(url, answer, readAt, readAt, generation, postGeneration)
+        }
+
+        fun promoteCard(holder: String, url: String, now: Long): String? {
+            val entry = cards.remove(holder)?.takeIf { it.url == url } ?: return null
+            if (!usable(entry, now)) return null
+            val answer = entry.answer ?: return issueStartup(url, now, entry.generation, entry.postGeneration)
+            return issue(url, answer, entry.readAt, now, entry.generation, entry.postGeneration)
+        }
+
+        fun hasCard(holder: String, url: String, now: Long): Boolean =
+            cards[holder]?.let { it.url == url && usable(it, now) } == true
+
+        fun discard(holder: String): Boolean = pending.remove(holder) != null || cards.remove(holder) != null
+
+        fun clear() {
+            pending.clear()
+            cards.clear()
+        }
+    }
 
     /** What a read with your account sent. [cookies] are what [classify] scrubs out of yt-dlp's text. */
     class AccountUse(val site: String, val source: SignInSource, val cookies: List<Cookie>)
@@ -409,7 +470,12 @@ object VideoSites {
         try {
             ensureReadReady(context) { synchronized(readsLock) { holder in cancelledEarly } }
         } catch (t: Throwable) {
-            synchronized(readsLock) { reserved -= holder; cancelledEarly -= holder }
+            synchronized(readsLock) {
+                val requested = cardAccountRequests.remove(holder)
+                if (requested != null) stageCardRetry(holder, requested, null)
+                reserved -= holder
+                cancelledEarly -= holder
+            }
             throw t
         }
     }
@@ -502,10 +568,12 @@ object VideoSites {
         /** The queue whose grant an entry's read may use, or null. */
         val queueId: String? = null,
         val fresh: Boolean = false,
+        val postGeneration: String = SignInGrants.postGeneration(),
+        val inheritedAccount: Need.Handoff? = null,
     ) {
         val holders = HashSet<String>()
         // Consent belongs to one holder, even if other callers joined the same read.
-        val explicitHolders = HashSet<String>()
+        val explicitHolders = HashMap<String, Long>()
         val cache = HandoffCache(mode == SIGN_IN_OFF)
         val memoryOnly: Boolean get() = cache.memoryOnly
         val done = java.util.concurrent.CountDownLatch(1)
@@ -523,17 +591,62 @@ object VideoSites {
 
     private val readSeq = java.util.concurrent.atomic.AtomicLong()
     private val readsLock = Any()
-    private val completedOptions = CompletedPrivateOptions()
+    private val completedPrivateAnswers = CompletedPrivateAnswers()
 
-    internal fun issueCompletedOptions(url: String, answer: Answer, readAt: Long, generation: Long): String? {
-        val clean = runCatching { validateUrl(url) }.getOrNull() ?: return null
-        val grant = CompletedPrivateOptions.Grant(clean, answer, readAt, generation)
-        val holder = synchronized(readsLock) {
-            completedOptions.issue(grant, System.currentTimeMillis(), SignInFiles.readCacheGeneration())
-        } ?: return null
-        limitRead(holder, null)
-        return holder
+    /**
+     * Moves the native card's read, promotes a finished answer, or lets Options start an explicit retry
+     * whose card holder is still reserved. Only the one-use holder is put in the route.
+     */
+    internal fun handoffToOptions(from: String, to: String, url: String, held: Boolean): String? = synchronized(readsLock) {
+        if (held && readsByHolder[from] == null) return@synchronized handoffUnclaimedAccount(from, url)
+        completedPrivateAnswers.discard(from)
+        if (held) leaveAccountOut(from, url)
+        if (handOverLocked(from, to)) to else null
     }
+
+    /** Keeps a retry available until the card handles the result or finishes its accepted handoff. */
+    private fun stageCardRetry(holder: String, request: CardAccountRequest, answer: Answer?) {
+        if (!request.privateRead) return
+        completedPrivateAnswers.stageCard(holder, request.url, answer, System.currentTimeMillis(), request.generation, request.postGeneration)
+        try {
+            limitTimer.schedule({ cancel(holder) }, FRESH_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            completedPrivateAnswers.discard(holder)
+        }
+    }
+
+    private fun handoffUnclaimedAccount(from: String, url: String): String? {
+        val clean = runCatching { validateUrl(url) }.getOrNull()
+        val now = System.currentTimeMillis()
+        val request = cardAccountRequests[from]
+        val holder = when {
+            clean == null -> null
+            from in reserved && request?.currentFor(clean) == true -> completedPrivateAnswers.issueStartup(clean, now, request.generation, request.postGeneration)
+            else -> completedPrivateAnswers.promoteCard(from, clean, now)
+        }
+        cancel(from)
+        if (holder == null) return null
+        try {
+            limitTimer.schedule({ cancel(holder) }, VideoJobs.READ_LIMIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+            return holder
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            completedPrivateAnswers.discard(holder)
+            return null
+        }
+    }
+
+    /**
+     * Snapshots the choice before saving the job. Completion can retire the read during the save, but the saved
+     * job can still repeat the explicit retry for its link. This neither moves the read nor consumes a card answer.
+     */
+    internal fun hasExplicitCardChoice(holder: String, url: String): Boolean = synchronized(readsLock) {
+        val clean = runCatching { validateUrl(url) }.getOrNull() ?: return@synchronized false
+        val read = readsByHolder[holder]
+        val active = holder in reserved || (read?.url == clean && read.mode == SIGN_IN_ON && read.fresh && !read.killing)
+        (active && cardAccountRequests[holder]?.currentFor(clean) == true) ||
+            completedPrivateAnswers.hasCard(holder, clean, System.currentTimeMillis())
+    }
+
     /** Live reads by join key. Guarded by [readsLock]. */
     private val readsByKey = HashMap<String, Read>()
     /** Live reads by holder id. Guarded by [readsLock]. */
@@ -543,6 +656,14 @@ object VideoSites {
      * [readsLock]. A [cancel] that arrives in that gap moves the holder to [cancelledEarly], and the read refuses to start.
      */
     private val reserved = HashSet<String>()
+    // Only the native card registers a tap on Try again with my account, before it renders the share actions.
+    private data class CardAccountRequest(
+        val url: String, val generation: Long, val postGeneration: String, val privateRead: Boolean = false,
+    ) {
+        fun currentFor(link: String?): Boolean = privateRead && url == link && generation == SignInFiles.readCacheGeneration() &&
+            postGeneration == SignInGrants.postGeneration()
+    }
+    private val cardAccountRequests = HashMap<String, CardAccountRequest>()
     private val cancelledEarly = HashSet<String>()
 
     /**
@@ -599,11 +720,30 @@ object VideoSites {
         synchronized(readsLock) { reserved += holder }
     }
 
+    /** Reserves an explicit per-video retry from the native card, before its worker can claim the read. */
+    internal fun reserveAccountRetry(holder: String, url: String) {
+        val clean = runCatching { validateUrl(url) }.getOrNull()
+        synchronized(readsLock) {
+            reserved += holder
+            if (clean != null) cardAccountRequests[holder] = CardAccountRequest(clean, SignInFiles.readCacheGeneration(), SignInGrants.postGeneration())
+        }
+    }
+
+    /** Capture the read's profile before an account reservation can hand off. */
+    internal fun bindPrivateCardRetry(holder: String) = synchronized(readsLock) {
+        val request = cardAccountRequests[holder] ?: return@synchronized
+        cardAccountRequests[holder] = request.copy(privateRead = true)
+    }
+
     /** [validateUrl], letting go of [holder]'s reservation when the link is refused before any read. */
     private fun validateFor(holder: String, url: String): String = try {
         validateUrl(url)
     } catch (e: VideoSitesException) {
-        synchronized(readsLock) { reserved -= holder; cancelledEarly -= holder }
+        synchronized(readsLock) {
+            cardAccountRequests.remove(holder)
+            reserved -= holder
+            cancelledEarly -= holder
+        }
         throw e
     }
 
@@ -652,12 +792,16 @@ object VideoSites {
      */
     fun read(
         context: Context, url: String, holder: String = newHolder(), fresh: Boolean = false, takeOver: String? = null,
-        signIn: String? = null, queueId: String? = null, privateRead: Boolean = false,
+        signIn: String? = null, queueId: String? = null, privateRead: Boolean = false, retainForOptions: Boolean = false, accountGeneration: String? = null,
     ): Answer {
-        val clean = validateFor(holder, url)
+        val completedPrivate = takeOver?.startsWith(COMPLETED_PRIVATE_PREFIX) == true
+        val clean = try { validateFor(holder, url) } catch (e: VideoSitesException) {
+            if (completedPrivate && takeOver != null) cancel(takeOver)
+            throw e
+        }
         privateReadAt.remove()
         val began = android.os.SystemClock.elapsedRealtime()
-        val mode = modeOf(signIn)
+        val mode = if (completedPrivate) SIGN_IN_OFF else modeOf(signIn)
         // A private screen can outlive its tab. Its holder prefix only disables storage, never grants sign-in.
         val memoryOnly = mode == SIGN_IN_OFF || privateRead || holder.startsWith("options-private-") ||
             (mode == SIGN_IN_ON && runCatching { LinkSignIn.heldBack(context) }.getOrDefault(true))
@@ -668,9 +812,10 @@ object VideoSites {
         } else {
             "-"
         }
-        val key = joinKey(clean, mode, queueId, startSource) + (if (memoryOnly) "\u0000private" else "")
+        val key = joinKey(clean, mode, queueId, startSource) + (if (memoryOnly) "\u0000private" else "") +
+            (accountGeneration?.let { "\u0000account-$it" } ?: "")
         val read: Read
-        val explicitHandoff: Boolean
+        val explicitGeneration: Long?
         val starts: Boolean
         val hit: Answer?
         // One lock for the whole take-over (`YouTapMoreOptions`): claim the reservation, move [takeOver]'s hold here, read
@@ -679,16 +824,14 @@ object VideoSites {
         try {
             synchronized(readsLock) {
                 claimLocked(holder)
-                if (takeOver != null) {
-                    val now = System.currentTimeMillis()
-                    val privateOptions = mode == SIGN_IN_OFF && !fresh && holder.startsWith("options-private-")
-                    val grant = completedOptions.take(takeOver, clean, privateOptions, now, SignInFiles.readCacheGeneration())
-                    if (grant != null) {
-                        privateReadAt.set(grant.readAt)
-                        val answer = grant.answer
-                        return Answer(answer.json, answer.signIn.copy(explicit = true), answer.keepsCookies)
-                    }
+                if (accountGeneration != null && accountGeneration != SignInGrants.postGeneration()) {
+                    cancel(holder)
+                    throw VideoSitesException(CANCELLED, "Stopped.")
                 }
+                val grant = if (completedPrivate && takeOver != null) {
+                    completedPrivateAnswers.take(takeOver, clean, !fresh && holder.startsWith("options-private-"), System.currentTimeMillis())
+                } else null
+                val restartWithAccount = grant != null && grant.answer == null
                 // A job may have already acquired its hold, while Options names the old holder here.
                 if (mode == SIGN_IN_OFF) {
                     if (takeOver != null) checkPrivateHolder(takeOver, clean)
@@ -701,8 +844,18 @@ object VideoSites {
                     readsByHolder[holder]?.let { !it.killing && (it.answer != null || holder in it.explicitHolders) } == true
                 // A read taken over is joined as it is; otherwise a fresh cache entry answers before any running read.
                 // A read with your account has its own cache (`signin/reads/`), looked in where its source is known.
-                hit = if (!handed && !fresh && mode != SIGN_IN_ON) cachedAnswer(context, clean, mode) else null
-                val running = if (handed) readsByHolder[holder] else readsByKey[key]?.takeIf { !it.killing && !it.finished }
+                val completedAnswer = grant?.answer
+                hit = if (completedAnswer != null) {
+                    privateReadAt.set(grant.readAt)
+                    Answer(completedAnswer.json, completedAnswer.signIn.copy(explicit = true, postGeneration = grant.postGeneration), completedAnswer.keepsCookies)
+                } else if (!handed && !restartWithAccount && !fresh && mode != SIGN_IN_ON) {
+                    if (memoryOnly && mode != SIGN_IN_OFF) null else cachedAnswer(context, clean, mode)
+                } else null
+                val running = when {
+                    handed -> readsByHolder[holder]
+                    restartWithAccount -> null
+                    else -> readsByKey[key]?.takeIf { !it.killing && !it.finished }
+                }
                 if (hit != null) {
                     read = Read(clean, "maglev-read-cache")
                     starts = false
@@ -710,12 +863,24 @@ object VideoSites {
                     read = running
                     starts = false
                 } else {
-                    read = Read(clean, "maglev-read-${readSeq.incrementAndGet()}", key, mode, queueId, fresh)
+                    val id = "maglev-read-${readSeq.incrementAndGet()}"
+                    // A startup grant begins a new private ON read before selecting any account source.
+                    // Give it its own key, so an ordinary OFF lookup can never join it.
+                    val readKey = if (restartWithAccount) id else key
+                    val inherited = when {
+                        grant != null && restartWithAccount -> Need.Handoff(grant.postGeneration, grant.generation)
+                        accountGeneration != null && mode == SIGN_IN_ON -> Need.Handoff(accountGeneration)
+                        else -> null
+                    }
+                    read = Read(clean, id, readKey, if (restartWithAccount) SIGN_IN_ON else mode, queueId, fresh || restartWithAccount,
+                        postGeneration = inherited?.postGeneration ?: cardAccountRequests[holder]?.postGeneration ?: SignInGrants.postGeneration(),
+                        inheritedAccount = inherited)
                     if (memoryOnly) read.cache.makePrivate()
-                    readsByKey[key] = read
+                    readsByKey[readKey] = read
                     starts = true
                 }
-                explicitHandoff = handed && mode == SIGN_IN_OFF && holder in read.explicitHolders
+                explicitGeneration = if (restartWithAccount) grant?.generation
+                    else if (handed && mode == SIGN_IN_OFF) read.explicitHolders[holder] else null
                 if (hit == null) {
                     read.holders += holder
                     readsByHolder[holder] = read
@@ -727,6 +892,7 @@ object VideoSites {
             throw e
         }
         if (hit != null) {
+            synchronized(readsLock) { cardAccountRequests.remove(holder) }
             if (!memoryOnly) logReadTime(clean, began, "cache")
             return hit
         }
@@ -752,17 +918,33 @@ object VideoSites {
             read.error?.let { throw it }
             val answer = read.answer ?: throw VideoSitesException(FAILED, "Couldn't read this video. Try again.")
             if (memoryOnly) privateReadAt.set(System.currentTimeMillis())
-            if (explicitHandoff && answer.signIn.used) {
-                return Answer(answer.json, answer.signIn.copy(explicit = true), answer.keepsCookies)
+            val currentAccount = SignInGrants.postGeneration()
+            if ((accountGeneration != null && accountGeneration != currentAccount) ||
+                ((explicitGeneration != null || read.inheritedAccount != null) &&
+                    (read.postGeneration != currentAccount ||
+                        explicitGeneration?.let { it != SignInFiles.readCacheGeneration() } == true))) {
+                throw VideoSitesException(CANCELLED, "Stopped.")
+            }
+            if (answer.signIn.used && (explicitGeneration != null || (memoryOnly && mode == SIGN_IN_ON))) {
+                return Answer(answer.json, answer.signIn.copy(explicit = explicitGeneration != null, postGeneration = read.postGeneration), answer.keepsCookies)
             }
             return answer
         } finally {
             if (!memoryOnly && !read.memoryOnly) logReadTime(clean, began, if (starts) (if (read.answer != null) "read" else "failed") else "joined")
             val write = synchronized(readsLock) {
+                val requested = cardAccountRequests.remove(holder)
                 read.holders -= holder
                 read.explicitHolders.remove(holder)
                 if (readsByHolder[holder] !== read) return@synchronized null
                 readsByHolder.remove(holder)
+                val answer = read.answer
+                if (requested != null && requested.currentFor(clean)) {
+                    if (retainForOptions && fresh && read.mode == SIGN_IN_ON && answer?.signIn?.used == true) {
+                        stageCardRetry(holder, requested, answer)
+                    } else if (read.error?.let { it.code != CANCELLED } == true) {
+                        stageCardRetry(holder, requested, null)
+                    }
+                }
                 read.cache.release(last = read.holders.isEmpty())
             }
             write?.invoke()
@@ -920,7 +1102,7 @@ object VideoSites {
         val linkSite = SignInSites.siteOf(read.url)
         if (read.mode == SIGN_IN_ON) {
             val site = asked(read.url) ?: linkSite ?: throw VideoSitesException(SignInCodes.BAD_SITE, SignInCodes.BAD_SITE)
-            return account(site, Need.Explicit)
+            return account(site, read.inheritedAccount ?: Need.Explicit)
         }
         try {
             return plain()
@@ -930,7 +1112,7 @@ object VideoSites {
             // Whatever the mode, Try again with my account then asks for the site this error named.
             if (!read.memoryOnly && !read.accountOut) remember(read.url, site)
             if (read.mode != SIGN_IN_AUTO || read.accountOut) throw e
-            val need: Need = if (read.queueId != null) Need.Grant(read.queueId) else Need.Listed
+            val need: Need = if (read.queueId != null) Need.Grant(read.queueId, grantOnly = read.memoryOnly) else Need.Listed
             if (!SignInGrants.allows(context, site, need)) throw e
             return account(site, need)
         }
@@ -1332,7 +1514,8 @@ object VideoSites {
     fun cancel(holder: String): Boolean {
         val read: Read
         synchronized(readsLock) {
-            if (completedOptions.discard(holder)) return true
+            cardAccountRequests.remove(holder)
+            if (completedPrivateAnswers.discard(holder)) return true
             val found = readsByHolder.remove(holder)
             if (found == null) {
                 // Reserved but not started yet: mark it, and the read refuses to start.
@@ -1366,13 +1549,17 @@ object VideoSites {
      * The card's Try again with my account is a fresh ON read. Mark just that hold before it moves.
      * This entry point is called by the native card and its job, never by a bridge-supplied holder.
      */
-    fun leaveAccountOut(holder: String) {
+    private fun leaveAccountOut(holder: String, url: String) {
         synchronized(readsLock) {
+            val clean = runCatching { validateUrl(url) }.getOrNull()
             val read = readsByHolder[holder]
-            if (read?.mode == SIGN_IN_OFF) return
-            if (read != null && read.mode == SIGN_IN_ON && read.fresh) {
+            if (read?.url == clean && read != null && read.mode == SIGN_IN_OFF) return
+            val request = cardAccountRequests[holder]
+            if (read?.url == clean && read != null && read.memoryOnly && read.mode == SIGN_IN_ON && read.fresh &&
+                request?.currentFor(clean) == true
+            ) {
                 read.cache.makePrivate()
-                read.explicitHolders.add(holder)
+                read.explicitHolders[holder] = request.generation
                 return
             }
             if (read != null && read.holders.size == 1) read.accountOut = true
@@ -1386,7 +1573,13 @@ object VideoSites {
     /** Under readsLock. A caller can consume an existing grant, never create one by naming a holder. */
     private fun checkPrivateHolder(holder: String, url: String) {
         val read = readsByHolder[holder] ?: return
-        if (!eligiblePrivateHandoff(read.mode, holder in read.explicitHolders, read.url == url)) cancel(holder)
+        if (!eligiblePrivateHandoff(read.mode, read.explicitHolders[holder] == SignInFiles.readCacheGeneration(), read.url == url)) cancel(holder)
+    }
+
+    /** Finishes the job handoff only after it has been saved. */
+    internal fun handoffToJob(from: String, to: String, url: String, held: Boolean) = synchronized(readsLock) {
+        if (held) leaveAccountOut(from, url)
+        handOverLocked(from, to)
     }
 
     /** Moves [from]'s hold on a read to [to] in one step, so the read never has no holder in between. */
@@ -1395,14 +1588,15 @@ object VideoSites {
     /** [handOver] under [readsLock]. */
     private fun handOverLocked(from: String, to: String): Boolean {
         // During startup there may be only a reservation. The destination starts its own read in that case.
+        cardAccountRequests.remove(from)
         retireReservation(from, reserved, cancelledEarly)
         val read = readsByHolder.remove(from) ?: return false
         read.holders -= from
         val explicit = read.explicitHolders.remove(from)
         // The answer may be ready before the job or Options claims it. It is still held in memory,
         // and no disk cache can answer for it until the last holder lets go.
-        if (read.killing || (read.finished && read.answer == null && !explicit)) return false
-        if (explicit) read.explicitHolders.add(to)
+        if (read.killing || (read.finished && read.answer == null && explicit == null)) return false
+        if (explicit != null) read.explicitHolders[to] = explicit
         read.holders += to
         readsByHolder[to] = read
         return true
@@ -1508,7 +1702,10 @@ object VideoSites {
      * one may hold links it read wrongly, and the new one should get its chance.
      */
     fun clearReadCache(context: Context) {
-        synchronized(readsLock) { offAnswers.clear() }
+        synchronized(readsLock) {
+            offAnswers.clear()
+            completedPrivateAnswers.clear()
+        }
         try {
             cacheDir(context).listFiles()?.forEach { it.delete() }
         } catch (t: Throwable) {
@@ -2084,7 +2281,8 @@ object VideoSites {
                             }
                             throw VideoSitesException(PLAYLIST_EMPTY, "It's empty, or every video in it is private or removed.")
                         }
-                        Answer(out.toString(), use)
+                        val choice = if (read.mode == SIGN_IN_ON && use.used) use.copy(postGeneration = read.postGeneration) else use
+                        Answer(out.toString(), choice)
                     },
                 )
             }

@@ -226,6 +226,7 @@ export type MaglevBrowserProps = {
   /** Private browsing: the page cache is bypassed while true. */
   privateMode?: boolean;
   mediaInspection?: boolean;
+  showSiteIcons?: boolean;
   /** Pull down at the top of a page to reload it. Default true. */
   pullToRefresh?: boolean;
   /** Refuse third-party cookies ("Block cookies from other sites"). Default true. */
@@ -338,6 +339,7 @@ type NativeProps = {
   textZoom?: number;
   privateMode?: boolean;
   mediaInspection?: boolean;
+  showSiteIcons?: boolean;
   pullToRefresh?: boolean;
   blockThirdPartyCookies?: boolean;
   crossSiteAllowHosts?: string[];
@@ -757,6 +759,34 @@ export async function syncSiteIcons(bookmarkHosts: string[], frequentHosts: stri
     return (await Native.syncSiteIcons(bookmarkHosts, frequentHosts)) ?? {};
   } catch {
     return {};
+  }
+}
+
+/** While icons are off, forget obsolete saved hosts without loading or saving any images. */
+export async function pruneSiteIcons(bookmarkHosts: string[], frequentHosts: string[] | null): Promise<void> {
+  try {
+    await Native?.pruneSiteIcons?.(bookmarkHosts, frequentHosts);
+  } catch {
+    // Cleanup is best effort, as when clearing saved icons.
+  }
+}
+
+/** Reads only the requested icons without changing which hosts can keep a file. */
+export async function getPageIcons(hosts: string[]): Promise<Record<string, string>> {
+  try {
+    return (await Native?.getPageIcons?.(hosts)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** Refresh visible icons on arrival, or forget them when browsing data is cleared. */
+export function addSiteIconsListener(listener: (cleared: boolean) => void): () => void {
+  try {
+    const sub = Native?.addListener?.('onSiteIconsChanged', (p: { cleared: boolean }) => listener(p.cleared));
+    return () => sub?.remove?.();
+  } catch {
+    return () => {};
   }
 }
 

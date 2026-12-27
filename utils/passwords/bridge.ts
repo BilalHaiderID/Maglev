@@ -39,7 +39,7 @@ type ClearReply = Awaited<ReturnType<PasswordsApi['passwordsClear']>>;
 let recovering: Promise<ClearReply | null> | null = null;
 // A background acknowledgement still needs a foreground check. Only a foreground
 // notice can turn a later, separate tap into a fresh request for the native unlock.
-type FollowUp = 'retry' | { kind: 'verify' | 'warned' | 'refused'; state: ClearState };
+type FollowUp = 'retry' | { kind: 'verify' | 'finishingReview' | 'warned' | 'refused'; state: ClearState };
 let followUp: FollowUp | undefined;
 function inOrder<T>(work: () => Promise<T>): Promise<T> {
   const next = pendingWork.then(work, work);
@@ -155,7 +155,18 @@ async function verifyClear(before: ClearState, after: ClearState, result: Extrac
   }
   // Native rechecks emptiness under the vault lock. A save after the last
   // status read must keep the obligation alive across another restart.
-  if (!after.review || !(await source.passwordsFinishClearReview(before.revision)).ok) return PARTIAL;
+  if (after.review) {
+    followUp = { kind: 'finishingReview', state: before };
+    const reply = await source.passwordsFinishClearReview(before.revision).catch(() => null);
+    if (!reply?.ok) {
+      const checked = await clearState();
+      if (!checked || checked.pending !== false) return PARTIAL;
+      if (!sameVault(before, checked)) return notice(checked);
+      if (checked.review) return PARTIAL;
+    }
+  } else if (followUp === 'retry' || followUp?.kind !== 'finishingReview') {
+    return PARTIAL;
+  }
   followUp = undefined;
   return result;
 }

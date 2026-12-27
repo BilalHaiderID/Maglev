@@ -64,6 +64,7 @@ pub struct PendingAdd {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct TorrentMeta {
+    pub transfer_instance: Option<String>,
     /// No sharing, export or backup. Set for an unclassified result only until its metadata is known. Once it is, true
     /// means the torrent may use only its own tracker, and a recheck, a move or a folder choice carries that on.
     pub private_discovery: bool,
@@ -197,6 +198,7 @@ pub struct MetaStore {
     dirty: bool,
     /// The id and `added_at` of every row removed since the last save that landed.
     removed: Vec<(String, i64)>,
+    revoked_instances: Vec<PathBuf>,
 }
 
 impl MetaStore {
@@ -219,9 +221,11 @@ impl MetaStore {
             was_read,
             dirty: false,
             removed: Vec::new(),
+            revoked_instances: Vec::new(),
         };
         if was_read {
             store.drop_removed();
+            store.drop_revoked_instances();
         }
         store
     }
@@ -258,6 +262,79 @@ impl MetaStore {
         if saved {
             self.removed.clear();
         }
+    }
+
+    /// Assign identities to the currently visible rows in one durable write.
+    pub fn assign_instances(&mut self, ids: impl IntoIterator<Item = String>) {
+        let mut assigned = Vec::new();
+        for id in ids {
+            if let Some(meta) = self.get_mut(&id) {
+                if meta.transfer_instance.is_none() {
+                    if let Some(token) = crate::transfer_instance::new() {
+                        meta.transfer_instance = Some(token);
+                        assigned.push(id);
+                    }
+                }
+            }
+        }
+        if assigned.is_empty() || self.save().is_ok() {
+            return;
+        }
+        for id in assigned {
+            if let Some(meta) = self.get_mut(&id) {
+                meta.transfer_instance = None;
+            }
+        }
+    }
+
+    /// A marker prevents an old token from returning after a crash between
+    /// session deletion and metadata save. Empty markers also work on full storage.
+    fn drop_revoked_instances(&mut self) {
+        let Some(Ok(entries)) = self.path.parent().map(std::fs::read_dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some((id, token)) = name.to_str().and_then(|name| {
+                name.strip_suffix(".instance-revoked")?.rsplit_once('.')
+            }) else { continue };
+            if let Some(meta) = self.get_mut(id) {
+                if meta.transfer_instance.as_deref() == Some(token) {
+                    meta.transfer_instance = None;
+                    self.dirty = true;
+                }
+            }
+            self.revoked_instances.push(entry.path());
+        }
+    }
+
+    /// Keep the live token until the session commits. A concurrent metadata
+    /// save must leave this marker alone while the session write is pending.
+    pub fn stage_revocation(&self, id: &str) -> Result<Option<PathBuf>, crate::EngineError> {
+        let Some(token) = self.get(id).and_then(|meta| meta.transfer_instance.as_deref()) else {
+            return Ok(None);
+        };
+        if token.len() != 32 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(crate::transfer_instance::not_saved());
+        }
+        let note = self.path.with_file_name(format!("{id}.{token}.instance-revoked"));
+        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&note)
+            .map_err(|_| crate::transfer_instance::not_saved())?;
+        file.sync_all()
+            .and_then(|()| {
+                let dir = std::fs::File::open(self.path.parent().expect("metadata file has a directory"))?;
+                ask_sync(|| dir.sync_all()).map(|_| ())
+            })
+            .map_err(|_| {
+                // Deletion never started. An orphan would invalidate Undo on restart.
+                let _ = std::fs::remove_file(&note);
+                crate::transfer_instance::not_saved()
+            })?;
+        Ok(Some(note))
+    }
+
+    /// Retire the marker only after a checkpoint without the removed row.
+    pub fn remove_revoked(&mut self, id: &str, note: Option<PathBuf>) -> Option<TorrentMeta> {
+        self.revoked_instances.extend(note);
+        self.remove(id)
     }
 
     pub fn mark_dirty(&mut self) {
@@ -312,6 +389,9 @@ impl MetaStore {
         let saved = write_atomic(&self.path, &bytes);
         self.settle_removed(saved.is_ok());
         saved?;
+        for note in self.revoked_instances.drain(..) {
+            let _ = std::fs::remove_file(note);
+        }
         self.dirty = false;
         Ok(())
     }

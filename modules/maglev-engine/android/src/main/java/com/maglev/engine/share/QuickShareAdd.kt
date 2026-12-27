@@ -343,8 +343,32 @@ object QuickShareAdd {
      * ([com.maglev.engine.videosites.VideoJobs]). It carries the browser's sign-in for the link, as any tap on Download does,
      * unless [noSession]: private browsing held it back at the tap, which may be long over.
      */
-    internal fun addNamed(c: Context, url: String, name: String, paused: Boolean, noSession: Boolean): Map<String, Any?> =
-        EngineHost.addDownload(url, namedOptions(name, paused, noSession) { LinkSignIn.headersFor(c, url, privateNow = false) })
+    internal fun addNamed(c: Context, url: String, file: Info, paused: Boolean, noSession: Boolean): Map<String, Any?> =
+        addNamedChecked(
+            url, file, paused, noSession, EngineHost::downloadConflict, EngineHost::addDownload,
+        ) { LinkSignIn.headersFor(c, url, privateNow = false) }
+
+    /** Recheck the saved filename in the current destination. Only a new checked claim can be queued. */
+    internal fun addNamedChecked(
+        url: String, file: Info, paused: Boolean, noSession: Boolean,
+        lookup: (String, Map<String, Any?>) -> Map<String, Any?>,
+        add: (String, Map<String, Any?>) -> Map<String, Any?>,
+        signIn: () -> Map<String, Any?>,
+    ): Map<String, Any?> {
+        val name = file.name?.takeIf { it.isNotBlank() }
+            ?: return Json.failure("CHECK_LINK", "Check this link again.")
+        val hints = mapOf("name" to name, "duplicateMime" to file.mime)
+        val checked = try { lookup(url, hints) } catch (_: Exception) { emptyMap() }
+        if (checked["ok"] != true) return Json.failure("CHECK_LINK", "Check this link again.")
+        if (checked["conflict"] is Map<*, *>) return Json.failure("DUPLICATE", "Already here.")
+        val plan = (checked["plan"] as? String)?.takeIf { it.isNotBlank() }
+        if (plan == null || (file.plan != null && file.plan != plan)) {
+            return Json.failure("CHECK_LINK", "Check this link again.")
+        }
+        return add(url, namedOptions(name, paused, noSession, signIn) + hints + mapOf(
+            "duplicateAction" to "check", "duplicatePlan" to plan,
+        ))
+    }
 
     /** With [noSession] the download is marked as private, Stats keeps no site for it, and the normal session ([signIn]) isn't even read. */
     internal fun namedOptions(name: String, paused: Boolean, noSession: Boolean, signIn: () -> Map<String, Any?>): Map<String, Any?> {

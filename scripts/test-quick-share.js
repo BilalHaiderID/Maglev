@@ -1019,7 +1019,9 @@ async function main() {
   const takeBack = signInStore.split('    fun takeBackSite(')[1]?.split('\n    }')[0] ?? '';
   const stopUsing = signInStore.split('    fun removeSite(')[1]?.split('\n    }')[0] ?? '';
   check('video card: the account switch going off takes back only the entry it added, and no queue loses its permission',
-    /removeAll \{ it\.site == site && it\.addedAt == addedAt \}/.test(takeBack) && !/SignInGrants/.test(takeBack) && !/SignInGrants|removeSite/.test(flow));
+    /removeAll \{ it\.site == site && it\.addedAt == addedAt \}/.test(takeBack) && !/SignInGrants/.test(takeBack) && !/SignInGrants|removeSite/.test(flow
+      .replace('import com.maglev.engine.videosites.signin.SignInGrants', '')
+      .replace('SignInGrants.postGeneration()', '')));
   const addSite = signInStore.split('    fun addSite(')[1]?.split('\n    }')[0] ?? '';
   check('video card: a yes given elsewhere while the switch is on stays when the switch goes off',
     /restamp -> maxOf\(System\.currentTimeMillis\(\), old\.addedAt \+ 1\)/.test(addSite) &&

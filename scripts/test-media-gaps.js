@@ -34,7 +34,7 @@ module.exports = async ({ read, check }) => {
       const footer = require('node:vm').runInNewContext(js, {
         React, ScrollView: 'ScrollView', View: 'View', Text: 'Text', Button: 'Button', QueueActions: 'QueueActions',
         footerScroll: { current: { scrollToEnd: ({ animated }) => { if (!animated) scrolls++; } } }, footerPositioned: { current: false }, windowHeight: height,
-        styles: { bottomScroll: {}, bottom: {}, error: {} }, reopen: null, canTryWithAccount: () => false, queue: { state: 'done' }, noRoom: false,
+        styles: { bottomScroll: {}, bottom: {}, error: {} }, undoIncomplete: false, reopen: null, canTryWithAccount: () => false, bulkRetryCount: () => 1, queue: { state: 'done' }, noRoom: false,
         retryable: 1, keepsWaiting: () => true, queuePaused: () => false, C: { tryAgainFailed: () => 'Try again' }, unreached: 0, workRowCopy: {}, busy: false, stopping: false,
         retry() {}, remove() {}, done() {},
       });

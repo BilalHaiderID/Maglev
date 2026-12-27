@@ -133,6 +133,9 @@ object VideoWork {
         return mapOf("ok" to true)
     }
 
+    internal fun mayUseAccount(running: Boolean, held: Boolean, hasGrant: () -> Boolean): Boolean =
+        running && !held && try { hasGrant() } catch (_: Exception) { true }
+
     /** `videoWorkList()`: the queues and jobs that still have something to show, for Transfers. Reads memory under [stateLock] only. */
     fun list(c: Context): Map<String, Any?> {
         val items = store.all(dirOf(c))
@@ -146,14 +149,18 @@ object VideoWork {
         val queues = items.filter { it.optString("kind") == "queue" }.map {
             val row = LinkedHashMap(PlaylistQueue.toMap(it))
             val held = it.optString("id") in heldIds
-            if (held && it.optString("state") in heldQueue) row["state"] = "paused"
+            val state = it.optString("state")
+            if (held && state in heldQueue) row["state"] = "paused"
             // Its result notice is still in the shade (unknown counts as showing): Transfers keeps its row, so the
             // notice's Show details still finds the queue.
             row["noticeShowing"] = showing?.contains(VideoNotices.idFor(it.optString("id"))) ?: true
-            row["usesAccount"] = it.optString("state") == "running" && !held && try {
+            // Unknown is not evidence that the queue's permission was removed.
+            row["usesAccount"] = mayUseAccount(state == "running" || state == "waitingNetwork", held) {
                 com.maglev.engine.videosites.signin.SignInGrants.sitesOf(c, it.optString("id")).isNotEmpty()
-            } catch (_: Throwable) {
-                false
+            }
+            // Undo owns cleanup until it finishes. A held Undo needs Resume, not a cleanup retry.
+            if (state != "undoing" && (it.optBoolean("cleanupDue") || PlaylistQueue.cleanupPending(it.optString("id")))) {
+                row["cleanupPending"] = true
             }
             row
         }
@@ -253,8 +260,13 @@ object VideoWork {
     }
 
     /** Forgets a finished queue or a failed job. A running queue or a waiting job is refused. */
-    fun dismiss(c: Context, id: String): Map<String, Any?> = synchronized(lock) {
+    fun dismiss(c: Context, id: String): Map<String, Any?> = PlaylistQueue.withCleanupLock {
+        val result = synchronized(lock) {
         val item = load(c, id) ?: return@synchronized mapOf("ok" to true)
+        if (item.optBoolean("cleanupDue") || PlaylistQueue.cleanupPending(id)) return@synchronized mapOf("ok" to false, "code" to "INVALID_STATE", "message" to "Finish stopping this list first.")
+        if (item.optBoolean("undoRetryable")) {
+            return@synchronized mapOf("ok" to false, "code" to "INVALID_STATE", "message" to "Finish Undo first.")
+        }
         // A batch that waits for Wi-Fi or is being undone is still work: Undo is never left half done by a dismiss.
         val live = (item.optString("kind") == "queue" && item.optString("state") in setOf("running", "waitingNetwork", "undoing")) ||
             (item.optString("kind") == "job" && item.optString("state") != "failed")
@@ -262,6 +274,9 @@ object VideoWork {
         delete(c, id)
         VideoNotices.cancel(c, id)
         mapOf("ok" to true)
+        }
+        if (result["ok"] == true) PlaylistQueue.forgetCleanup(id)
+        result
     }
 }
 

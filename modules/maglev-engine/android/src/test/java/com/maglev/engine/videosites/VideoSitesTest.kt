@@ -19,6 +19,148 @@ import org.junit.rules.TemporaryFolder
 import org.junit.Test
 
 class VideoSitesTest {
+    @Test fun cleanupRetryTicketsCannotOutliveTheirRun() {
+        val gate = QueueCloseRetryGate()
+        val first = gate.arm("q")
+        val pending = java.util.concurrent.CompletableFuture<Unit>()
+        first.future = pending
+        gate.cancel("q")
+        assertTrue(pending.isCancelled)
+        val second = gate.arm("q")
+        assertFalse(gate.take("q", first))
+        assertTrue(gate.take("q", second))
+        assertFalse(gate.take("q", second))
+        val other = gate.arm("q")
+        gate.cancel("q")
+        assertFalse(gate.take("q", other))
+    }
+
+    @Test fun queueCleanupDoesNotCatchFatalErrors() {
+        var retried = false
+        try {
+            PlaylistQueue.attemptClose({ throw AssertionError("fatal") }) { retried = true }
+            throw AssertionError("fatal error was swallowed")
+        } catch (e: AssertionError) {
+            assertEquals("fatal", e.message)
+        }
+        assertFalse(retried)
+    }
+
+    @Test fun unknownQueueGrantKeepsStopAvailable() {
+        assertTrue(VideoWork.mayUseAccount(true, false) { throw java.io.IOException("synthetic failure") })
+        assertTrue(VideoWork.mayUseAccount(true, false) { true })
+        assertFalse(VideoWork.mayUseAccount(true, false) { false })
+        assertFalse(VideoWork.mayUseAccount(false, false) { throw AssertionError("not queried") })
+        assertFalse(VideoWork.mayUseAccount(true, true) { throw AssertionError("not queried") })
+    }
+
+    @Test fun aFailedQueueCleanupDoesNotBlockOtherQueuesAndCanRetry() {
+        var attempts = 0
+        var scheduled: (() -> Unit)? = null
+        var otherRan = false
+        var cleaned = false
+        val cleanup = {
+            attempts++
+            if (attempts == 1) throw java.io.IOException("synthetic failure")
+            cleaned = true
+        }
+        assertFalse(PlaylistQueue.attemptClose(cleanup) { scheduled = { cleanup() } })
+        otherRan = true
+        assertTrue(otherRan)
+        assertFalse(cleaned)
+        assertTrue(scheduled != null)
+        scheduled!!()
+        assertTrue(cleaned)
+        assertEquals(2, attempts)
+        scheduled = null
+        assertTrue(PlaylistQueue.attemptClose(cleanup) { scheduled = { cleanup() } })
+        assertNull(scheduled)
+    }
+
+    private val privateLink = "https://example.test/one"
+    private val completedAccount = VideoSites.Answer("{}", VideoSites.SignInUse(true, "example.test", "browser", false))
+
+    @Test fun completedPrivateOptionsTakeExactlyOneAnswerAtItsOriginalAge() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        val holder = handoffs.issue(privateLink, completedAccount, 100, 200)!!
+        val taken = handoffs.take(holder, privateLink, true, 250)!!
+        assertEquals(100L, taken.readAt)
+        assertTrue(taken.answer === completedAccount)
+        assertNull(handoffs.take(holder, privateLink, true, 250))
+    }
+
+    @Test fun aCompletedAnswerRequiresAnAccountAndTheSamePrivateOptionsLink() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        val ordinary = VideoSites.Answer("{}", VideoSites.SignInUse(false, "example.test", null, false))
+        assertNull(handoffs.issue(privateLink, ordinary, 100, 200))
+        for ((link, privateOptions) in listOf("https://example.test/two" to true, privateLink to false)) {
+            val holder = handoffs.issue(privateLink, completedAccount, 100, 200)!!
+            assertNull(handoffs.take(holder, link, privateOptions, 250))
+            assertNull(handoffs.take(holder, privateLink, true, 250))
+        }
+    }
+
+    @Test fun aCompletedAnswerExpiresAndCanBeCancelled() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        val expiry = VideoJobs.READ_LIMIT_MS
+        val timed = handoffs.issue(privateLink, completedAccount, 100, 200)!!
+        assertNull(handoffs.take(timed, privateLink, true, 200 + expiry))
+        val stale = handoffs.issue(privateLink, completedAccount, 100, VideoSites.FRESH_MS)!!
+        assertNull(handoffs.take(stale, privateLink, true, 100 + VideoSites.FRESH_MS))
+        assertNull(handoffs.issue(privateLink, completedAccount, 100, 100 + VideoSites.FRESH_MS))
+        val cancelled = handoffs.issue(privateLink, completedAccount, 100, 200)!!
+        assertTrue(handoffs.discard(cancelled))
+        assertNull(handoffs.take(cancelled, privateLink, true, 250))
+    }
+
+    @Test fun completionBeforeTheHandoffCanBePromotedOnce() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        handoffs.stageCard("card", privateLink, completedAccount, 100)
+        val holder = handoffs.promoteCard("card", privateLink, 200)!!
+        assertNull(handoffs.promoteCard("card", privateLink, 201))
+        assertNull(VideoSites.CompletedPrivateAnswers().take(holder, privateLink, true, 250))
+        assertEquals(100L, handoffs.take(holder, privateLink, true, 250)?.readAt)
+        handoffs.stageCard("cancelled", privateLink, completedAccount, 300)
+        assertTrue(handoffs.discard("cancelled"))
+        assertNull(handoffs.promoteCard("cancelled", privateLink, 301))
+    }
+
+    @Test fun optionsCanStartAnExplicitReadOnlyOnceForTheSamePrivateLink() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        val now = 100L
+        val token = handoffs.issueStartup(privateLink, now)!!
+        val taken = handoffs.take(token, privateLink, true, now + 1)!!
+        assertNull(taken.answer)
+        assertNull(handoffs.take(token, privateLink, true, now + 2))
+
+        for ((link, privateOptions) in listOf("https://example.test/two" to true, privateLink to false)) {
+            val wrong = handoffs.issueStartup(privateLink, now)!!
+            assertNull(handoffs.take(wrong, link, privateOptions, now + 1))
+            assertNull(handoffs.take(wrong, privateLink, true, now + 2))
+        }
+    }
+
+    @Test fun startupTokensExpireAndAreForgottenAfterCancelOrRestart() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        val token = handoffs.issueStartup(privateLink, 100)!!
+        assertNull(handoffs.take(token, privateLink, true, 100 + VideoJobs.READ_LIMIT_MS))
+        val cancelled = handoffs.issueStartup(privateLink, 200)!!
+        assertTrue(handoffs.discard(cancelled))
+        assertNull(handoffs.take(cancelled, privateLink, true, 201))
+        val restarted = handoffs.issueStartup(privateLink, 300)!!
+        assertNull(VideoSites.CompletedPrivateAnswers().take(restarted, privateLink, true, 301))
+    }
+
+    @Test fun onlyAFreshCompletedCardAnswerProvesAJobChoiceForTheLink() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        handoffs.stageCard("card", privateLink, completedAccount, 100)
+        assertTrue(handoffs.hasCard("card", privateLink, 200))
+        assertFalse(handoffs.hasCard("card", "https://example.test/two", 200))
+        assertFalse(handoffs.hasCard("card", privateLink, 100 + VideoSites.FRESH_MS))
+        handoffs.discard("card")
+        assertFalse(handoffs.hasCard("card", privateLink, 200))
+    }
+
     @Test fun onePageSpelledTwoWaysIsOnePage() {
         val watch = VideoWork.PageLink("https://www.youtube.com/watch?v=abc123")
         assertTrue(watch.matches("https://youtu.be/abc123?si=XyZ"))
@@ -1451,13 +1593,33 @@ class VideoSitesTest {
         val done = PlaylistQueue.finishUndoWith(
             q = q,
             snap = emptyMap(),
-            remove = { _, _, _ -> removeCalled = true; mapOf("ok" to true) },
+            remove = { _, _, _, _ -> removeCalled = true; mapOf("ok" to true) },
             retryDelay = {},
-            commit = { _, _ -> commitCalled = true },
+            commit = { _, _, _ -> commitCalled = true },
         )
         assertFalse(done)
         assertFalse(removeCalled)
         assertFalse(commitCalled)
+    }
+
+    @Test fun finishUndoNeedsACompleteSnapshotForTheEntryKind() {
+        val q = makeQueue("queue-undo-torrent", batch = true, entryCount = 1, kind = "torrent", state = "undoing")
+        q.getJSONArray("entries").getJSONObject(0)
+            .put("result", "added").put("downloadId", "hash").put("transferInstance", "instance")
+        val incomplete = listOf(mapOf("ok" to true), mapOf("ok" to true, "torrents" to listOf(mapOf("name" to "missing ID"))))
+        for (snap in incomplete) assertFalse(PlaylistQueue.finishUndoWith(
+            q, snap, remove = { _, _, _, _ -> error("incomplete data cannot establish ownership") },
+            retryDelay = {}, commit = { _, _, _ -> error("incomplete data cannot settle the receipt") },
+        ))
+        assertTrue(PlaylistQueue.finishUndoWith(
+            q, mapOf("ok" to true, "torrents" to emptyList<Any>()),
+            remove = { _, _, _, _ -> error("absent row cannot authorize deletion") },
+            retryDelay = {}, commit = { removed, unconfirmed, status ->
+                assertEquals(PlaylistQueue.UndoStatus.INCOMPLETE, status)
+                assertTrue(removed.isEmpty())
+                assertEquals(1, unconfirmed.size)
+            },
+        ))
     }
 
     @Test fun settleTreatsRefreshedFlagAsDuplicateEvenWithEmptySnap() {

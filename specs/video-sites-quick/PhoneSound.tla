@@ -1,6 +1,6 @@
 ----------------------------- MODULE PhoneSound -----------------------------
-\* One automatic sound choice in VideoSiteInfo.build. Whether a group can
-\* produce a row stands for the format checks exercised by VideoSiteInfoTest.
+\* One automatic sound choice in VideoSiteInfo.build. A phone group is usable if it
+\* can produce a row and keeps the picture when the original can join one.
 CONSTANT AllowUnusable
 VARIABLES phonePresent, phoneUsable, originalUsable, selected
 vars == <<phonePresent, phoneUsable, originalUsable, selected>>

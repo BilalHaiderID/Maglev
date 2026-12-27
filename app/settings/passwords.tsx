@@ -120,7 +120,7 @@ export default function PasswordsSettings() {
               <ListRow icon="download" title={c.page.import} subtitle={c.page.importLine} onPress={go('passwords-import')} />
               {s.undo ? <ListRow icon="undo" title={c.page.undoImport} subtitle={c.page.undoLine(s.undo.added, s.undo.replaced)} onPress={() => { haptic('warn'); setUndo(s.undo); }} /> : null}
               <ListRow icon="upload" title={c.page.export} subtitle={c.page.exportLine} disabled={!s.saved || broken} onPress={() => { haptic('warn'); setAsk('export'); }} />
-              <ListRow icon="close" title={c.page.never} subtitle={c.page.neverCount(s.never)} onPress={go('passwords-never')} />
+              <ListRow icon="close" title={c.page.never} subtitle={s.oldClearSavedKnown === false ? undefined : c.page.neverCount(s.never)} onPress={go('passwords-never')} />
             </Card>
           </Section>
         </>

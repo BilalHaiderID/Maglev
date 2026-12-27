@@ -1,5 +1,6 @@
 package com.maglev.engine.videosites
 
+import com.maglev.engine.videosites.signin.SignInGrants
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -66,11 +67,16 @@ class PrivateHandoffTest {
         assertEquals(true, automatic.copy(explicit = true).toMap()["explicit"])
     }
 
-    @Test fun restartKeepsOnlyTheNewExplicitMarker() {
+    @Test fun onlyTheCurrentExplicitMarkerCanReuseAnAccount() {
         val signed = JSONObject().put(VideoSites.READ_WITH_ACCOUNT, true).toString()
         val j = JSONObject().put("noSession", true).put("answer", signed).put("explicitAccount", true)
+        assertEquals("off", VideoJobs.readMode(j))
+        j.put("postGeneration", SignInGrants.postGeneration())
         assertFalse(VideoJobs.discardAccountAnswer(j))
         assertEquals("on", VideoJobs.readMode(j))
+        val stale = JSONObject(j.toString()).put("postGeneration", "expired")
+        assertEquals("off", VideoJobs.readMode(stale))
+        assertTrue(VideoJobs.discardAccountAnswer(stale))
         j.remove("explicitAccount")
         j.put("account", true)
         assertEquals("off", VideoJobs.readMode(j))
