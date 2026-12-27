@@ -75,6 +75,7 @@ impl Downloads {
         // returned since inspection, wait for Resume before the first request.
         let defer_probe = opts.paused && opts.duplicate_action.as_deref() == Some("check");
         let block = self.first_block();
+        let instance_candidate = crate::transfer_instance::new();
         let id = {
             let replacing = opts.duplicate_action.as_deref() == Some("replace");
             let _save = replacing.then(|| manager::SAVE_LOCK.lock());
@@ -121,6 +122,7 @@ impl Downloads {
             let rec = DlRecord {
                 paused_tag,
                 id: id.clone(),
+                instance_candidate: instance_candidate.clone(),
                 url: url_str,
                 state,
                 folder,
@@ -152,6 +154,7 @@ impl Downloads {
                 extract_audio: opts.extract_audio,
                 secret_link: opts.secret_link,
                 debrid_job_id: opts.debrid_job_id.clone(),
+                debrid_owner_instance: opts.debrid_job_id.as_ref().and(instance_candidate.clone()),
                 debrid_batch_id: None,
                 file_key: opts.file_key.clone(),
                 debrid_subfolder: opts.debrid_subfolder.clone(),
@@ -215,10 +218,10 @@ impl Downloads {
             inner.records.insert(id.clone(), rec);
             id
         };
-        self.save();
+        let (_, transfer_instance) = self.save_record(instance_candidate.as_deref().map(|token| (id.as_str(), token)));
         if defer_probe || block.is_some() {
             // Paused on add: the probe runs when the transfer starts (`transfer` probes an unnamed record).
-            return Ok(AddedDownload { id, refresh_link: false });
+            return Ok(AddedDownload { id, transfer_instance, refresh_link: false });
         }
         // Persist and Probe are the effects of the `Add` row.
         // The handle is stored while the list is locked, so a fast probe that starts the transfer can't have its
@@ -227,7 +230,7 @@ impl Downloads {
             let mut inner = self.inner.lock();
             self.start_task(inner.live.entry(id.clone()).or_default(), &id, true);
         }
-        Ok(AddedDownload { id, refresh_link: false })
+        Ok(AddedDownload { id, transfer_instance, refresh_link: false })
     }
 
     pub fn pause(self: &Arc<Self>, id: &str) -> Result<(), EngineError> {
@@ -348,9 +351,6 @@ impl Downloads {
     /// after a `held` answer). An automatic retry leaves it paused by you: it never started on its own.
     fn retry_as(self: &Arc<Self>, id: &str, auto: bool) -> Result<Admitted, EngineError> {
         let s = self.state_of(id).ok_or_else(EngineError::not_found)?;
-        if s == State::Finished {
-            return self.redownload(id).map(|_| Admitted::GO);
-        }
         // Start over on a download waiting for a new link, from 0 on the link it has, as FILE_CHANGED's Start over
         // does: only when that link sent the file whole with nothing to prove it and is saved whole
         // (`starts_over_in_place`). Any other wait is refused as before: its bytes stay, and a new link is the way on.
@@ -462,38 +462,100 @@ impl Downloads {
     /// calling (it also checks the copy in a custom folder, which Rust can't see). Every byte the record held belongs
     /// to the deleted file, so the download starts from 0. The name stays: the old file is gone, so the finish takes
     /// the same name, and only a file that came back meanwhile makes it pick a free one.
-    fn redownload(self: &Arc<Self>, id: &str) -> Result<(), EngineError> {
-        let present = self
-            .update(id, |r, _| !r.name.is_empty() && final_path(Path::new(&r.folder), &r.name).exists())
-            .ok_or_else(EngineError::not_found)?;
-        if present {
-            return Err(EngineError::new(ErrorCode::InvalidState, "The file is still there"));
-        }
-        self.update_side(id, |rec, live| {
-            Self::reset_partial(rec)?;
-            rec.timing.reset();
-            live.acct = Some(0);
-            rec.validator = None;
-            rec.size = None;
-            rec.resumable = false;
-            rec.split_off = false;
-            rec.boost_off = false;
-            rec.mux_needed = false;
-            rec.mux_progress = None;
-            rec.notice = None;
-            rec.status = None;
-            if let Some(s) = rec.stream.as_mut() {
-                s.segments_done = 0;
-                s.segments_total = 0;
+    pub fn redownload(self: &Arc<Self>, id: &str, instance: &str) -> Result<Admitted, EngineError> {
+        let tag = top_block(&self.blocked_for(id)).cloned();
+        let token = crate::transfer_instance::new().ok_or_else(crate::transfer_instance::not_saved)?;
+        let save = manager::SAVE_LOCK.lock();
+        let refusal = std::cell::RefCell::new(Some(crate::transfer_instance::stale()));
+        let saved = std::cell::RefCell::new(None);
+        let stepped = self.step_unsaved(id, tag.as_deref(), None, |inner| {
+            let Some(rec) = inner.records.get(id) else { return false };
+            if crate::transfer_instance::require(rec.transfer_instance.as_deref(), instance).is_err() {
+                return false;
             }
-            Ok(())
-        }).unwrap_or(Ok(())).map_err(|ev: Event| storage_error(&ev))?;
-        if let Some(tag) = top_block(&self.blocked_for(id)).cloned() {
-            self.dispatch_tagged(id, Event::UserRedownloadBlocked(reason_for_tag(&tag)), Some(tag.as_str()));
-            return Ok(());
+            if rec.state != State::Finished {
+                refusal.replace(Some(EngineError::new(ErrorCode::InvalidState, "Only a finished download can start over.")));
+                return false;
+            }
+            if !rec.name.is_empty() && final_path(Path::new(&rec.folder), &rec.name).exists() {
+                refusal.replace(Some(EngineError::new(ErrorCode::InvalidState, "The file is still there")));
+                return false;
+            }
+            let records = inner.records.values().filter(|row| row.id != id).map(persisted).collect::<Vec<_>>();
+            refusal.replace(None);
+            saved.replace(Some((records, inner.news.clone())));
+            true
+        }, |rec, live| {
+            let (mut records, news) = saved.take()?;
+            let mut next = rec.clone();
+            if let Err(event) = Self::reset_partial(&mut next) {
+                refusal.replace(Some(storage_error(&event)));
+                return None;
+            }
+            next.transfer_instance = Some(token);
+            next.timing.reset();
+            next.validator = None;
+            next.size = None;
+            next.resumable = false;
+            next.split_off = false;
+            next.boost_off = false;
+            next.mux_needed = false;
+            next.mux_progress = None;
+            next.notice = None;
+            next.status = None;
+            if let Some(stream) = next.stream.as_mut() {
+                stream.segments_done = 0;
+                stream.segments_total = 0;
+            }
+            records.push(persisted(&next));
+            if !self.write_snapshot(records, &news) {
+                return None;
+            }
+            *rec = next;
+            live.acct = Some(0);
+            live.stopped = None;
+            Some(match &tag {
+                Some(tag) => Event::UserRedownloadBlocked(reason_for_tag(tag)),
+                None => Event::UserRedownload,
+            })
+        });
+        drop(save);
+        if stepped.is_none() {
+            return Err(refusal.into_inner().unwrap_or_else(crate::transfer_instance::not_saved));
         }
-        self.dispatch(id, Event::UserRedownload);
-        Ok(())
+        self.save();
+        Ok(Admitted::GO)
+    }
+
+    /// An old confirmation cannot authorize removal of a new lifetime of the same ID.
+    pub fn remove_instance(
+        self: &Arc<Self>, id: &str, delete_files: bool, instance: &str, only_unfinished: bool, delete_current_file: bool,
+    ) -> Result<Value, EngineError> {
+        let mut refused = crate::transfer_instance::require(None, instance);
+        let result = self.step_unsaved(id, None, None, |_| true, |rec, _| {
+            refused = crate::transfer_instance::require(rec.transfer_instance.as_deref(), instance);
+            if refused.is_err() {
+                return None;
+            }
+            if only_unfinished && matches!(rec.state, State::Finished | State::Error(_)) {
+                refused = Err(crate::transfer_instance::not_active());
+                return None;
+            }
+            if delete_files && delete_current_file && rec.state == State::Finished {
+                refused = files::delete_current_file(rec);
+                refused.as_ref().ok()?;
+                return Some(Event::Remove { delete_files: false });
+            }
+            Some(Event::Remove { delete_files })
+        });
+        let Some((_, _, changed, files_confirmed)) = result else {
+            refused?;
+            return Err(EngineError::not_found());
+        };
+        if changed {
+            self.save();
+        }
+        Ok(json!({ "files_unconfirmed": !files_confirmed }))
     }
 
     pub fn remove(self: &Arc<Self>, id: &str, delete_files: bool) -> Result<(), EngineError> {
@@ -507,16 +569,46 @@ impl Downloads {
     /// Cancel on a download's own notification: removes it with its unfinished file, and refuses one that has finished,
     /// whose file is the user's now. A notification can still offer Cancel a moment after the finish, so the check and
     /// the removal run under the one lock a finish also takes: nothing can finish between them.
+    #[cfg(test)]
     pub fn cancel_unfinished(self: &Arc<Self>, id: &str) -> Result<(), EngineError> {
-        let mut finished = false;
-        let done = self.dispatch_if(id, None, None, |rec, _| {
-            finished = rec.state == State::Finished;
-            (!finished).then_some(Event::Remove { delete_files: true })
+        self.cancel_unfinished_as(id, None)
+    }
+
+    pub(crate) fn cancel_debrid_child(
+        self: &Arc<Self>, job_id: &str, id: &str, instance: Option<&str>,
+    ) -> Result<(), EngineError> {
+        self.cancel_unfinished_as(id, Some((job_id, instance.unwrap_or_default())))
+    }
+
+    fn cancel_unfinished_as(self: &Arc<Self>, id: &str, expected: Option<(&str, &str)>) -> Result<(), EngineError> {
+        let mut refusal = None;
+        let done = self.step_unsaved(id, None, None, |_| true, |rec, _| {
+            if let Some((job_id, token)) = expected {
+                if rec.debrid_job_id.as_deref() != Some(job_id) {
+                    refusal = Some(crate::transfer_instance::stale());
+                    return None;
+                }
+                if let Err(error) = crate::transfer_instance::require(rec.transfer_instance.as_deref(), token) {
+                    refusal = Some(error);
+                    return None;
+                }
+            }
+            if rec.state == State::Finished {
+                refusal = Some(EngineError::new(ErrorCode::InvalidState, "This download has finished"));
+                return None;
+            }
+            Some(Event::Remove { delete_files: true })
         });
-        if finished {
-            return Err(EngineError::new(ErrorCode::InvalidState, "This download has finished"));
+        if let Some((_, _, changed, confirmed)) = done {
+            if changed {
+                self.save();
+            }
+            if !confirmed && expected.is_some() {
+                return Err(EngineError::new(ErrorCode::Permission, "The transfer was removed, but some files couldn't be deleted."));
+            }
+            return Ok(());
         }
-        done.map(|_| ()).ok_or_else(EngineError::not_found)
+        Err(refusal.unwrap_or_else(EngineError::not_found))
     }
 
     pub fn set_limits(&self, id: &str, json: &str) -> Result<(), EngineError> {
@@ -1110,6 +1202,7 @@ impl Downloads {
                 };
                 json!({
                     "id": r.id,
+                    "transferInstance": r.transfer_instance,
                     "url_display": if r.secret_link { origin_only(&r.url).trim_end_matches('/').to_string() } else { display_url(&r.url) },
                     "name": name,
                     "state": state_name(r.state),

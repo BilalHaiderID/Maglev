@@ -482,7 +482,7 @@ class NewsCompletionsTest {
 
     @Test fun bothLocalAddsAndSuccessfulRemovalsShareTheCopyMonitor() {
         for ((method, native) in listOf("addLocalTorrent" to "nativeAddTorrent(", "addDownload" to "nativeAddDownload(",
-                "deleteTorrent" to "nativeDelete(", "removeDownload" to "nativeRemoveDownload(")) {
+                "deleteTorrent" to "nativeDeleteInstance(", "removeDownload" to "nativeRemoveDownloadInstance(")) {
             val body = hostBody(method)
             if (method == "addLocalTorrent") {
                 assertTrue(body.substringAfter("val result = try {").substringAfter("admitting {", "").substringBefore("} catch").contains("copying.startRows(targets) { install() } ?: cleanupBusy()"))
@@ -546,7 +546,7 @@ class NewsCompletionsTest {
             .map { File(it, "modules/maglev-engine/android/src/main/java/com/maglev/engine/EngineHost.kt") }
             .first { it.isFile }.readText()
         if (method == "removeDownload") {
-            assertTrue(host.contains("= removeDownload(id, deleteFiles, onlyUnfinished = false)"))
+            assertTrue(host.contains("removeDownload(id, deleteFiles, transferInstance, onlyUnfinished = false)"))
         }
         val signature = if (method in setOf("deleteTorrent", "removeDownload")) "private fun $method(" else "fun $method("
         return host.substringAfter(signature, "").substringBefore("\n    }")
@@ -668,7 +668,7 @@ class NewsCompletionsTest {
         assertTrue(free.contains("stagedNews?.settled?.contains(id) != true"))
         assertTrue(hostBody("copyStagedDownloads").contains("val generations = stagedNews"))
         assertTrue(hostBody("copyStagedTorrents").contains("id in awaitingPublication"))
-        for ((method, remove) in listOf("deleteTorrent" to "nativeDelete(", "removeDownload" to "nativeRemoveDownload(")) {
+        for ((method, remove) in listOf("deleteTorrent" to "nativeDeleteInstance(", "removeDownload" to "nativeRemoveDownloadInstance(")) {
             val body = hostBody(method)
             assertTrue(method, body.indexOf("copying.retire(") in 0 until body.indexOf("StorageManager.clearCopied("))
             assertTrue(method, body.indexOf("preservePublication(") in 0 until body.indexOf(remove))

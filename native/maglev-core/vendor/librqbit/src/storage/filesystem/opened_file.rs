@@ -130,11 +130,42 @@ fn pwrite_all_unvectored(
     Ok(bufs[0].len() + bufs[1].len())
 }
 
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+struct FileVersion {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+#[cfg(unix)]
+impl FileVersion {
+    fn from_metadata(metadata: std::fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+
+        metadata.is_file().then(|| Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            size: metadata.len(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        })
+    }
+
+    fn read(file: &File) -> Option<Self> {
+        file.metadata().ok().and_then(Self::from_metadata)
+    }
+}
+
 #[derive(Default, Debug)]
 struct OpenedFileLocked {
     #[allow(unused)]
     path: PathBuf,
     fd: Option<File>,
+    #[cfg(unix)]
+    version: Option<FileVersion>,
     #[cfg(windows)]
     tried_marking_sparse: bool,
 }
@@ -163,6 +194,8 @@ impl OpenedFile {
         Self {
             file: RwLock::new(OpenedFileLocked {
                 path,
+                #[cfg(unix)]
+                version: FileVersion::read(&f),
                 fd: Some(f),
                 #[cfg(windows)]
                 tried_marking_sparse: false,
@@ -183,6 +216,8 @@ impl OpenedFile {
             file: RwLock::new(OpenedFileLocked {
                 path,
                 fd: None,
+                #[cfg(unix)]
+                version: None,
                 #[cfg(windows)]
                 tried_marking_sparse: false,
             }),
@@ -193,7 +228,12 @@ impl OpenedFile {
     /// opens (and, for writes, creates) the file by path again. Waits for readers and writers that
     /// hold the handle. A no-op for a padding file or a file that was taken on pause.
     pub fn close(&self) {
-        self.file.write().fd = None;
+        let mut state = self.file.write();
+        state.fd = None;
+        #[cfg(unix)]
+        {
+            state.version = None;
+        }
     }
 
     /// MAGLEV PATCH (hunk 25): opens the file by its path when it has no handle. `create` makes a
@@ -213,14 +253,24 @@ impl OpenedFile {
                     .with_context(|| format!("error creating folder {parent:?}"))?;
             }
         }
-        let f = std::fs::OpenOptions::new()
-            .create(create)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&g.path)
-            .with_context(|| format!("error opening {:?} in read/write mode", g.path))?;
-        g.fd = Some(f);
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true);
+        if create {
+            match options.clone().create_new(true).open(&g.path) {
+                Ok(file) => {
+                    #[cfg(unix)]
+                    {
+                        g.version = FileVersion::read(&file);
+                    }
+                    g.fd = Some(file);
+                    return Ok(());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        g.fd = Some(options.open(&g.path)
+            .with_context(|| format!("error opening {:?} in read/write mode", g.path))?);
         Ok(())
     }
 
@@ -231,6 +281,88 @@ impl OpenedFile {
             self.reopen(create)?;
         }
         Ok(self.lock_read()?)
+    }
+
+    /// Advance the expected version only across a write that started from known bytes.
+    #[cfg(unix)]
+    pub fn modify<T>(
+        &self, create: bool, write: impl FnOnce(&File) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        if self.file.read().fd.is_none() {
+            self.reopen(create)?;
+        }
+        let mut state = self.file.write();
+        let file = state.fd.as_ref().ok_or(Error::FsFileIsNone)?;
+        let known = state.version.is_some() && FileVersion::read(file) == state.version;
+        let result = write(file);
+        state.version = if known && result.is_ok() { FileVersion::read(file) } else { None };
+        result
+    }
+
+    /// A skipped, unopened file can be absent. A present file must match both the open
+    /// descriptor and its last known version. In particular, this never opens a replacement.
+    pub fn check_selected(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        let state = self.file.read();
+        Self::check_selected_locked(&state, path).map(|_| ())
+    }
+
+    pub fn remove_selected(&self, path: &std::path::Path) -> anyhow::Result<()> {
+        let mut state = self.file.write();
+        let named = Self::check_selected_locked(&state, path)?;
+        if named {
+            std::fs::remove_file(path)?;
+        }
+        #[cfg(unix)]
+        {
+            state.version = None;
+            if let Some(file) = state.fd.as_ref().filter(|file| is_unlinked(file)) {
+                // Boundary pieces still need the descriptor. Reclaim space only after the
+                // filesystem confirms that this inode has no names left, including aliases.
+                if named {
+                    if let Err(error) = file.set_len(0) {
+                        tracing::warn!(%error, "could not reclaim blocks from an unlinked file");
+                    }
+                }
+                return Ok(());
+            }
+        }
+        state.fd = None;
+        Ok(())
+    }
+
+    fn check_selected_locked(
+        state: &OpenedFileLocked, path: &std::path::Path,
+    ) -> anyhow::Result<bool> {
+        use crate::storage::StaleSelectedFile;
+
+        if state.path != path {
+            return Err(StaleSelectedFile.into());
+        }
+        let metadata = match std::fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if state.fd.is_none() {
+                    return Ok(false);
+                }
+                #[cfg(unix)]
+                if state.fd.as_ref().is_some_and(is_unlinked) {
+                    return Ok(false);
+                }
+                return Err(StaleSelectedFile.into());
+            }
+            Err(_) => return Err(StaleSelectedFile.into()),
+        };
+        #[cfg(unix)]
+        if let Some(named) = FileVersion::from_metadata(metadata) {
+            if state.version.as_ref() == Some(&named)
+                && state.fd.as_ref().and_then(FileVersion::read).as_ref() == Some(&named)
+            {
+                return Ok(true);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = metadata;
+        Err(StaleSelectedFile.into())
     }
 
     pub fn take_clone(&self) -> anyhow::Result<Self> {
@@ -273,6 +405,13 @@ impl OpenedFile {
         let g = parking_lot::RwLockWriteGuard::downgrade(g);
         Ok(RwLockReadGuard::try_map(g, |f| f.fd.as_ref()).ok().unwrap())
     }
+}
+
+#[cfg(unix)]
+fn is_unlinked(file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    file.metadata().is_ok_and(|metadata| metadata.nlink() == 0)
 }
 
 #[cfg(test)]

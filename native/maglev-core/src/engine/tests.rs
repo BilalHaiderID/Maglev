@@ -268,12 +268,13 @@ fn torrent_removal_preserves_the_handle_and_files_if_persistence_fails() {
     admission_fixture("failed-remove-store", |engine, resolved| {
         let id = &resolved.info_hash;
         let (_, hash) = MaglevEngine::parse_id(id).unwrap();
+        let payload = vec![9; 16_384];
+        std::fs::write(engine.session_dir.parent().unwrap().join("dl/a.bin"), &payload).unwrap();
         engine.add_torrent(&local_pending(engine).source, r#"{"paused":true}"#).unwrap();
         let old = engine.find(hash).unwrap();
         engine.run(OP_TIMEOUT, old.wait_until_initialized()).unwrap().unwrap();
         let file = old.output_folder().join("a.bin");
-        let payload = vec![9; 16_384];
-        std::fs::write(&file, &payload).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), payload);
 
         let blocked = engine.session_dir.join("session.json.tmp");
         std::fs::create_dir(&blocked).unwrap();
@@ -2802,7 +2803,9 @@ fn a_torrent_with_every_file_removed_stays_empty_and_stopped_after_a_restart() {
     let (_, hash) = MaglevEngine::parse_id(&id).unwrap();
     let h = engine.find(hash).expect("added");
     engine.run(Duration::from_secs(20), h.wait_until_initialized()).unwrap().unwrap();
-    engine.remove_files(&id, "[0,1,2]").unwrap();
+    let snapshot = engine.detail(&id).unwrap().snapshot;
+    engine.remove_files(&id, r#"[{"index":0,"path":"a.bin"},{"index":1,"path":"b.bin"},{"index":2,"path":"c.bin"}]"#,
+        snapshot.transfer_instance.as_deref().unwrap()).unwrap();
     assert_eq!(h.only_files(), Some(vec![]));
     assert!(!dir.join("a.bin").exists() && !dir.join("b.bin").exists() && !dir.join("c.bin").exists());
     let _ = engine.run(OP_TIMEOUT, engine.tick());
@@ -3511,7 +3514,8 @@ fn torrent_snapshots_expose_boost_mobile_bytes_separately_from_regular_mobile() 
 #[test]
 fn live_expansion_checks_original_card_before_reconnecting() {
     let (engine, base, id, h) = finished_torrent("live-expansion-card");
-    engine.remove_files(&id, "[1]").unwrap();
+    let snapshot = engine.detail(&id).unwrap().snapshot;
+    engine.remove_files(&id, r#"[{"index":1,"path":"b.bin"}]"#, snapshot.transfer_instance.as_deref().unwrap()).unwrap();
     let before = h.only_files().unwrap();
     assert!(!before.contains(&1));
     let folder = h.output_folder();
@@ -4369,6 +4373,8 @@ fn a_torrent_is_removed_with_its_files_on_a_full_phone_and_stays_removed() {
         admission_fixture(&format!("full-remove-{left}"), |engine, resolved| {
             let id = &resolved.info_hash;
             let (_, hash) = MaglevEngine::parse_id(id).unwrap();
+            let payload = vec![9; 16_384];
+            std::fs::write(engine.session_dir.parent().unwrap().join("dl/a.bin"), &payload).unwrap();
             engine.add_torrent(&local_pending(engine).source, r#"{"paused":true}"#).unwrap();
             let h = engine.find(hash).unwrap();
             engine.run(OP_TIMEOUT, h.wait_until_initialized()).unwrap().unwrap();
@@ -4377,7 +4383,7 @@ fn a_torrent_is_removed_with_its_files_on_a_full_phone_and_stays_removed() {
                 Some(AddTorrentOptions { paused: true, overwrite: true, ..Default::default() }),
             )).unwrap().unwrap().into_handle().unwrap().info_hash();
             let file = h.output_folder().join("a.bin");
-            std::fs::write(&file, vec![9; 16_384]).unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), payload);
             let (sess, dl) = (engine.session_dir.clone(), h.output_folder().to_path_buf());
             drop(h);
             let bitfield = sess.join(format!("{id}.bitv"));
@@ -4547,4 +4553,348 @@ fn a_waiting_magnet_removed_while_the_list_cant_be_saved_stays_removed() {
         assert!(MetaStore::load(&engine.session_dir).contains(&id));
         assert!(!note.exists());
     });
+}
+
+#[test]
+fn transfer_instance_torrent_readd_rejects_the_original_confirmation() {
+    admission_fixture("instance-readd", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let pending = local_pending(engine);
+        let add = || {
+            engine.add_torrent(&pending.source, r#"{"paused":true}"#).unwrap().transfer_instance.unwrap()
+        };
+        let original = add();
+        assert_eq!(engine.detail(id).unwrap().snapshot.transfer_instance.as_deref(), Some(original.as_str()));
+        assert_eq!(MetaStore::load(&engine.session_dir).get(id).unwrap().transfer_instance.as_deref(), Some(original.as_str()));
+        engine.delete_instance(id, false, &original, false).unwrap();
+        let current = add();
+        assert_ne!(original, current);
+        assert_eq!(engine.delete_instance(id, true, &original, false).unwrap_err().code, ErrorCode::StaleTransfer);
+        assert_eq!(engine.detail(id).unwrap().snapshot.transfer_instance.as_deref(), Some(current.as_str()));
+        engine.delete_instance(id, false, &current, false).unwrap();
+    });
+}
+
+#[test]
+fn transfer_instance_notice_refuses_native_completion_before_metadata_observes_it() {
+    let (engine, base, id, handle) = finished_torrent("instance-native-finish");
+    engine.tick_task.lock().take().map(|tick| tick.abort());
+    assert!(real_finished(&handle, &handle.stats()));
+    engine.meta.lock().get_mut(&id).unwrap().timing.finished_at = 0;
+    let original = engine.detail(&id).unwrap().snapshot.transfer_instance.unwrap();
+    assert_eq!(engine.delete_instance(&id, false, &original, true).unwrap_err().code, ErrorCode::NotActive);
+    assert_eq!(engine.detail(&id).unwrap().snapshot.transfer_instance.as_deref(), Some(original.as_str()));
+    engine.shutdown().unwrap();
+    drop(handle);
+    drop(engine);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn transfer_instance_revocation_survives_a_crash_before_metadata_checkpoint() {
+    admission_fixture("instance-marker", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let pending = local_pending(engine);
+        let first = engine.add_torrent(&pending.source, r#"{"paused":true}"#).unwrap().transfer_instance.unwrap();
+        engine.meta.lock().revoke_instance(id).unwrap();
+        let mut restored = MetaStore::load(&engine.session_dir);
+        assert!(restored.get(id).unwrap().transfer_instance.is_none());
+        restored.assign_instances([id.clone()]);
+        let replacement = restored.get(id).unwrap().transfer_instance.as_ref().unwrap();
+        assert_ne!(replacement, &first);
+        assert_eq!(MetaStore::load(&engine.session_dir).get(id).unwrap().transfer_instance.as_ref(), Some(replacement));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn transfer_instance_torrent_reports_partial_when_an_unlink_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (engine, base, id, handle) = finished_torrent("instance-partial");
+    let instance = engine.detail(&id).unwrap().snapshot.transfer_instance.unwrap();
+    let folder = handle.output_folder();
+    let original = std::fs::metadata(folder).unwrap().permissions();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let result = engine.delete_instance(&id, true, &instance, false);
+    std::fs::set_permissions(folder, original).unwrap();
+
+    assert_eq!(result.unwrap()["files_unconfirmed"], true);
+    assert_eq!(std::fs::read(folder.join("a.bin")).unwrap(), vec![1; 16_384]);
+    assert!(!engine.owns_handle(&handle));
+    assert!(!engine.meta.lock().contains(&id));
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn whole_delete_refuses_directory_replacement() {
+    admission_fixture("instance-partial", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let pending = local_pending(engine);
+        let added = engine.add_torrent(&pending.source, r#"{"paused":true}"#).unwrap();
+        let (_, hash) = MaglevEngine::parse_id(id).unwrap();
+        let handle = engine.find(hash).unwrap();
+        engine.run(OP_TIMEOUT, handle.wait_until_initialized()).unwrap().unwrap();
+        let payload = handle.output_folder().join("a.bin");
+        if payload.is_file() {
+            std::fs::remove_file(&payload).unwrap();
+        }
+        std::fs::create_dir(&payload).unwrap();
+        let instance = added.transfer_instance.as_deref().unwrap();
+        let error = engine.delete_instance(id, true, instance, false).unwrap_err();
+        assert_eq!(error.code, ErrorCode::StaleTransfer);
+        assert!(payload.is_dir());
+        assert!(engine.owns_handle(&handle));
+        assert!(session_row_saved(engine, id));
+        engine.delete_instance(id, false, instance, false).unwrap();
+        assert!(payload.is_dir());
+    });
+}
+
+fn confirm_file_removal(
+    engine: &MaglevEngine, id: &str, files: serde_json::Value, instance: &str,
+) -> Result<serde_json::Value, EngineError> {
+    engine.remove_files(id, &files.to_string(), instance)
+}
+
+#[test]
+fn selected_file_removal_refuses_the_replacement_before_deleting_bytes() {
+    admission_fixture("selected-files-replaced", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let source = local_pending(engine).source;
+        let add = || engine.add_torrent(&source, r#"{"paused":true}"#).unwrap().transfer_instance.unwrap();
+        let first = add();
+        engine.delete_instance(id, false, &first, false).unwrap();
+        let second = add();
+        assert_ne!(first, second);
+        let (_, hash) = MaglevEngine::parse_id(id).unwrap();
+        let h = engine.find(hash).unwrap();
+        engine.run(OP_TIMEOUT, h.wait_until_initialized()).unwrap().unwrap();
+        let file = h.output_folder().join("a.bin");
+        std::fs::write(&file, b"replacement payload").unwrap();
+        let selected = serde_json::json!([{ "index": 0, "path": "a.bin" }]);
+
+        let err = confirm_file_removal(engine, id, selected.clone(), &first).unwrap_err();
+        assert_eq!(err.code, ErrorCode::StaleTransfer);
+        assert_eq!(std::fs::read(&file).unwrap(), b"replacement payload");
+        let edited = confirm_file_removal(engine, id, selected, &second).unwrap_err();
+        assert_eq!(edited.code, ErrorCode::StaleTransfer);
+        assert_eq!(std::fs::read(&file).unwrap(), b"replacement payload");
+    });
+}
+
+#[test]
+fn selected_file_removal_rejects_a_stale_index_without_removing_the_valid_subset() {
+    let (engine, base, id, h) = finished_torrent("selected-files-stale-index");
+    let instance = engine.detail(&id).unwrap().snapshot.transfer_instance.unwrap();
+    let before = h.only_files();
+    let selected = serde_json::json!([
+        { "index": 0, "path": "a.bin" },
+        { "index": 1, "path": "c.bin" },
+    ]);
+    let err = confirm_file_removal(&engine, &id, selected, &instance).unwrap_err();
+    assert_eq!(err.code, ErrorCode::StaleTransfer);
+    assert_eq!(h.only_files(), before);
+    assert_eq!(std::fs::read(h.output_folder().join("a.bin")).unwrap(), vec![1; 16_384]);
+    assert_eq!(std::fs::read(h.output_folder().join("b.bin")).unwrap(), vec![2; 16_384]);
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn selected_file_removal_stop_requires_confirmed_absent_files() {
+    let (engine, base, id, h) = finished_torrent("selected-files-stop");
+    let instance = engine.detail(&id).unwrap().snapshot.transfer_instance.unwrap();
+    let selected = serde_json::json!({
+        "transferInstance": instance,
+        "files": [{ "index": 0, "path": "a.bin" }],
+    }).to_string();
+    let file = h.output_folder().join("a.bin");
+    let err = engine.resolve_files_checked(&id, "stop", "[0]", "", &selected).unwrap_err();
+    assert_eq!(err.code, ErrorCode::StaleTransfer);
+    assert_eq!(std::fs::read(&file).unwrap(), vec![1; 16_384]);
+
+    let alias = base.join("original-a.bin");
+    std::fs::hard_link(&file, &alias).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(engine.resolve_files_checked(&id, "stop", "[0]", "", "null").unwrap_err().code, ErrorCode::StaleTransfer);
+    assert_eq!(engine.resolve_files_checked(&id, "stop", "[1]", "", &selected).unwrap_err().code, ErrorCode::StaleTransfer);
+    engine.resolve_files_checked(&id, "stop", "[0]", "", &selected).unwrap();
+    assert!(!h.only_files().unwrap().contains(&0));
+    assert!(h.output_folder().join("b.bin").exists());
+    assert_eq!(std::fs::read(alias).unwrap(), vec![1; 16_384]);
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+fn changed_selected_file_keeps_entire_batch(
+    name: &str, change: impl FnOnce(&std::path::Path, &std::path::Path),
+) {
+    let (engine, base, id, h) = finished_torrent(name);
+    let instance = engine.detail(&id).unwrap().snapshot.transfer_instance.unwrap();
+    let before = h.only_files();
+    let unchanged = h.output_folder().join("a.bin");
+    let changed = h.output_folder().join("b.bin");
+    let archived = base.join("archived-b.bin");
+    change(&changed, &archived);
+    let selected = serde_json::json!([
+        { "index": 0, "path": "a.bin" },
+        { "index": 1, "path": "b.bin" },
+    ]);
+
+    let result = confirm_file_removal(&engine, &id, selected, &instance);
+    let intact = |path, byte| std::fs::read(path).is_ok_and(|bytes| bytes == vec![byte; 16_384]);
+    assert_eq!(
+        (intact(&unchanged, 1), intact(&changed, 9), !archived.exists() || intact(&archived, 2)),
+        (true, true, true),
+        "{result:?}",
+    );
+    assert_eq!(result.unwrap_err().code, ErrorCode::StaleTransfer);
+    assert_eq!(h.only_files(), before);
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn selected_file_removal_bytes_renamed_original_keeps_entire_batch() {
+    changed_selected_file_keeps_entire_batch("selected-files-renamed-original", |path, archived| {
+        std::fs::rename(path, archived).unwrap();
+        std::fs::write(path, vec![9; 16_384]).unwrap();
+    });
+}
+
+#[test]
+fn selected_file_removal_bytes_same_length_edit_keeps_entire_batch() {
+    changed_selected_file_keeps_entire_batch("selected-files-edited-bytes", |path, _| {
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        std::fs::write(path, vec![9; 16_384]).unwrap();
+        std::fs::File::open(path).unwrap().set_modified(modified).unwrap();
+    });
+}
+
+
+#[test]
+fn selected_file_removal_bytes_unchanged_payload_is_unlinked() {
+    let (engine, base, id, h) = finished_torrent("selected-files-unchanged-payload");
+    let instance = engine.detail(&id).unwrap().snapshot.transfer_instance.unwrap();
+    let file = h.output_folder().join("a.bin");
+    let open_before_removal = std::fs::File::open(&file).unwrap();
+    let selected = serde_json::json!([{ "index": 0, "path": "a.bin" }]);
+    assert_eq!(
+        confirm_file_removal(&engine, &id, selected, &instance).unwrap()["freed_bytes"],
+        16_384,
+    );
+    assert!(!file.exists());
+    assert_eq!(open_before_removal.metadata().unwrap().len(), 0);
+    assert!(!h.only_files().unwrap().contains(&0));
+    assert!(h.output_folder().join("b.bin").is_file());
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn whole_delete_preserves_foreign_file_at_skipped_path() {
+    let (engine, base, id, h) = finished_torrent("whole-remove-skipped-foreign");
+    let instance = engine.detail(&id).unwrap().snapshot.transfer_instance.unwrap();
+    engine.set_included_files(&id, "[0,2]").unwrap();
+    let skipped = h.output_folder().join("b.bin");
+    std::fs::remove_file(&skipped).unwrap();
+    std::fs::write(&skipped, b"unrelated contents").unwrap();
+
+    let result = engine.delete_instance(&id, true, &instance, false).unwrap();
+    assert_eq!(result["files_unconfirmed"], false);
+    assert_eq!(std::fs::read(&skipped).unwrap(), b"unrelated contents");
+    assert!(!h.output_folder().join("a.bin").exists());
+    assert!(!h.output_folder().join("c.bin").exists());
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn selected_file_unlink_failure_keeps_selection_and_progress() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (engine, base, id, h) = finished_torrent("selected-remove-denied");
+    let instance = engine.detail(&id).unwrap().snapshot.transfer_instance.unwrap();
+    let before = h.only_files();
+    let progress = h.stats().file_progress;
+    let folder = h.output_folder();
+    let original = std::fs::metadata(folder).unwrap().permissions();
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let result = confirm_file_removal(
+        &engine, &id, serde_json::json!([{ "index": 0, "path": "a.bin" }]), &instance,
+    );
+    std::fs::set_permissions(folder, original).unwrap();
+
+    assert!(result.is_err());
+    assert_eq!(h.only_files(), before);
+    assert_eq!(h.stats().file_progress, progress);
+    assert_eq!(std::fs::read(folder.join("a.bin")).unwrap(), vec![1; 16_384]);
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn whole_delete_refuses_changed_selected_file_before_revoking_instance() {
+    let (engine, base, id, h) = finished_torrent("whole-remove-edited");
+    let instance = engine.detail(&id).unwrap().snapshot.transfer_instance.unwrap();
+    let path = h.output_folder().join("b.bin");
+    std::fs::write(&path, vec![9; 16_384]).unwrap();
+
+    let error = engine.delete_instance(&id, true, &instance, false).unwrap_err();
+    assert_eq!(error.code, ErrorCode::StaleTransfer);
+    assert_eq!(engine.detail(&id).unwrap().snapshot.transfer_instance.as_deref(), Some(instance.as_str()));
+    assert_eq!(std::fs::read(&path).unwrap(), vec![9; 16_384]);
+    assert_eq!(std::fs::read(h.output_folder().join("a.bin")).unwrap(), vec![1; 16_384]);
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn selected_file_unlink_failure_commits_only_the_removed_prefix() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (engine, base) = debrid_test_engine("selected-partial-denied");
+    let folder = base.join("dl/Show");
+    let denied = folder.join("locked");
+    std::fs::create_dir_all(&denied).unwrap();
+    let pieces: [Vec<u8>; 3] = std::array::from_fn(|n| vec![n as u8 + 1; 16_384]);
+    for (name, bytes) in ["a.bin", "locked/b.bin", "c.bin"].iter().zip(&pieces) {
+        std::fs::write(folder.join(name), bytes).unwrap();
+    }
+    let mut torrent = three_file_torrent(&pieces);
+    let offset = torrent.windows(7).position(|window| window == b"5:b.bin").unwrap();
+    torrent.splice(offset..offset, b"6:locked".iter().copied());
+    let source = base.join("partial.torrent");
+    std::fs::write(&source, torrent).unwrap();
+    let added = engine.add_torrent(&source.to_string_lossy(), r#"{"sort":false,"paused":true}"#).unwrap();
+    let (_, hash) = MaglevEngine::parse_id(&added.id).unwrap();
+    let h = wait_added(&engine, hash).unwrap();
+    engine.run(OP_TIMEOUT, h.wait_until_initialized()).unwrap().unwrap();
+    assert_eq!(h.stats().file_progress, vec![16_384; 3]);
+    let instance = engine.detail(&added.id).unwrap().snapshot.transfer_instance.unwrap();
+    let permissions = std::fs::metadata(&denied).unwrap().permissions();
+    std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let result = confirm_file_removal(&engine, &added.id, serde_json::json!([
+        {"index": 2, "path": "c.bin"},
+        {"index": 1, "path": "locked/b.bin"},
+        {"index": 0, "path": "a.bin"}
+    ]), &instance);
+    std::fs::set_permissions(&denied, permissions).unwrap();
+
+    assert!(result.is_err());
+    assert!(!folder.join("a.bin").exists());
+    assert_eq!(std::fs::read(denied.join("b.bin")).unwrap(), pieces[1]);
+    assert_eq!(std::fs::read(folder.join("c.bin")).unwrap(), pieces[2]);
+    let mut included = h.only_files().unwrap();
+    included.sort_unstable();
+    assert_eq!(included, [1, 2]);
+    assert_eq!(h.stats().file_progress, [0, 16_384, 16_384]);
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
 }

@@ -251,12 +251,56 @@ to the wrong destination or lose the destination.
 ### Removing several transfers in one folder
 
 The UI can submit many removals together. `BulkRemoval` models a waiting request and one
-overlapping owner. `CopyOwners` grants the reservation only after cleanup and any old copy
-worker finish. Cancelling cleanup does not cancel the worker. A timed-out waiter cannot
-unlock a folder. A different folder can make progress while a provider is slow.
+overlapping owner. The folder stays reserved until cleanup and any old copy worker finish.
+The removal that owns the cleanup can report that it could not confirm file deletion while
+a slow provider still holds the folder. A separate folder may proceed when its paths can
+be shown to be disjoint. An opaque SAF target can overlap a public filesystem target.
 
-`RemovalIdentity` covers another removal retiring the selected row while a request waits.
-`retire` invalidates pending requests for that key under the same lock as admission.
-Only a conflict before the native delete can arm a wait. After a release the host checks
-the current paths and row again. A native failure never arms a wait. See
-`CopyOwnersTest` and `RemovalQueueTest` for both completion orders, replacement and timeout.
+| Model action | Code |
+|---|---|
+| `RemovalIdentity.Init`, `Begin`, `Replace` | `EngineHost.removeFromList` registers with `CopyOwners` before dispatching the worker. `CopyOwners.retire` invalidates pending requests for that row while retirement excludes native admission. |
+| `RemovalIdentity.Expire`, `Cancel`, `Admit` | `RemovalRequest.admit` checks the deadline and worker cancellation at the final guard in `deleteTorrent` and `removeDownload`. It also rejects a retired request. |
+| `RemovalConflict.Try`, `Release`, `Wake` | `reserveRemoval` and `beginFileChange` attach the overlapping operation's release signal when they refuse a request. `startRows` and `endFileChange` signal after the operation leaves. `removeWhenAvailable` waits outside the host locks, then reads the current row and targets again. |
+| `BulkRemoval.OwnerWait`, `OwnerResult`, `RefuseCleanup` | `RemovalRequest.awaitResult` settles the caller separately from the IO worker. On timeout it closes native admission for a worker still waiting to start and reports a partial result if the row already left Transfers. The worker answers that file removal is unconfirmed if a provider leaves files behind or a retired copy may still publish a document. |
+| `RemovalReplay.Restart`, `SettleBridge` | `MaglevNativeBridge` rejects delete confirmations during startup or restart and never restarts on their `NOT_INITIALIZED` reply. |
+| `RemovalReplay.Release`, `FinishNotice` | Notification Cancel uses the same queue. It requires a running engine and rechecks the unfinished row after a wait. Rust checks that both forms are unfinished under their native mutation locks. |
+| `BulkRemoval.FinishCleanup`, `CancelCleanup`, `FinishWorker` | The worker calls `finishCleanup` or `cancelCleanup`. `CopyOwners.finish` releases a completed cleanup still held by an old copy worker. The caller's timeout never releases a reservation. |
+
+`CopyOwnersTest` and `RemovalQueueTest` cover completion orders, a delayed worker
+after row replacement, expiry and cancellation at admission, start and file-change
+conflicts, and a stalled owner with its reservations still held. TLC also checks
+rejected designs for late registration, admitting after expiry or cancellation,
+refusing a waitable conflict, reporting early release, bypassing a held reservation,
+waiting indefinitely for the cleanup owner, acknowledging scheduled cleanup,
+and applying an old confirmation after restart.
+
+`TransferInstance` starts at row display, before any dialog, Undo timeout or
+notification can be queued. Its native admission checks the confirmed instance
+and the final unfinished status. Retirement followed by a same-ID add and link
+Download again both get a new instance. Ordinary restore retains the saved
+instance. Legacy rows and failed persistence cannot authorize a removal.
+The stale variant omits the instance check, the finished variant lets a finish
+race through the notice's eligibility check, and the failed-save variant
+exposes an instance that did not reach disk.
+
+`PendingFinalRemoval` covers a worker crashing after it creates a document but
+before it saves an ownership receipt. Retirement retains that pending evidence
+and reports partial file cleanup. The unchecked variant incorrectly reports
+that the document is gone.
+
+`DebridChildRemoval` covers a parent cancellation accepted before or after
+a child uses Download again. The explicit action and a cleanup worker after
+restart use the persisted child instance. Dropping either check permits the
+same child ID to point at an unconfirmed replacement.
+
+`DebridLateFinish` splits parent acceptance from native child cancellation.
+A child may finish in that interval. The native receipt identifies that
+retained child so the original user confirmation can still be applied to the
+same instance. One mutant removes the now-finished child in the cancellation
+worker. The other keeps the child while incorrectly reporting it removed.
+
+`SelectedFileRemoval` checks an exact file selection under the torrent's
+exclusive membership admission. Its mutants accept either a same-hash
+replacement or a path different from the selected path at that index.
+`SelectedFileStop` checks that a missing-file Stop leaves a restored file
+alone, even while the transfer instance is still the same.

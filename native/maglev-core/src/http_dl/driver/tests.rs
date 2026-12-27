@@ -2052,8 +2052,11 @@ fn a_child_is_found_by_its_debrid_job_id() {
     });
     put(&d, "dl_2", State::Queued, |r| r.debrid_job_id = Some("dj_2".into()));
     put(&d, "dl_3", State::Queued, |_| {});
-    assert_eq!(d.children_of_job("dj_1"), vec![("dl_1".to_string(), "a.mkv".to_string())]);
-    assert!(d.children_of_job("dj_9").is_empty());
+    let children = d.debrid_children("dj_1");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].download_id, "dl_1");
+    assert_eq!(children[0].file_key, "a.mkv");
+    assert!(d.debrid_children("dj_9").is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2068,8 +2071,8 @@ fn a_child_whose_job_is_gone_becomes_an_ordinary_download() {
     });
     put(&d, "dl_2", State::Queued, |r| r.debrid_job_id = Some("dj_2".into()));
     assert_eq!(d.release_debrid_children(&|j| j == "dj_2"), 1);
-    assert!(d.children_of_job("dj_1").is_empty());
-    assert_eq!(d.children_of_job("dj_2").len(), 1);
+    assert!(d.debrid_children("dj_1").is_empty());
+    assert_eq!(d.debrid_children("dj_2").len(), 1);
     let rec = d.inner.lock().records.get("dl_1").cloned().unwrap();
     assert!(rec.debrid_job_id.is_none() && rec.file_key.is_none());
     assert!(rec.secret_link, "the link stays secret");
@@ -2839,12 +2842,12 @@ async fn debrid_tree_snapshot_survives_record_reload() {
     let folder = dir.to_str().unwrap();
     for enabled in [false, true] {
         d.sort_config.lock().enabled = enabled;
-        let id = host.start_child(&format!("https://example.test/solo-{enabled}"), "solo", "solo", "clip.mkv", folder, None, "TorBox").unwrap();
+        let id = host.start_child(&format!("https://example.test/solo-{enabled}"), "solo", "solo", "clip.mkv", folder, None, "TorBox").unwrap().download_id;
         assert_eq!(d.inner.lock().records[&id].sort_pending, enabled);
     }
     for sub in ["Show/A", "Show/B"] {
         let parent = dir.join(sub);
-        let id = host.start_child(&format!("https://example.test/{sub}/clip"), "dj_1", sub, "clip.mkv", parent.to_str().unwrap(), Some(sub), "TorBox").unwrap();
+        let id = host.start_child(&format!("https://example.test/{sub}/clip"), "dj_1", sub, "clip.mkv", parent.to_str().unwrap(), Some(sub), "TorBox").unwrap().download_id;
         let record = d.inner.lock().records[&id].clone();
         assert!(!record.sort_pending);
         let saved = json!({"downloads": [persisted(&record)]}).to_string();
@@ -3239,4 +3242,138 @@ async fn a_download_that_ends_gives_its_slot_to_the_next_one_at_once() {
         assert_eq!(std::fs::read(dir.join(format!("f{i}.bin"))).unwrap(), vec![b'0' + i; 5000]);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn transfer_instance_link_refuses_missing_stale_and_finished_notice_instances() {
+    let (rt, dir) = (rt(), tmp("transfer-instance-checked"));
+    let d = manager(&rt, &dir, &[]);
+    put(&d, "dl_original", State::Finished, |_| {});
+    assert!(d.save());
+    drop(d);
+    let d = manager(&rt, &dir, &[]);
+    let row = d.snapshots().into_iter().find(|r| r["id"] == "dl_original").unwrap();
+    let token = row["transferInstance"].as_str().filter(|s| !s.is_empty()).unwrap();
+    for stale in ["", "a different instance"] {
+        assert_eq!(d.remove_instance("dl_original", true, stale, false, true).unwrap_err().code, ErrorCode::StaleTransfer);
+    }
+    assert_eq!(d.remove_instance("dl_original", true, token, true, false).unwrap_err().code, ErrorCode::NotActive);
+    d.remove_instance("dl_original", false, token, false, false).unwrap();
+    assert!(d.snapshots().is_empty());
+    drop(d);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn transfer_instance_link_download_again_rotates_across_restore() {
+    let (rt, dir) = (rt(), tmp("instance-download-again"));
+    let d = manager(&rt, &dir, &["offline"]);
+    put(&d, "dl_original", State::Finished, |row| row.debrid_job_id = Some("dj_original".into()));
+    assert!(d.save());
+    let given = d.snapshots()[0]["transferInstance"].as_str().unwrap().to_owned();
+    assert_eq!(d.retry("dl_original").unwrap_err().code, ErrorCode::InvalidState);
+    d.redownload("dl_original", &given).unwrap();
+    let current = d.snapshots()[0]["transferInstance"].as_str().unwrap().to_owned();
+    assert_ne!(given, current);
+    drop(d);
+    let d = manager(&rt, &dir, &["offline"]);
+    assert_eq!(d.snapshots()[0]["transferInstance"], current);
+    assert_eq!(d.remove_instance("dl_original", true, &given, false, false).unwrap_err().code, ErrorCode::StaleTransfer);
+    assert_eq!(d.redownload("dl_original", &given).unwrap_err().code, ErrorCode::StaleTransfer);
+    assert_eq!(d.cancel_debrid_child("dj_original", "dl_original", Some(&given)).unwrap_err().code, ErrorCode::StaleTransfer);
+    assert_eq!(d.cancel_debrid_child("dj_original", "dl_original", None).unwrap_err().code, ErrorCode::StaleTransfer);
+    assert_eq!(d.cancel_debrid_child("dj_elsewhere", "dl_original", Some(&current)).unwrap_err().code, ErrorCode::StaleTransfer);
+    d.remove_instance("dl_original", false, &current, false, false).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn transfer_instance_link_removal_reports_unproven_finished_file() {
+    let (rt, dir) = (rt(), tmp("instance-link-unproven"));
+    let d = manager(&rt, &dir, &[]);
+    let path = dir.join("legacy.bin");
+    std::fs::write(&path, b"keep these bytes").unwrap();
+    put(&d, "dl_original", State::Finished, |row| row.name = "legacy.bin".into());
+    assert!(d.save());
+    let token = d.snapshots()[0]["transferInstance"].as_str().unwrap().to_owned();
+    let removed = d.remove_instance("dl_original", true, &token, false, false).unwrap();
+    assert_eq!(removed["files_unconfirmed"], true);
+    assert!(d.snapshots().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep these bytes");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn transfer_instance_link_retry_keeps_the_admission_across_restart() {
+    let (rt, dir) = (rt(), tmp("instance-retry"));
+    let d = manager(&rt, &dir, &["offline"]);
+    put(&d, "dl_original", State::Error(DlError::Network), |_| {});
+    assert!(d.save());
+    let original = d.snapshots()[0]["transferInstance"].as_str().unwrap().to_owned();
+    d.retry("dl_original").unwrap();
+    assert_eq!(d.snapshots()[0]["transferInstance"], original);
+    drop(d);
+    let d = manager(&rt, &dir, &["offline"]);
+    assert_eq!(d.snapshots()[0]["transferInstance"], original);
+    d.remove_instance("dl_original", false, &original, false, false).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn finished_removal_deletes_only_the_current_saved_name() {
+    let (rt, dir) = (rt(), tmp("remove-current"));
+    let d = manager(&rt, &dir, &[]);
+    let name = "testing (1).bin";
+    let path = dir.join(name);
+    let moved = dir.join("moved.bin");
+    std::fs::write(&path, b"original").unwrap();
+    put(&d, "dl_original", State::Finished, |row| {
+        row.name = name.into();
+        row.part_identity = Some(publication::identity(&std::fs::File::open(&path).unwrap()).unwrap());
+    });
+    assert!(d.save());
+    let token = d.snapshots()[0]["transferInstance"].as_str().unwrap().to_owned();
+    std::fs::rename(&path, &moved).unwrap();
+    std::fs::write(&path, b"replacement").unwrap();
+    let neighbors = [dir.join("testing.bin"), part_path(&dir, name), sidecar_path(&dir, name)];
+    for p in &neighbors { std::fs::write(p, b"unrelated").unwrap(); }
+    let result = d.remove_instance("dl_original", true, &token, false, true).unwrap();
+    assert!(!path.exists());
+    assert_eq!(result["files_unconfirmed"], false);
+    assert!(d.snapshots().is_empty());
+    assert_eq!(std::fs::read(moved).unwrap(), b"original");
+    for p in neighbors { assert_eq!(std::fs::read(p).unwrap(), b"unrelated"); }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn finished_removal_missing_file_leaves_neighbors_alone() {
+    for delete in [false, true] {
+        let (rt, dir) = (rt(), tmp("remove-missing"));
+        let d = manager(&rt, &dir, &[]);
+        put(&d, "dl_original", State::Finished, |row| row.name = "testing.bin".into());
+        assert!(d.save());
+        let token = d.snapshots()[0]["transferInstance"].as_str().unwrap().to_owned();
+        let neighbor = dir.join("testing.bin.maglev-dl.json");
+        std::fs::write(&neighbor, b"not ours").unwrap();
+        let result = d.remove_instance("dl_original", delete, &token, false, true).unwrap();
+        assert_eq!(result["files_unconfirmed"], false);
+        assert!(d.snapshots().is_empty());
+        assert_eq!(std::fs::read(neighbor).unwrap(), b"not ours");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn finished_removal_refuses_a_directory_and_keeps_the_row() {
+    let (rt, dir) = (rt(), tmp("remove-directory"));
+    let d = manager(&rt, &dir, &[]);
+    put(&d, "dl_original", State::Finished, |row| row.name = "testing.bin".into());
+    assert!(d.save());
+    let token = d.snapshots()[0]["transferInstance"].as_str().unwrap().to_owned();
+    std::fs::create_dir(dir.join("testing.bin")).unwrap();
+    assert!(d.remove_instance("dl_original", true, &token, false, true).is_err());
+    assert_eq!(d.snapshots().len(), 1);
+    assert!(dir.join("testing.bin").is_dir());
+    std::fs::remove_dir_all(dir).unwrap();
 }

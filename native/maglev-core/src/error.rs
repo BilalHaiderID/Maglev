@@ -26,6 +26,8 @@ pub enum ErrorCode {
     InvalidArgument,
     /// The torrent has no metadata yet (a magnet that is still resolving).
     NotReady,
+    StaleTransfer,
+    NotActive,
     /// The torrent is moving or checking, so the call can't run now.
     InvalidState,
     Internal,
@@ -115,6 +117,8 @@ impl ErrorCode {
             ErrorCode::Unsupported => "UNSUPPORTED",
             ErrorCode::InvalidArgument => "INVALID_ARGUMENT",
             ErrorCode::NotReady => "NOT_READY",
+            ErrorCode::StaleTransfer => "STALE_TRANSFER",
+            ErrorCode::NotActive => "NOT_ACTIVE",
             ErrorCode::InvalidState => "INVALID_STATE",
             ErrorCode::Internal => "INTERNAL",
             ErrorCode::Cancelled => "CANCELLED",

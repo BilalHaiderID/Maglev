@@ -43,7 +43,7 @@ use crate::file_info::FileInfo;
 use crate::limits::LimitsConfig;
 use crate::session::TorrentId;
 use crate::spawn_utils::BlockingSpawner;
-use crate::storage::BoxStorageFactory;
+use crate::storage::{BoxStorageFactory, StaleSelectedFile};
 use crate::stream_connect::StreamConnector;
 use crate::torrent_state::stats::LiveStats;
 use crate::type_aliases::FileInfos;
@@ -103,6 +103,8 @@ pub(crate) struct ManagedTorrentLocked {
     //
     // This should change only on "unpause".
     pub(crate) paused: bool,
+    /// Blocks resume and file selection changes until checked removal settles.
+    pub(crate) notice_removal: bool,
     pub(crate) state: ManagedTorrentState,
     pub(crate) only_files: Option<Vec<usize>>,
 }
@@ -467,6 +469,9 @@ impl ManagedTorrent {
             token: CancellationToken,
         ) -> anyhow::Result<()> {
             let mut g = g.unwrap_or_else(|| t.locked.write());
+            if g.notice_removal {
+                bail!("torrent is being removed");
+            }
 
             match &g.state {
                 ManagedTorrentState::Live(_) => {
@@ -627,6 +632,47 @@ impl ManagedTorrent {
         }
     }
 
+    /// Check the entire included set before revoking the instance. Keep the selection
+    /// fixed through the session commit without holding the state lock across an await.
+    pub(crate) fn freeze_file_removal(&self) -> anyhow::Result<(NoticeRemoval<'_>, Vec<usize>)> {
+        let metadata = self.metadata.load_full().ok_or(StaleSelectedFile)?;
+        let mut g = self.locked.write();
+        let files = match &g.state {
+            ManagedTorrentState::Paused(paused) => &paused.files,
+            ManagedTorrentState::Live(live) => &live.files,
+            _ => return Err(StaleSelectedFile.into()),
+        };
+        let mut included = g.only_files.clone().unwrap_or_else(|| (0..metadata.file_infos.len()).collect());
+        included.sort_unstable();
+        included.dedup();
+        if included.last().is_some_and(|&index| index >= metadata.file_infos.len()) {
+            return Err(StaleSelectedFile.into());
+        }
+        included.retain(|&index| !metadata.file_infos[index].attrs.padding);
+        for &index in &included {
+            files.check_selected_file(index, &metadata.file_infos[index].relative_filename)?;
+        }
+        g.notice_removal = true;
+        Ok((NoticeRemoval(self), included))
+    }
+
+    /// Closes live writes under the piece lock before a notification may remove the row.
+    pub(crate) fn freeze_unfinished(&self) -> anyhow::Result<Option<NoticeRemoval<'_>>> {
+        let mut g = self.locked.write();
+        match &g.state {
+            ManagedTorrentState::Live(live) => {
+                let Some(paused) = live.pause_unfinished()? else { return Ok(None) };
+                g.state = ManagedTorrentState::Paused(paused);
+                g.paused = true;
+                self.state_change_notify.notify_waiters();
+            }
+            ManagedTorrentState::Paused(paused) if !paused.hns().finished() => {}
+            _ => return Ok(None),
+        }
+        g.notice_removal = true;
+        Ok(Some(NoticeRemoval(self)))
+    }
+
     /// Get stats.
     pub fn stats(&self) -> TorrentStats {
         use stats::TorrentStatsState as S;
@@ -757,6 +803,9 @@ impl ManagedTorrent {
         // if paused, need to update chunk tracker
 
         let mut g = self.locked.write();
+        if g.notice_removal {
+            bail!("torrent is being removed");
+        }
         match &mut g.state {
             ManagedTorrentState::Initializing(_) => bail!("can't update initializing torrent"),
             ManagedTorrentState::Error(_) => {}
@@ -804,9 +853,8 @@ impl ManagedTorrent {
     /// Only works while the torrent is paused (the caller pauses a live torrent first and starts it
     /// again afterwards), because a live torrent has pieces in flight and open writers on the files.
     /// The selection shrinks by `remove`, and may become empty: `Some(vec![])` means "download nothing" (only
-    /// `None` means every file), so it must never be turned back into `None`. The chunk tracker
-    /// and the persisted bitfield are updated before the files are deleted, so if deleting fails
-    /// part-way the error is returned but the torrent already agrees with what is on disk.
+    /// `None` means every file), so it must never be turned back into `None`. A partial
+    /// failure only drops the successfully removed prefix from the selection.
     pub fn remove_files_data(&self, remove: &HashSet<usize>) -> anyhow::Result<u64> {
         let metadata = self.metadata.load();
         let metadata = metadata.as_ref().context("torrent is not resolved")?;
@@ -823,16 +871,18 @@ impl ManagedTorrent {
             Some(o) => o.clone(),
             None => (0..file_infos.len()).collect(),
         };
-        let new_only_files: HashSet<usize> = current
+        if g.notice_removal {
+            bail!("torrent is being removed");
+        }
+        let only_files: HashSet<usize> = current
             .into_iter()
-            .filter(|i| !remove.contains(i))
             .filter(|i| file_infos.get(*i).map(|fi| !fi.attrs.padding).unwrap_or(false))
             .collect();
         let outcome = match &mut g.state {
-            ManagedTorrentState::Paused(p) => p.remove_files_data(&new_only_files, remove)?,
+            ManagedTorrentState::Paused(p) => p.remove_files_data(only_files, remove)?,
             _ => bail!("torrent must be paused to remove files"),
         };
-        g.only_files = Some(new_only_files.into_iter().collect());
+        g.only_files = Some(outcome.only_files.into_iter().collect());
         match outcome.io_error {
             Some(e) => Err(e),
             None => Ok(outcome.freed_bytes),
@@ -912,4 +962,14 @@ fn spawn_peer_adder(live: &Arc<TorrentStateLive>, mut peer_rx: PeerStream) {
             }
         },
     );
+}
+
+
+/// Stops a concurrent resume or file selection change from finishing the frozen torrent.
+pub(crate) struct NoticeRemoval<'a>(&'a ManagedTorrent);
+
+impl Drop for NoticeRemoval<'_> {
+    fn drop(&mut self) {
+        self.0.locked.write().notice_removal = false;
+    }
 }

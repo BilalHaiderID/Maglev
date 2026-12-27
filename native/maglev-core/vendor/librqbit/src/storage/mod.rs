@@ -129,6 +129,10 @@ impl<U: StorageFactory + ?Sized> StorageFactory for Box<U> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the selected file changed or its bytes could not be verified")]
+pub struct StaleSelectedFile;
+
 pub trait TorrentStorage: Send + Sync {
     // Create/open files etc.
     fn init(
@@ -165,6 +169,16 @@ pub trait TorrentStorage: Send + Sync {
 
     /// Remove a file from the storage. If not supported, or it doesn't matter, just return Ok(())
     fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()>;
+
+    /// Checks the local bytes without opening or modifying the named file.
+    fn check_selected_file(&self, _file_id: usize, _filename: &Path) -> anyhow::Result<()> {
+        Err(StaleSelectedFile.into())
+    }
+
+    /// Removes a selected file only if it still passes the local storage check.
+    fn remove_selected_file(&self, _file_id: usize, _filename: &Path) -> anyhow::Result<()> {
+        Err(StaleSelectedFile.into())
+    }
 
     fn remove_directory_if_empty(&self, path: &Path) -> anyhow::Result<()>;
 
@@ -209,6 +223,14 @@ impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
 
     fn remove_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
         (**self).remove_file(file_id, filename)
+    }
+
+    fn check_selected_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
+        (**self).check_selected_file(file_id, filename)
+    }
+
+    fn remove_selected_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
+        (**self).remove_selected_file(file_id, filename)
     }
 
     fn ensure_file_length(&self, file_id: usize, length: u64) -> anyhow::Result<()> {

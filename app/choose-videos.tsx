@@ -522,6 +522,8 @@ function QueueView({ id, onClose }: { id: string; onClose: () => void }) {
   const [stopping, setStopping] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState(false);
+  const [undoRefused, setUndoRefused] = useState(false);
+  const retriedPostUndo = useRef(false);
   const reload = useRef<() => void>(() => {});
   const narrow = useNarrowText();
 
@@ -548,6 +550,12 @@ function QueueView({ id, onClose }: { id: string; onClose: () => void }) {
       failedReads = 0;
       const found = res.queues.find((q) => q.id === id) ?? null;
       if (!found) {
+        if (retriedPostUndo.current) {
+          retriedPostUndo.current = false;
+          onClose();
+          return;
+        }
+        setQueue(null);
         setGone(true);
         return;
       }
@@ -571,7 +579,7 @@ function QueueView({ id, onClose }: { id: string; onClose: () => void }) {
       alive = false;
       if (timer) clearTimeout(timer);
     };
-  }, [id]);
+  }, [id, onClose]);
 
   const tryWithAccount = async () => {
     if (busy) return;
@@ -602,8 +610,19 @@ function QueueView({ id, onClose }: { id: string; onClose: () => void }) {
   const done = async () => {
     if (busy) return;
     setBusy(true);
-    await maglevEngine.videoWorkDismiss(id);
+    if (!queue?.undoRetryable) await maglevEngine.videoWorkDismiss(id);
     onClose();
+  };
+
+  const retryUndo = async () => {
+    if (busy || queue?.state !== 'undoIncomplete' || !queue.undoRetryable) return;
+    setBusy(true);
+    haptic('tap');
+    const result = await (queue.batch ? maglevEngine.linkQueueUndo(id) : maglevEngine.videoWorkCancel(id));
+    retriedPostUndo.current = !queue.batch && result.ok;
+    setUndoRefused(!result.ok);
+    setBusy(false);
+    reload.current();
   };
 
   // A finished list runs its failed videos again where it is, so the ones that went in keep their place in the list.
@@ -678,25 +697,26 @@ function QueueView({ id, onClose }: { id: string; onClose: () => void }) {
   const sites = Object.keys(queue.stoppedSites ?? {});
   const stoppedLine = isBatch ? (sites.length ? sites.map((site) => BC.siteStopped(site)).join(' ') : null) : listStoppedLine(queue);
   // A batch's Try again would start a playlist queue, so only a playlist queue offers it.
-  const reopen = settled ? reselectPost(queue) : null;
-  const retryable = isBatch || reopen ? 0 : retryableEntries(queue.entries, queue.state).length;
+  const undoIncomplete = queue.state === 'undoIncomplete';
+  const reopen = settled && !undoIncomplete ? reselectPost(queue) : null;
+  const retryable = isBatch || reopen || undoIncomplete ? 0 : retryableEntries(queue.entries, queue.state).length;
   const batchFailed = (queue.counts?.failed ?? 0) + (queue.counts?.timeout ?? 0);
   const requested = queue.total + (queue.omittedVideos ?? 0);
-  const headline = isBatch
-    ? queue.state === 'undone'
+  const headline = undoIncomplete
+    ? BC.summaryUndoIncomplete
+    : queue.state === 'undone'
       ? BC.summaryUndone
       : queue.state === 'undoing'
         ? BC.line.removing
-        : running
-          ? BC.line.adding(batchDone(queue), queue.total)
-          : BC.summary(added, queue.total, batchFailed)
-    : running
-      ? C.adding(Math.min(queue.done + 1, queue.total), queue.total)
-      : queue.state === 'full'
-        ? C.summary.full(added, requested, already)
-        : queue.state === 'stopped'
-          ? C.summary.stopped(added, requested, already)
-          : C.summary.done(added, requested, notAddedCount(queue.entries), already);
+        : isBatch
+          ? running ? BC.line.adding(batchDone(queue), queue.total) : BC.summary(added, queue.total, batchFailed)
+          : running
+            ? C.adding(Math.min(queue.done + 1, queue.total), queue.total)
+            : queue.state === 'full'
+              ? C.summary.full(added, requested, already)
+              : queue.state === 'stopped'
+                ? C.summary.stopped(added, requested, already)
+                : C.summary.done(added, requested, notAddedCount(queue.entries), already);
 
   return (
     <Screen title={isBatch ? BC.detailsTitle : queue.title || C.title} onBack={onClose}>
@@ -711,6 +731,7 @@ function QueueView({ id, onClose }: { id: string; onClose: () => void }) {
             {stoppedLine ? <Text style={styles.meta}>{stoppedLine}</Text> : null}
             {needAccount > 0 && !running ? <Text style={styles.meta}>{signInCopy.queueNeedAccount(needAccount)}</Text> : null}
             {refused ? <Text style={styles.error}>{signInCopy.queueRetryFailed}</Text> : null}
+            {undoRefused ? <Text style={styles.error}>{BC.undoRetryFailed}</Text> : null}
             {running && queue.usesAccount ? <Button label={signInCopy.queueStopAccount} variant="secondary" disabled={busy} onPress={() => void stopAccount()} /> : null}
             {running ? <Button label={stopping ? C.stopping : C.stopAdding} variant="secondary" disabled={stopping} onPress={() => void stop()} /> : null}
           </View>
@@ -723,7 +744,7 @@ function QueueView({ id, onClose }: { id: string; onClose: () => void }) {
             <View style={[styles.resultRow, canRetryOne && !narrow && styles.resultRowInline]}>
               <View style={narrow ? undefined : styles.resultText}>
               <Text style={styles.rowTitle} numberOfLines={2}>{`${index + 1}. ${item.title}`}</Text>
-              <Text style={[styles.rowMeta, failed && styles.failed]}>{isBatch && failed ? batchFailureLabel(item.code) ?? entryResultLabel(item, BC.results, BC.failedByKind) : entryResultLabel(item, isBatch ? BC.results : C.results)}</Text>
+              <Text style={[styles.rowMeta, failed && styles.failed]}>{item.undoUnconfirmed ? BC.removalUnconfirmed : isBatch && failed ? batchFailureLabel(item.code) ?? entryResultLabel(item, BC.results, BC.failedByKind) : entryResultLabel(item, isBatch ? BC.results : C.results)}</Text>
               </View>
               {canRetryOne ? <Button label={C.tryAgain} variant="secondary" disabled={busy} onPress={() => void retryFailedHere(item.id)} /> : null}
             </View>
@@ -733,7 +754,8 @@ function QueueView({ id, onClose }: { id: string; onClose: () => void }) {
       {settled ? (
         <View style={styles.bottom}>
           {reopen ? <Button label={C.chooseAgain} variant="secondary" size="lg" fullWidth disabled={busy} onPress={() => router.push({ pathname: '/download-options', params: reopen })} /> : null}
-          {!reopen && canTryWithAccount(queue) ? <Button label={signInCopy.queueTryWithAccount} variant="secondary" size="lg" fullWidth disabled={busy} onPress={() => void tryWithAccount()} /> : null}
+          {!undoIncomplete && !reopen && canTryWithAccount(queue) ? <Button label={signInCopy.queueTryWithAccount} variant="secondary" size="lg" fullWidth disabled={busy} onPress={() => void tryWithAccount()} /> : null}
+          {undoIncomplete && queue.undoRetryable ? <Button label={C.tryAgain} variant="secondary" size="lg" fullWidth disabled={busy} onPress={() => void retryUndo()} /> : null}
           {retryable > 0 ? <Button label={queue.state === 'done' ? C.tryAgainFailed(retryable) : C.tryAgain} variant="secondary" size="lg" fullWidth disabled={busy} onPress={() => void retry()} /> : null}
           <Button label={C.done} size="lg" fullWidth disabled={busy} onPress={() => void done()} />
         </View>

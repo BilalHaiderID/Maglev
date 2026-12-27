@@ -86,6 +86,7 @@ impl MaglevEngine {
         let error = if moving.is_some() { None } else { error };
         Snapshot {
             id: id.to_string(),
+            transfer_instance: m.transfer_instance.clone(),
             name: h.name().unwrap_or_else(|| "Unnamed torrent".to_string()),
             state,
             paused_by: m.paused_by.clone(),
@@ -156,6 +157,7 @@ impl MaglevEngine {
         let (down_limit_bps, up_limit_bps) = self.limit_pair(id);
         Snapshot {
             id: id.to_string(),
+            transfer_instance: m.transfer_instance.clone(),
             name: e.name.clone(),
             state: TorrentState::Moving,
             paused_by: m.paused_by.clone(),
@@ -261,6 +263,7 @@ impl MaglevEngine {
         let (state, paused_by) = if taking_over { (TorrentState::Checking, None) } else { (state, paused_by) };
         Snapshot {
             id: id.to_string(),
+            transfer_instance: m.transfer_instance.clone(),
             name,
             state,
             paused_by,
@@ -323,13 +326,36 @@ impl MaglevEngine {
         // it waits for `meta`, so reading the jobs under `meta` would deadlock against it.
         let debrid_jobs = self.debrid.snapshots(debrid_now_ms());
         let debrid_accounts = self.debrid.account_states();
-        let meta = self.meta.lock();
+        let mut meta = self.meta.lock();
         let (handles, deferred) = self.session.with_torrent_list(|handles, deferred| {
             // Sample stats before a detached handle can lose its state.
             let rows = handles.map(|h| (h.clone(), h.stats())).collect::<Vec<_>>();
             (rows, deferred)
         });
         let now = now_secs();
+        let mut candidates = Vec::new();
+        for (h, _) in &handles {
+            let id = h.info_hash().as_string();
+            if self.admitting.lock().contains_key(&id) {
+                continue;
+            }
+            if !meta.contains(&id) {
+                meta.insert(&id, default_meta(h, now));
+            }
+            candidates.push(id);
+        }
+        for (id, _, _) in &deferred {
+            if !super::add::AdmissionGuard::is_removing(self, id) {
+                if !meta.contains(id) {
+                    meta.insert(id, TorrentMeta::default());
+                }
+                candidates.push(id.clone());
+            }
+        }
+        candidates.extend(meta.data.torrents.iter().filter(|(id, m)| {
+            m.pending.is_some() && m.host_ticket.is_none() && !super::add::AdmissionGuard::is_removing(self, id)
+        }).map(|(id, _)| id.clone()));
+        meta.assign_instances(candidates);
         let mut seen: HashSet<String> = HashSet::new();
         let mut out: Vec<Snapshot> = Vec::with_capacity(handles.len());
         // A paused, provisional replacement can already be in the session.
@@ -417,11 +443,17 @@ impl MaglevEngine {
 
     pub fn detail(&self, id: &str) -> Result<Detail, EngineError> {
         let (id, hash) = Self::parse_id(id)?;
+        let mut meta = self.meta.lock();
         let h = match self.find(hash) {
             Some(h) => h,
             None => {
-                let meta = self.meta.lock();
                 if let Some((_, folder)) = self.session.deferred_folders().into_iter().find(|(key, _)| key == &id) {
+                    if !self.admitting.lock().contains_key(&id) {
+                        if !meta.contains(&id) {
+                            meta.insert(&id, TorrentMeta::default());
+                        }
+                        meta.assign_instances([id.clone()]);
+                    }
                     return Ok(Detail {
                         snapshot: self.deferred_snapshot(&id, meta.get(&id), &folder),
                         files: vec![],
@@ -430,6 +462,9 @@ impl MaglevEngine {
                         piece_count: 0,
                         piece_length: 0,
                     });
+                }
+                if !self.admitting.lock().contains_key(&id) {
+                    meta.assign_instances([id.clone()]);
                 }
                 let m = meta.get(&id).ok_or_else(EngineError::not_found)?;
                 let moving = self.moves.lock().get(&id).cloned();
@@ -457,13 +492,15 @@ impl MaglevEngine {
             }
         };
         let stats = h.stats();
-        let m = self
-            .meta
-            .lock()
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| default_meta(&h, now_secs()));
+        if !self.admitting.lock().contains_key(&id) {
+            if !meta.contains(&id) {
+                meta.insert(&id, default_meta(&h, now_secs()));
+            }
+            meta.assign_instances([id.clone()]);
+        }
+        let m = meta.get(&id).cloned().unwrap_or_else(|| default_meta(&h, now_secs()));
         let snapshot = self.snapshot(&id, &h, &m, &stats);
+        drop(meta);
 
         let only: Option<HashSet<usize>> = h.only_files().map(|o| o.into_iter().collect());
         let first: Vec<u32> = self

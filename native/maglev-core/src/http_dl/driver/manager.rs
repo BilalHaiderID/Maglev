@@ -117,6 +117,8 @@ impl Downloads {
             stop_sync_test: Mutex::new(None),
             #[cfg(test)]
             sync_fails_test: Mutex::new(None),
+            #[cfg(test)]
+            sync_unsupported_test: AtomicBool::new(false),
             admission: Mutex::new(()),
             // Unknown until Kotlin's first figure. Unit tests have no Kotlin to send one, so they start as not staging.
             targets: Mutex::new(TargetSpaces::default()),
@@ -390,27 +392,61 @@ impl Downloads {
 
     /// `false` when the list could not be written.
     pub(super) fn save(&self) -> bool {
+        self.save_record(None).0
+    }
+
+    /// When acknowledging an add, the receipt is captured from the exact record written by this save.
+    pub(super) fn save_record(&self, added: Option<(&str, &str)>) -> (bool, Option<String>) {
         // One save at a time, snapshot and write together: two saves racing would let an older list land after a newer
         // one, and a removed download would come back after a restart.
         let _one_at_a_time = SAVE_LOCK.lock();
         *self.last_save.lock() = Instant::now();
-        let (downloads, print, news) = {
-            let inner = self.inner.lock();
-            (inner.records.values().map(persisted).collect(), kept_print(&inner.records), inner.news.clone())
+        let mut inner = self.inner.lock();
+        let mut assigned = Vec::new();
+        for (id, rec) in &mut inner.records {
+            if rec.transfer_instance.is_none() {
+                let token = rec.instance_candidate.clone().or_else(crate::transfer_instance::new);
+                if let Some(token) = token {
+                    rec.transfer_instance = Some(token);
+                    assigned.push(id.clone());
+                }
+            }
+        }
+        let downloads = inner.records.values().map(persisted).collect();
+        let print = kept_print(&inner.records);
+        let news = inner.news.clone();
+        let receipt = added.and_then(|(id, candidate)| {
+            inner.records.get(id)?.transfer_instance.as_ref()
+                .filter(|token| token.as_str() == candidate)
+                .cloned()
+        });
+        // A new token stays under the records lock until its write succeeds.
+        // Once every record has an identity, the normal save leaves the records available during disk I/O.
+        let mut held = if assigned.is_empty() {
+            drop(inner);
+            None
+        } else {
+            Some(inner)
         };
-        // Kotlin reads the whole links again only when this moves (`kept_links_since`).
         if std::mem::replace(&mut *self.kept_print.lock(), print) != print {
             self.kept_gen.fetch_add(1, Ordering::SeqCst);
         }
         if !self.write_snapshot(downloads, &news) {
-            return false;
+            if let Some(inner) = held.as_mut() {
+                for id in assigned {
+                    if let Some(rec) = inner.records.get_mut(&id) {
+                        rec.transfer_instance = None;
+                    }
+                }
+            }
+            return (false, None);
         }
-        let mut inner = self.inner.lock();
+        let mut inner = held.unwrap_or_else(|| self.inner.lock());
         if inner.news_dirty && inner.news == news {
             inner.news_cache = None;
             inner.news_dirty = false;
         }
-        true
+        (true, receipt)
     }
 
     /// The caller holds SAVE_LOCK and supplies receipts from the same snapshot as the records.

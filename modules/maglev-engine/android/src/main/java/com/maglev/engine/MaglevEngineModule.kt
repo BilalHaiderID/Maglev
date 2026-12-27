@@ -402,8 +402,8 @@ class MaglevEngineModule : Module() {
         AsyncFunction("retryDownload") { id: String, promise: Promise ->
             engine(promise) { EngineHost.retryDownload(id) }
         }
-        AsyncFunction("removeDownload") { id: String, deleteFiles: Boolean, promise: Promise ->
-            io(promise) { EngineHost.removeFromList(id, deleteFiles, download = true) }
+        AsyncFunction("removeDownload") { id: String, deleteFiles: Boolean, transferInstance: String, promise: Promise ->
+            EngineHost.removeFromList(id, deleteFiles, transferInstance, download = true) { promise.resolve(Json.camelize(it)) }
         }
         AsyncFunction("refreshDownloadUrl") { id: String, url: String, options: Map<String, Any?>?, promise: Promise ->
             io(promise) { EngineHost.refreshDownloadUrl(id, url, options ?: emptyMap()) }
@@ -489,15 +489,15 @@ class MaglevEngineModule : Module() {
             engine(promise) { EngineHost.startQueued(rows, pausesBefore) }
         }
         // Not queued behind a running Start all: a removal made while it walks its rows must reach its next row.
-        AsyncFunction("setLeaving") { keys: List<String>, on: Boolean, promise: Promise ->
-            EngineHost.setLeaving(keys, on)
+        AsyncFunction("setLeaving") { keys: List<String>, on: Boolean, transferInstance: String, promise: Promise ->
+            EngineHost.setLeaving(keys, on, transferInstance)
             promise.resolve(null)
         }
         AsyncFunction("resumeAll") { promise: Promise ->
             engine(promise) { EngineHost.resumeAll() }
         }
-        AsyncFunction("delete") { id: String, deleteFiles: Boolean, promise: Promise ->
-            io(promise) { EngineHost.removeFromList(id, deleteFiles, download = false) }
+        AsyncFunction("delete") { id: String, deleteFiles: Boolean, transferInstance: String, promise: Promise ->
+            EngineHost.removeFromList(id, deleteFiles, transferInstance, download = false) { promise.resolve(Json.camelize(it)) }
         }
         AsyncFunction("setIncludedFiles") { id: String, indices: List<Int>, promise: Promise ->
             io(promise) { EngineHost.setIncludedFiles(id, indices) }
@@ -505,8 +505,8 @@ class MaglevEngineModule : Module() {
         AsyncFunction("setFilePriorities") { id: String, priorities: List<Map<String, Any?>>, promise: Promise ->
             io(promise) { EngineHost.setFilePriorities(id, priorities) }
         }
-        AsyncFunction("removeFiles") { id: String, indices: List<Int>, promise: Promise ->
-            io(promise) { EngineHost.removeFiles(id, indices) }
+        AsyncFunction("removeFiles") { id: String, files: List<Map<String, Any?>>, transferInstance: String, promise: Promise ->
+            io(promise) { EngineHost.removeFiles(id, files, transferInstance) }
         }
         AsyncFunction("reannounce") { id: String, promise: Promise ->
             io(promise) { EngineHost.reannounce(id) }
@@ -603,8 +603,8 @@ class MaglevEngineModule : Module() {
         AsyncFunction("fileHealth") { id: String, promise: Promise ->
             io(promise) { EngineHost.fileHealth(id) }
         }
-        AsyncFunction("resolveFiles") { id: String, action: String, indices: List<Int>, dir: String, promise: Promise ->
-            io(promise) { EngineHost.resolveFiles(id, action, indices, dir) }
+        AsyncFunction("resolveFiles") { id: String, action: String, indices: List<Int>, dir: String, selectionJson: String, promise: Promise ->
+            io(promise) { EngineHost.resolveFiles(id, action, indices, dir, selectionJson) }
         }
         // Continue for another app's files: treeUri is the folder the picker just gave, or null to use one allowed before.
         AsyncFunction("takeOverFiles") { id: String, treeUri: String?, promise: Promise ->

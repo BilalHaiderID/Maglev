@@ -368,6 +368,107 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
       restarted.ok && checked.ok && running && inits().length === 1 && count('probeUrl') === 2);
   }
 
+  for (const method of ['delete', 'removeDownload']) {
+    const booting = new MaglevEngineBridge();
+    let callsDuringStartup = 0;
+    native[method] = async () => {
+      callsDuringStartup++;
+      return { ok: true };
+    };
+    booting.expectStart();
+    const pending = booting[method]('same-id', true, 'original');
+    await booting.start(DEFAULT_SETTINGS);
+    check(method + ' does not wait for startup to act on a replacement',
+      (await pending).code === 'NOT_INITIALIZED' && callsDuringStartup === 0);
+
+    const b = await fresh();
+    let replacementRemoved = false;
+    native[method] = async (id, deleteFiles, transferInstance) => {
+      calls.push({ m: method, id, deleteFiles, transferInstance });
+      if (!running) return { ok: false, code: 'NOT_INITIALIZED' };
+      replacementRemoved = true;
+      return { ok: true };
+    };
+    const missing = await b[method]('same-id', true);
+    check(method + ' rejects a missing instance before native', !missing.ok && count(method) === 0);
+    running = false;
+    const result = await b[method]('same-id', true, 'original');
+    check(method + ' leaves the confirmation stopped without replaying on a replacement',
+      result.code === 'NOT_INITIALIZED' && count(method) === 1 && inits().length === 0 && !replacementRemoved && calls.find((call) => call.m === method)?.transferInstance === 'original');
+    // A restart and a separately confirmed action can still use the current row.
+    if (!running) {
+      const init = native.init;
+      let finishInit;
+      native.init = () => new Promise((resolve) => { finishInit = resolve; });
+      const restarting = b.restart();
+      try {
+        const duringRestart = await b[method]('same-id', true, 'original');
+        check(method + ' is refused while an explicit restart is pending',
+          duringRestart.code === 'NOT_INITIALIZED' && count(method) === 1);
+      } finally {
+        native.init = init;
+        running = true;
+        finishInit({ ok: true });
+        await restarting;
+      }
+      check(method + ' permits a new confirmation after an explicit restart',
+        (await b[method]('same-id', true, 'replacement')).ok && count(method) === 2);
+    }
+    native[method] = async () => ({ ok: false, code: 'STORAGE_UNAVAILABLE', details: { row_removed: true } });
+    check(method + ' preserves a partial retirement result', (await b[method]('same-id', true, 'latest')).details?.rowRemoved === true);
+  }
+
+  {
+    const b = await fresh();
+    native.debridJobAction = async (id, action, children) => {
+      calls.push({ m: 'debridJobAction', id, action, children });
+      return running ? { ok: true } : { ok: false, code: 'NOT_INITIALIZED' };
+    };
+    const missing = await b.debridJobAction('job', 'cancel');
+    check('debrid Cancel requires the selected child instance map', !missing.ok && count('debridJobAction') === 0);
+    running = false;
+    const stopped = await b.debridJobAction('job', 'cancel', { link: 'original' });
+    const sent = calls.find((call) => call.m === 'debridJobAction');
+    check('debrid Cancel sends the original child map and never replays after shutdown',
+      stopped.code === 'NOT_INITIALIZED' && inits().length === 0 && sent && JSON.parse(sent.children).link === 'original');
+    check('non-removal debrid actions keep normal engine restart behavior',
+      (await b.debridJobAction('job', 'retry')).ok && inits().length === 1);
+    native.debridJobAction = async () => ({ ok: true, children_unconfirmed: true });
+    const partial = await b.debridJobAction('job', 'cancel', { link: 'original' });
+    check('debrid Cancel preserves unconfirmed child cleanup', partial.ok && partial.childrenUnconfirmed === true);
+  }
+
+  {
+    const b = await fresh();
+    const files = [{ index: 2, path: 'Original folder/a.bin' }];
+    const selection = { transferInstance: 'original', files };
+    native.removeFiles = async (id, entries, token) => {
+      calls.push({ m: 'removeFiles', id, entries, token });
+      return running ? { ok: true, freed_bytes: 1 } : { ok: false, code: 'NOT_INITIALIZED' };
+    };
+    native.resolveFiles = async (id, action, indices, dir, proof) => {
+      calls.push({ m: 'resolveFiles', id, action, indices, dir, proof });
+      return running ? { ok: true } : { ok: false, code: 'NOT_INITIALIZED' };
+    };
+    check('the file actions require the selected instance before native',
+      !(await b.removeFiles('same-id', files)).ok &&
+      !(await b.resolveFiles('same-id', 'stop', [2], '')).ok &&
+      count('removeFiles') === 0 && count('resolveFiles') === 0);
+    running = false;
+    const refused = await b.removeFiles('same-id', files, 'original');
+    const refusedStop = await b.resolveFiles('same-id', 'stop', [2], '', selection);
+    const sentRemove = calls.find((call) => call.m === 'removeFiles');
+    const sentStop = calls.find((call) => call.m === 'resolveFiles');
+    check('confirmed file actions forward the original values and never restart or replay',
+      refused.code === 'NOT_INITIALIZED' && refusedStop.code === 'NOT_INITIALIZED' &&
+      count('removeFiles') === 1 && count('resolveFiles') === 1 && inits().length === 0 &&
+      sentRemove?.token === 'original' && JSON.stringify(sentRemove.entries) === JSON.stringify(files) &&
+      sentStop?.proof === JSON.stringify(selection));
+    check('ordinary file recovery still restarts and sends explicit null selection',
+      (await b.resolveFiles('same-id', 'again', [2], '')).ok &&
+      inits().length === 1 && calls.filter((call) => call.m === 'resolveFiles').at(-1).proof === 'null');
+  }
+
   // (a) stopped engine: add restarts with lastConfig and succeeds
   {
     const b = await fresh();
@@ -551,10 +652,10 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
     /NewsNotifications\.post\(c, id, kind\) \{ notify ->\s*state\.canHandOff[^\n]*&& work\.handOff\(idle, notify\)/.test(news));
 
   const admissions = [
-    'Recheck', 'AddDebridTorrent', 'DebridJobAction', 'DebridChooseFiles', 'DebridToTorrent',
+    'Recheck', 'AddDebridTorrent', 'DebridJobAction', 'DebridCancelJob', 'DebridChooseFiles', 'DebridToTorrent',
     'DebridRefreshLink', 'SetIncludedFiles', 'SetFilePriorities', 'ResumeDownload', 'SetHealth',
     'ApplyConfig', 'SetTransfersAllowed', 'AddTorrent', 'Resume', 'ResolveMetadata', 'MoveStorage',
-    'TakeOver', 'TakeOverDownload', 'ResolveFiles', 'RetryDownload', 'ResolveExistingDownload',
+    'TakeOver', 'TakeOverDownload', 'ResolveFiles', 'RetryDownload', 'DownloadAgain', 'ResolveExistingDownload',
     'ResumeAnyway', 'ResumeDownloadAnyway', 'AddDownload', 'RefreshDownloadUrl',
     'Init', 'SetTargetFree', 'NetworkChanged',
   ];
@@ -592,7 +693,7 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
   const guardedRetryBlock = blockAt(retryDownload, 'val res = admitting ');
   const guardedRetry = /val res = admitting \{\s*withDownloadStart\(id\) \{\s*clearedFirst\(DownloadNoticeModel\.keyOfDownload\(id\)\) \{ hadMark ->\s*val retried = call \{ NativeCore\.nativeRetryDownload\(id, false\) \}\s*if \(hadMark && isOk\(retried\) && retried\["held"\] != true\) call \{ NativeCore\.nativeResumeDownload\(id\) \}/.test(guardedRetryBlock) ? guardedRetryBlock : '';
   const again = blockAt(fnBody(host, 'private fun downloadAgain('), 'val res = admitting ');
-  const guardedAgain = /val res = admitting \{\s*withDownloadStart\(id\) \{\s*copying\.changeRows \{\s*preservePublication\(c, id, key\)\s*val retried = call \{ NativeCore\.nativeRetryDownload\(id, false\) \}\s*if \(isOk\(retried\)\) copying\.retire\(key, false\)/.test(again) ? again : '';
+  const guardedAgain = /val res = admitting \{\s*withDownloadStart\(id\) \{\s*copying\.changeRows \{\s*if \(!RemovalIdentity\.matches\(transferInstance, transferInstanceOf\(id, download = true\)\)\) return@changeRows staleTransfer\(\)\s*preservePublication\(c, id, key\)\s*val retried = call \{ NativeCore\.nativeDownloadAgain\(id, transferInstance\) \}\s*if \(isOk\(retried\)\) copying\.retire\(key, false\)/.test(again) ? again : '';
   const setHealth = fnBody(host, 'fun setHealth(');
   // Match the first call in this exact block, never another call elsewhere in EngineHost.
   const firstCallIn = (block, call) => block.includes(call[0]) &&
@@ -609,6 +710,9 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
       seen.add(name);
       const before = source.slice(0, m.index);
       if (/\bEngineHost\.admit\s*\{\s*$/.test(before)) continue;
+      if (file.endsWith('/debrid/DebridModulePart.kt') &&
+        ((name === 'DebridCancelJob' && /EngineHost\.admit \{\s*if \(action == "cancel"\) $/.test(before)) ||
+         (name === 'DebridJobAction' && /EngineHost\.admit \{\s*if \(action == "cancel"\) NativeCore\.nativeDebridCancelJob\(id, childInstancesJson\)\s*else $/.test(before)))) continue;
       if (file === hostFile) {
         if (/\b(?:admit|admitIfReady)\s*\{\s*$/.test(before)) continue;
         if (name === 'SetTransfersAllowed' &&
@@ -621,7 +725,7 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
         if (name === 'TakeOverDownload' && /val res = admitting \{\s*copying\.startRows\(transferTargets\(id, download = true\) \+ copyTargets\(folder, tree\.toString\(\)\)\) \{\s*call \{\s*$/.test(before)) continue;
         if (name === 'ResolveFiles' && firstCallIn(resolveOwned, m) &&
             (host.match(/\bresolveFilesOwned\(/g) ?? []).length === 2 &&
-            /return admitting \{\s*copying\.startRows\(transferTargets\(id\) \+ extra\) \{ resolveFilesOwned\(id, action, indices, dir\) \} \?: cleanupBusy\(\)/.test(resolveFiles)) continue;
+            /return admitting \{\s*copying\.startRows\(transferTargets\(id\) \+ extra\) \{ resolveFilesOwned\(id, action, indices, dir, selectionJson\) \} \?: cleanupBusy\(\)/.test(resolveFiles)) continue;
         if (name === 'ResolveExistingDownload' && firstCallIn(guardedResolveExisting, m)) continue;
         if (name === 'RefreshDownloadUrl' &&
             (/val res = admitting \{\s*withDownloadStart\(id\) \{ call \{\s*$/.test(before) ||
@@ -642,7 +746,7 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
         if (name === 'MoveStorage' && /val res = admitting \{\s*copying\.startRows\(transferTargets\(id\) \+ copyTargets\(dest\)\) \{ call \{ NativeCore\.nativeMoveStorage\(id, dest\) \} \}\s*\?: cleanupBusy\(\)/.test(move) && firstCallIn(move, m)) continue;
         if (name === 'Recheck' && /= admitting \{\s*withTorrentStart\(id\) \{\s*stagedImportBusy\(id, userRecheck = true\) \?: call \{ NativeCore\.nativeRecheck\(id, true\) \}/.test(recheck) && firstCallIn(recheck, m)) continue;
         if (name === 'Resume' && /return admitting \{\s*withTorrentStart\(id\) \{\s*freedAtStopRefusal\(id\) \?: clearedFirst\(key\) \{ call \{ NativeCore\.nativeResume\(id\) \} \}\s*\}\s*\}/.test(resumeTorrent) && firstCallIn(resumeTorrent, m)) continue;
-        if (name === 'RetryDownload' && firstCallIn(guardedAgain, m)) continue;
+        if (name === 'DownloadAgain' && firstCallIn(guardedAgain, m)) continue;
         if ((name === 'RetryDownload' || name === 'ResumeDownload') && firstCallIn(guardedRetry, m)) continue;
         if (name === 'RefreshDownloadUrl') {
           if (guardedAdd.includes('giveWaitingLink(') && firstCallIn(waiting, m)) continue;

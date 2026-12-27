@@ -430,6 +430,8 @@ pub(crate) enum TorrentTicketFinish {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AddResult {
+    #[serde(rename = "transferInstance", skip_serializing_if = "Option::is_none")]
+    pub transfer_instance: Option<String>,
     /// Matching metadata repaired an existing row. Its saved folder and pause intent win.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub repaired: bool,
@@ -1422,7 +1424,7 @@ impl MaglevEngine {
             // has no signed query): nothing is added, and the caller gives that download the link (`refresh_download_url`).
             // The refresh reads the network for up to a minute, so it is not done here, inside the caller's add.
             Err(e) if e.code == ErrorCode::Duplicate && e.id.as_deref().is_some_and(|id| self.downloads.is_needs_link(id)) => {
-                Ok(AddedDownload { id: e.id.clone().unwrap_or_default(), refresh_link: true })
+                Ok(AddedDownload { id: e.id.clone().unwrap_or_default(), transfer_instance: None, refresh_link: true })
             }
             other => other,
         }
@@ -1471,13 +1473,14 @@ impl MaglevEngine {
         if auto { self.downloads.retry_auto(id) } else { self.downloads.retry(id) }
     }
 
-    pub fn remove_download(&self, id: &str, delete_files: bool) -> Result<(), EngineError> {
-        self.downloads.remove(id, delete_files)
+    pub fn remove_download_instance(
+        &self, id: &str, delete_files: bool, transfer_instance: &str, only_unfinished: bool, delete_current_file: bool,
+    ) -> Result<serde_json::Value, EngineError> {
+        self.downloads.remove_instance(id, delete_files, transfer_instance, only_unfinished, delete_current_file)
     }
 
-    /// Cancel from a download's own notification: never touches a download that has already finished.
-    pub fn cancel_download(&self, id: &str) -> Result<(), EngineError> {
-        self.downloads.cancel_unfinished(id)
+    pub fn download_again(&self, id: &str, transfer_instance: &str) -> Result<control::Admitted, EngineError> {
+        self.downloads.redownload(id, transfer_instance)
     }
 
     pub fn refresh_download_url(&self, id: &str, url: &str, options_json: &str) -> Result<(), EngineError> {

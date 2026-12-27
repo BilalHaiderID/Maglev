@@ -1912,6 +1912,8 @@ pub struct ProbeResult {
 #[derive(Debug, Clone, Serialize)]
 pub struct AddedDownload {
     pub id: String,
+    #[serde(rename = "transferInstance", skip_serializing_if = "Option::is_none")]
+    pub transfer_instance: Option<String>,
     /// Nothing was added: `id` waits for a new link and this is it. The caller gives it the link with
     /// `refresh_download_url`, which reads the network, so it can do that outside any lock it holds over an add.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -2007,6 +2009,8 @@ pub struct Downloads {
     /// The error code the next sync of a part file fails with, once.
     #[cfg(test)]
     sync_fails_test: Mutex<Option<i32>>,
+    #[cfg(test)]
+    sync_unsupported_test: AtomicBool,
     /// Held by every resume admission (torrents and link downloads) from reading free space and what the other
     /// writers still need until the outcome is written, so two resumes, or a resume and a storage clear, can't both
     /// pass against the same reading and together write past the reserve. Taken after the engine's tick lock and

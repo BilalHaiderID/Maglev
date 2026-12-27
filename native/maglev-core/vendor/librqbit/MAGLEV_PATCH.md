@@ -186,10 +186,10 @@ a live one has in-flight pieces and open writers, and closing a handle under the
       runs `update_only_files`, then for every piece in `piece_range` of a removed file clears the have bit and the piece's
       chunk bits and sets its queue bit to `selected[piece]`; recomputes `per_file_bytes` and `hns`. Returns the verified
       bytes the removed files held. Test: `chunk_tracker::tests::test_remove_files_data_clears_inside_and_boundary_pieces`.
-    - `src/torrent_state/paused.rs:45` `TorrentStatePaused::remove_files_data`: tracker first, then per file
-      `ensure_file_length(idx, 0)` (returns the blocks even if a descriptor stays open) and `remove_file` (a missing file is
-      not an error), then empty parent folders (never the torrent's own folder), then `flush(false)` of the bitfield.
-      A disk error is kept and returned after the tracker is already consistent.
+    - `src/torrent_state/paused.rs` `TorrentStatePaused::remove_files_data`: check all selected paths against their
+      storage descriptors and last known file versions before changing the chunk tracker. Recheck each path immediately
+      before unlinking it. Truncate and keep a descriptor only after the filesystem reports that it has no linked names.
+      Clean up empty parent folders and flush the bitfield. Report any disk error after the tracker is consistent.
     - `src/torrent_state/mod.rs:690` `ManagedTorrent::remove_files_data(&HashSet<usize>) -> Result<u64>`: validates indices
       (in range, not padding), computes the new include set (it may be empty: nothing selected, stored as `Some(vec![])`,
       never `None`, which would mean every file), requires `Paused`, runs the above under
@@ -589,3 +589,17 @@ An explicit recheck passes its original generation in the non-persisted
 `maglev_recheck_key` option. The same initialization hook reports whether
 the selected files verified. Only a matching staged recheck can settle
 imported files without credit. Fresh adds, moves and rollback omit the key.
+
+
+### Unfinished notification removal
+
+`Session::remove_unfinished` checks the live chunk tracker under the same
+write lock that accepts the last piece. It freezes writes only if the
+torrent is still unfinished. The managed handle blocks Resume and file
+selection changes until deletion commits or refuses. A paused torrent
+checks its saved tracker under the managed state lock. Initializing and
+errored handles refuse a notification action. An explicit removal can
+still retire them. The session reports a typed partial outcome when a
+retired torrent's files cannot be deleted.
+
+Tests live in `maglev-core/src/engine/tests.rs` under `transfer_instance`.

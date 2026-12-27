@@ -71,7 +71,9 @@ impl TorrentStorage for FilesystemStorage {
         #[cfg(windows)]
         return of.try_mark_sparse()?.pwrite_all(offset, buf);
         // MAGLEV PATCH (hunk 25): a skipped or closed file is created/opened by its path on first write.
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        return of.modify(true, |file| file.pwrite_all(offset, buf));
+        #[cfg(not(any(unix, windows)))]
         return of.lock_or_open(true)?.pwrite_all(offset, buf);
     }
 
@@ -84,7 +86,9 @@ impl TorrentStorage for FilesystemStorage {
         let of = self.opened_files.get(file_id).context("no such file")?;
         #[cfg(windows)]
         return of.try_mark_sparse()?.pwrite_all_vectored(offset, bufs);
-        #[cfg(not(windows))]
+        #[cfg(unix)]
+        return of.modify(true, |file| file.pwrite_all_vectored(offset, bufs));
+        #[cfg(not(any(unix, windows)))]
         return of.lock_or_open(true)?.pwrite_all_vectored(offset, bufs); // MAGLEV PATCH (hunk 25)
     }
 
@@ -96,15 +100,31 @@ impl TorrentStorage for FilesystemStorage {
         let f = &self.opened_files.get(file_id).context("no such file")?;
         #[cfg(windows)]
         f.try_mark_sparse()?;
-        // MAGLEV PATCH (hunk 25): never creates a file just to cut or grow it.
-        let f = f.lock_or_open(false)?;
-        // MAGLEV PATCH (hunk 26): leave a file that already has the right length alone. Every start calls this
-        // for every included file, and `set_len` stamps a new modified time even when the length does not
-        // change, so Maglev's file-health check read finished files as changed after each restart.
-        if f.metadata().map(|m| m.len() == len).unwrap_or(false) {
-            return Ok(());
-        }
-        Ok(f.set_len(len)?)
+        // Avoid a set_len call on a file that already has the right length: it changes mtime.
+        let resize = |file: &std::fs::File| {
+            if file.metadata()?.len() != len {
+                file.set_len(len)?;
+            }
+            Ok(())
+        };
+        #[cfg(unix)]
+        return f.modify(false, resize);
+        #[cfg(not(unix))]
+        return resize(&f.lock_or_open(false)?);
+    }
+
+    fn check_selected_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
+        self.opened_files
+            .get(file_id)
+            .context("no such file")?
+            .check_selected(&self.output_folder.join(filename))
+    }
+
+    fn remove_selected_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
+        self.opened_files
+            .get(file_id)
+            .context("no such file")?
+            .remove_selected(&self.output_folder.join(filename))
     }
 
     /// MAGLEV PATCH (hunk 25): see `TorrentStorage::close_file`.

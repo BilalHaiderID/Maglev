@@ -63,6 +63,8 @@ export interface StatsTag {
 
 export interface TorrentTelemetry {
   id: string;
+  /** Opaque identity of this lifetime of the transfer, carried through a removal confirmation. */
+  transferInstance?: string;
   finished?: boolean;
   name: string;
   state: TorrentState;
@@ -261,6 +263,8 @@ export type EngineErrorCode =
   | 'CANCELLED'
   | 'NETWORK'
   | 'NOT_FOUND'
+  | 'STALE_TRANSFER'
+  | 'TIMEOUT'
   | 'DISK_FULL'
   | 'PERMISSION'
   | 'FILES_MISSING'
@@ -382,8 +386,10 @@ export interface ResolveActivity {
   elapsedMs: number;
 }
 
-/** What a video-site or sign-in error says about itself, apart from its code. Never a cookie name or value. */
+/** Additional engine error facts. Never holds a cookie name or value. */
 export interface ErrorDetails {
+  /** The transfer was retired but file cleanup could not be confirmed. */
+  rowRemoved?: boolean;
   /** The site that asked for an account (`youtube.com`), after the alias table. */
   site?: string;
   /** Where the account would have come from, for `SIGN_IN_MISSING`. */
@@ -448,7 +454,6 @@ export type EngineResult<T = object> =
        * from codes). Named so the type checker finds every reader.
        */
       debugMessage: string;
-      /** Set by video-site and sign-in errors only. */
       details?: ErrorDetails;
       id?: string;
       retryAfterSecs?: number;
@@ -536,6 +541,8 @@ export interface SnapshotError {
 
 export interface Snapshot {
   id: string;
+  /** Opaque identity of this lifetime of the transfer, carried through a removal confirmation. */
+  transferInstance?: string;
   name: string;
   state: TorrentState;
   pausedBy: PausedBy | null;
@@ -641,6 +648,16 @@ export type FilePriority = 'first' | 'normal' | 'skip';
 export interface FilePriorityEntry {
   index: number;
   priority: FilePriority;
+}
+
+export interface FileRemovalEntry {
+  index: number;
+  path: string;
+}
+
+export interface FileRemovalSelection {
+  transferInstance: string;
+  files: readonly FileRemovalEntry[];
 }
 
 export interface DetailFile {
@@ -933,6 +950,8 @@ export type ExistingAnswer = 'keep' | 'again' | 'continue' | 'start_over';
 
 export interface DownloadSnapshot {
   id: string;
+  /** Opaque identity of this lifetime of the transfer, carried through a removal confirmation. */
+  transferInstance?: string;
   /** Set while the download waits for the user to decide what to do with a file already in its folder. */
   existing?: ExistingFile | null;
   /** Scheme, host and path only. Never a user name, password or query. A secret link shows its host only. */
@@ -1609,8 +1628,8 @@ export interface MaglevEngineApi {
    * Keys ("t:<id>" or "d:<id>") of rows that are removed but hidden until Undo ends. A running Start all skips them,
    * which the rows it already handed over cannot do on their own.
    */
-  setLeaving(keys: readonly string[], on: boolean): Promise<void>;
-  delete(id: string, deleteFiles: boolean): Promise<EngineResult>;
+  setLeaving(keys: readonly string[], on: boolean, transferInstance: string): Promise<void>;
+  delete(id: string, deleteFiles: boolean, transferInstance: string): Promise<EngineResult>;
   setIncludedFiles(id: string, indices: number[]): Promise<EngineResult>;
   /** Covers every file. Unknown index or all `skip` returns INVALID_SOURCE. */
   setFilePriorities(id: string, priorities: FilePriorityEntry[]): Promise<EngineResult>;
@@ -1619,7 +1638,7 @@ export interface MaglevEngineApi {
    * kept file are downloaded again. INVALID_SOURCE for an unknown index or when no included file would remain,
    * UNSUPPORTED while the torrent is moving or checking.
    */
-  removeFiles(id: string, indices: number[]): Promise<EngineResult<{ freedBytes: number }>>;
+  removeFiles(id: string, files: readonly FileRemovalEntry[], transferInstance: string): Promise<EngineResult<{ freedBytes: number }>>;
   /**
    * `tag` is a health tag, or "" to clear it. Clearing `files_missing` or `storage_unavailable`
    * runs the files check first: if files are still gone the torrent stays stopped under `files_missing`.
@@ -1635,7 +1654,7 @@ export interface MaglevEngineApi {
    * "Those files aren't in that folder." when they are not there. NOT_FOUND, INVALID_ARGUMENT, INVALID_STATE
    * (moving or checking).
    */
-  resolveFiles(id: string, action: ResolveFilesAction, indices: number[], dir: string): Promise<EngineResult>;
+  resolveFiles(id: string, action: ResolveFilesAction, indices: number[], dir: string, selection?: FileRemovalSelection): Promise<EngineResult>;
   /**
    * Continue for a torrent held for another app's files: takes them over through a folder Maglev may read and write.
    * `treeUri` is the folder the picker just gave, or null to use one allowed before. `needsFolder` asks for the picker at
@@ -1875,7 +1894,7 @@ export interface MaglevEngineApi {
    * can't be saved. Torrents and files go in first, video pages after, one at a time.
    */
   linkQueueStart(req: LinkQueueRequest): Promise<EngineResult<{ id: string }>>;
-  /** Stops the batch and removes what it added. Idempotent: a batch that is undoing or undone answers ok and does nothing. */
+  /** Stops the batch and removes what it added. Idempotent: a batch already undoing or terminal answers without starting a new removal. */
   linkQueueUndo(id: string): Promise<EngineResult<{}>>;
   /** One batch with its entries (the list from `videoWorkList` carries counts only). */
   linkQueueGet(id: string): Promise<EngineResult<{ queue: VideoQueue }>>;
@@ -1930,7 +1949,7 @@ export interface MaglevEngineApi {
    * Stops a background video job at any state (Cancel on its banner): a read is killed, and a video the job added in
    * the last 30 s is removed with its partial files. `{}` once the job is gone, or was already.
    */
-  videoWorkCancel(id: string): Promise<EngineResult<{}>>;
+  videoWorkCancel(id: string): Promise<EngineResult<{ pending?: boolean }>>;
   /** Where the account for a site stands. Never returns a cookie name or value. `SIGN_IN_BAD_SITE` for text that isn't a site. */
   signInStatus(siteOrUrl: string): Promise<EngineResult<SignInStatus>>;
   signInSites(): Promise<EngineResult<{ sites: SignInSite[]; file: CookiesFileInfo | null }>>;
@@ -1967,7 +1986,7 @@ export interface MaglevEngineApi {
   resolveExistingDownload(id: string, action: ExistingAnswer): Promise<EngineResult>;
   /** After FILE_CHANGED this restarts from zero. `held` (and `forOthers`) as for `resumeDownload`: no room, kept as Storage full. */
   retryDownload(id: string): Promise<ResumeResult>;
-  removeDownload(id: string, deleteFiles: boolean): Promise<EngineResult>;
+  removeDownload(id: string, deleteFiles: boolean, transferInstance: string): Promise<EngineResult>;
   /** Allows the download's host and pins its addresses. Does not retry: call `retryDownload` next. NOT_FOUND, INVALID_STATE (not LAN_ADDRESS), NETWORK (host does not resolve). */
   allowLanHost(id: string): Promise<EngineResult>;
   /** Opens a finished download in another app. NO_APP when none can open it; PERMISSION when Maglev can't read the folder it is in. An APK goes to the system installer, which asks about "Install unknown apps" itself. */
@@ -2015,7 +2034,8 @@ export interface MaglevEngineApi {
   debridCheck(service: DebridService, source: string): Promise<EngineResult<DebridCheck>>;
   /** Sends a magnet link to a service. DUPLICATE (with `id`) when that torrent is already a job. */
   addDebridTorrent(source: string, options: AddDebridOptions): Promise<EngineResult<{ jobId: string }>>;
-  debridJobAction(jobId: string, action: DebridJobAction): Promise<EngineResult<{ magnet?: string }>>;
+  /** Cancel requires the original instances of the job's displayed link downloads. */
+  debridJobAction(jobId: string, action: DebridJobAction, childInstances?: Record<string, string> | null): Promise<EngineResult<{ magnet?: string; childrenUnconfirmed?: boolean; finishedChildren?: string[] }>>;
   /** `'all'` or the keys of the files to take. */
   debridChooseFiles(jobId: string, files: 'all' | string[]): Promise<EngineResult>;
   /** Gives up on the service for this job and starts the torrent engine on the same source. */
@@ -2242,6 +2262,8 @@ export interface VideoQueueEntry {
   trackNumber?: number | null;
   totalTracks?: number | null;
   result: VideoQueueEntryResult;
+  /** Undo did not confirm removal of the original transfer and its files. */
+  undoUnconfirmed?: boolean;
   /** The read's error code, set with `failed`. */
   code?: string | null;
   /** The site that asked for an account (`details.site`), set with a sign-in code. */
@@ -2257,7 +2279,9 @@ export interface VideoQueue {
   id: string;
   title: string;
   pageUrl: string;
-  state: 'running' | 'stopped' | 'full' | 'done' | 'waitingNetwork' | 'undoing' | 'undone' | 'paused';
+  state: 'running' | 'stopped' | 'full' | 'done' | 'waitingNetwork' | 'undoing' | 'undone' | 'undoIncomplete' | 'paused';
+  /** Incomplete Undo can retry only the same saved transfers that had a transient failure. */
+  undoRetryable?: boolean;
   /** True for an Add multiple links batch. Absent or false for a playlist queue. */
   batch?: boolean;
   /** Epoch ms when a batch was written. Transfers offers Undo until this plus the undo window. */

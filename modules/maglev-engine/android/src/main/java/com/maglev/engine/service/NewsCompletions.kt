@@ -229,16 +229,19 @@ internal class CopyOwners {
         /** Waits for the reservation to be removed. Call outside the host and copy locks. */
         internal suspend fun awaitRelease() = released.await()
 
-        internal fun signalRelease() {
-            // The caller can still hold host locks. Resume even unconfined waiters off that thread.
-            Dispatchers.Default.dispatch(EmptyCoroutineContext) { released.complete(Unit) }
-        }
+        internal fun signalRelease() = released.releaseWaiters()
     }
 
     private var epoch = Any()
     private val cleanups = mutableSetOf<Cleanup>()
-    internal val pendingRemovals = mutableSetOf<RemovalRequest>()
-    private val starting = mutableMapOf<Any, Set<String>>()
+    // Register on the bridge thread, independently of row admission and its disk I/O.
+    private val pendingRemovals = mutableSetOf<RemovalRequest>()
+    private class Starting(val targets: Set<String>) {
+        val finished = CompletableDeferred<Unit>()
+    }
+
+    private val starting = mutableSetOf<Starting>()
+    private val changingFiles = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     private val active = java.util.concurrent.ConcurrentHashMap<String, Work>()
 
     // These reads also run during a receipt poll. Never take the marker lock under the receipt lock.
@@ -255,23 +258,48 @@ internal class CopyOwners {
     @Synchronized
     fun reserveCleanup(poll: Any?, targets: Set<String>, awaitWork: String? = null): Cleanup? {
         if ((poll != null && epoch !== poll) || cleanups.any { overlaps(it.targets, targets) } ||
-            starting.values.any { overlaps(it, targets) } ||
+            starting.any { overlaps(it.targets, targets) } ||
             active.values.any { it.key != awaitWork && overlaps(it.targets, targets) }) return null
         return Cleanup(targets, awaitWork?.let(active::get)).also { cleanups.add(it) }
+    }
+
+    fun registerRemoval(
+        key: String, waitMs: Long = 15_000, nanoTime: () -> Long = System::nanoTime,
+    ): RemovalRequest = synchronized(pendingRemovals) {
+        RemovalRequest(key, waitMs, nanoTime).also { pendingRemovals.add(it) }
+    }
+
+    fun forgetRemoval(request: RemovalRequest) {
+        synchronized(pendingRemovals) { pendingRemovals.remove(request) }
     }
 
     /** Arm the wait under the same lock that refused this reservation. */
     @Synchronized
     fun reserveRemoval(request: RemovalRequest?, targets: Set<String>, key: String): Cleanup? {
-        if (request != null && (request.retired || request.key != key)) return null
+        if (request != null && !request.canAttempt(key)) return null
         val lease = reserveCleanup(null, targets, awaitWork = key)
         if (lease == null && request != null) {
             val cleanup = cleanups.firstOrNull { overlaps(it.targets, targets) }
             val work = active.values.firstOrNull { it.key != key && overlaps(it.targets, targets) }
             if (cleanup != null) request.waitFor = { cleanup.awaitRelease() }
             else if (work != null) request.waitFor = { work.finished.await() }
+            else starting.firstOrNull { overlaps(it.targets, targets) }?.let { start ->
+                request.waitFor = { start.finished.await() }
+            }
         }
         return lease
+    }
+
+    /** File recovery and removal share the same per-download exclusion. */
+    fun beginFileChange(id: String, request: RemovalRequest? = null): CompletableDeferred<Unit>? {
+        val change = CompletableDeferred<Unit>()
+        val blocker = changingFiles.putIfAbsent(id, change) ?: return change
+        if (request != null) request.waitFor = { blocker.await() }
+        return null
+    }
+
+    fun endFileChange(id: String, change: CompletableDeferred<Unit>) {
+        if (changingFiles.remove(id, change)) change.releaseWaiters()
     }
 
     @Synchronized
@@ -294,7 +322,7 @@ internal class CopyOwners {
         val writer = synchronized(this) {
             if (cleanups.any { overlaps(it.targets, targets) }) return null
             epoch = Any()
-            Any().also { starting[it] = targets }
+            Starting(targets).also { starting.add(it) }
         }
         return try {
             start()
@@ -304,6 +332,7 @@ internal class CopyOwners {
                 // A poll can have captured the old state while JNI was still dispatching.
                 epoch = Any()
             }
+            writer.finished.releaseWaiters()
         }
     }
 
@@ -360,7 +389,9 @@ internal class CopyOwners {
 
     @Synchronized fun retire(key: String, delete: Boolean, clear: () -> Unit) {
         epoch = Any()
-        pendingRemovals.forEach { if (it.key == key) it.retired = true }
+        synchronized(pendingRemovals) {
+            pendingRemovals.forEach { if (it.key == key) it.retired = true }
+        }
         active[key]?.let {
             if (!it.retired) it.deleteTarget = delete
             it.retired = true
@@ -371,6 +402,11 @@ internal class CopyOwners {
     @Synchronized fun finish(work: Work) {
         active.remove(work.key, work)
         cleanups.filter { it.complete && it.work === work }.forEach(::releaseCleanup)
-        Dispatchers.Default.dispatch(EmptyCoroutineContext) { work.finished.complete(Unit) }
+        work.finished.releaseWaiters()
     }
+}
+
+private fun CompletableDeferred<Unit>.releaseWaiters() {
+    // The owner can still hold host locks. Resume even unconfined waiters off that thread.
+    Dispatchers.Default.dispatch(EmptyCoroutineContext) { complete(Unit) }
 }
