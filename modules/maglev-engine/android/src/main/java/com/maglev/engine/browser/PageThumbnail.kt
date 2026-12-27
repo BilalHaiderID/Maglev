@@ -39,7 +39,8 @@ internal class PageThumbnail(
 
     /** Stop a picture that is still to come. The one already kept stays. */
     fun cancel() {
-        copied = ""
+        // A card has no size yet when it appears, so nothing counts as shown until the list has asked for its picture.
+        if (requested.isNotEmpty()) copied = ""
         stop()
     }
 
@@ -52,6 +53,7 @@ internal class PageThumbnail(
     /** Stop, and drop the picture kept for this tab: its page is no longer the one that was drawn. */
     fun discard() {
         drawn = ""
+        copied = ""
         discards++
         cancel()
         forget()
@@ -120,6 +122,7 @@ internal class PageThumbnail(
     /** The tab is about to be paused. A picture the tab list has, or one from a moment ago, still shows how it was left. */
     fun leave(view: WebView, document: String) {
         if (document.isNotEmpty() && requested == document && drawn == document) return
+        copied = ""
         cancel()
         if (!fresh(document)) draw(view, document)
     }
