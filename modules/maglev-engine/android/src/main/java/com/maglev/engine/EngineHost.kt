@@ -80,6 +80,7 @@ import com.maglev.engine.storage.StreamMuxer
 import com.maglev.engine.util.Json
 import com.maglev.engine.util.OwnNetwork
 import com.maglev.engine.util.TorrentFetcher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
@@ -6974,15 +6975,15 @@ object EngineHost {
         val c = requireCtx() ?: return Json.failure("ENGINE_UNAVAILABLE", "Module is not attached")
         val ids = ShareSelection.uniqueKeys(files) { (it["id"] as? String)?.takeIf(String::isNotBlank) }
             ?: return invalidShareSelection()
-        val held = ArrayList<String>(ids.size)
+        val held = ArrayList<Pair<String, CompletableDeferred<Unit>>>(ids.size)
         return try {
             for (id in ids) {
-                if (!changingFile.add(id)) return unavailableShareSelection()
-                held.add(id)
+                val change = copying.beginFileChange(id) ?: return unavailableShareSelection()
+                held.add(id to change)
             }
             shareDownloadsOwned(c, ids, files)
         } finally {
-            held.forEach { changingFile.remove(it) }
+            held.forEach { (id, change) -> copying.endFileChange(id, change) }
         }
     }
 

@@ -232,6 +232,8 @@ check('cleanup targets block overlapping writers and cover nested files and opaq
   /a\.startsWith\("opaque:"\) && \(b\.startsWith\("opaque:"\) \|\| b\.startsWith\("file:"\)\)/.test(owners) &&
   /b\.startsWith\("opaque:"\) && a\.startsWith\("file:"\)/.test(owners) &&
   /uri\.authority\?\.let \{ add\("opaque:\$it"\) } \?: add\("\*"\)/.test(host));
+check('sharing selected downloads holds the same file changes as removal and releases partial selections',
+  /fun shareDownloads\([\s\S]*?try \{\s*for \(id in ids\) \{\s*val change = copying\.beginFileChange\(id\) \?: return unavailableShareSelection\(\)\s*held\.add\(id to change\)\s*\}\s*shareDownloadsOwned\(c, ids, files\)\s*\} finally \{\s*held\.forEach \{ \(id, change\) -> copying\.endFileChange\(id, change\) \}/.test(host));
 check('staged link cleanup reserves its targets before freeing and releases them on every exit',
   /reservation = copying\.reserveCleanup\(copyPoll, copyTargets\(folder, tree\.toString\(\)\) \+ "row:\$key", awaitWork = key\)\s*\?: return[\s\S]*?StorageManager\.copiedUri\(c, key\) != doc[\s\S]*?StorageManager\.freeStagedDownload\([\s\S]*?finally \{\s*reservation\?\.let\(copying::finishCleanup\)\s*copying\.endFileChange\(id, change\)/.test(host));
 check('a late claim rechecks the durable receipt before starting another copy',
