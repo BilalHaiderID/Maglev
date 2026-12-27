@@ -15,6 +15,7 @@ import com.maglev.engine.browser.PrivateProfiles
 import com.maglev.engine.share.LinkSignIn
 import com.maglev.engine.browser.HistoryWipe
 import com.maglev.engine.browser.MaglevBrowserView
+import com.maglev.engine.browser.SiteIcons
 import com.maglev.engine.browser.StreamLinkRefresh
 import com.maglev.engine.browser.TabStates
 import com.maglev.engine.browser.WebViewSupport
@@ -225,7 +226,12 @@ class MaglevEngineModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("MaglevEngine")
 
-        Events("onTelemetry", "onTorrentCompleted", "onNotificationAction", "onStorageStatus", "onFilesLeft", "onUpdateProgress", "onUpdateResult", "onBlocksChanged", "onNetworkChanged", "onFilterStatus", "onWebViewChanged", "onPasswordsChanged", "onPasswordOffer")
+        Events("onTelemetry", "onTorrentCompleted", "onNotificationAction", "onStorageStatus", "onFilesLeft", "onUpdateProgress", "onUpdateResult", "onBlocksChanged", "onNetworkChanged", "onFilterStatus", "onSiteIconsChanged", "onWebViewChanged", "onPasswordsChanged", "onPasswordOffer")
+
+        OnStartObserving("onSiteIconsChanged") {
+            SiteIcons.listener = { cleared -> sendEvent("onSiteIconsChanged", mapOf("cleared" to cleared)) }
+        }
+        OnStopObserving("onSiteIconsChanged") { SiteIcons.listener = null }
 
         // Network changes are pushed only while JS listens for them.
         OnStartObserving("onNetworkChanged") {
@@ -269,6 +275,7 @@ class MaglevEngineModule : Module() {
             context?.let { AppIconManager.applyPending(it) }
             EngineHost.emitter = null
             FilterStore.listener = null
+            SiteIcons.listener = null
             Passwords.emitter = null
             WebViewSupport.settledListener = null
             pendingPick?.resolve(mapOf("ok" to true, "cancelled" to true))
@@ -1034,8 +1041,29 @@ class MaglevEngineModule : Module() {
             if (c == null) {
                 promise.resolve(emptyMap<String, String>())
             } else {
-                com.maglev.engine.browser.SiteIcons.io.execute {
-                    promise.resolve(runCatching { com.maglev.engine.browser.SiteIcons.sync(c, bookmarks, frequent) }.getOrDefault(emptyMap()))
+                SiteIcons.io.execute {
+                    promise.resolve(runCatching { SiteIcons.sync(c, bookmarks, frequent) }.getOrDefault(emptyMap()))
+                }
+            }
+        }
+        AsyncFunction("pruneSiteIcons") { bookmarks: List<String>, frequent: List<String>?, promise: Promise ->
+            val c = context
+            if (c == null) {
+                promise.resolve(null)
+            } else {
+                SiteIcons.io.execute {
+                    runCatching { SiteIcons.pruneSaved(c, bookmarks, frequent) }
+                    promise.resolve(null)
+                }
+            }
+        }
+        AsyncFunction("getPageIcons") { hosts: List<String>, promise: Promise ->
+            val c = context
+            if (c == null) {
+                promise.resolve(emptyMap<String, String>())
+            } else {
+                SiteIcons.io.execute {
+                    promise.resolve(runCatching { SiteIcons.pageIcons(c, hosts) }.getOrDefault(emptyMap()))
                 }
             }
         }
@@ -1044,8 +1072,8 @@ class MaglevEngineModule : Module() {
             if (c == null) {
                 promise.resolve(null)
             } else {
-                com.maglev.engine.browser.SiteIcons.io.execute {
-                    runCatching { com.maglev.engine.browser.SiteIcons.clear(c) }
+                SiteIcons.io.execute {
+                    runCatching { SiteIcons.clear(c) }
                     promise.resolve(null)
                 }
             }
@@ -1104,6 +1132,7 @@ class MaglevEngineModule : Module() {
             Prop("redirectAllowPairs") { view: MaglevBrowserView, pairs: List<List<String>> -> view.setRedirectAllowPairs(pairs) }
             Prop("allImages") { view: MaglevBrowserView, value: Boolean -> view.setAllImages(value) }
             Prop("textZoom") { view: MaglevBrowserView, value: Int -> view.setTextZoom(value) }
+            Prop("showSiteIcons") { view: MaglevBrowserView, value: Boolean -> view.showSiteIcons = value }
             Prop("mediaInspection") { view: MaglevBrowserView, value: Boolean -> view.mediaInspection = value }
             Prop("privateMode") { view: MaglevBrowserView, value: Boolean -> view.setPrivateMode(value) }
             Prop("pullToRefresh") { view: MaglevBrowserView, value: Boolean -> view.setPullToRefresh(value) }

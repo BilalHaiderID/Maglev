@@ -250,6 +250,9 @@ test-sources-books|search|Gutenberg and LibriVox providers.
 test-sources-feeds|search,feeds|ShowRSS, DistroWatch and the trusted-uploader filter.
 test-sources-anime-adult-games|search|acgrip and u3c3 providers.
 test-ux-027|updates,ui|Add torrent hands a plain web link to Add a link, which runs Get info once.
+test-browser-tab-icons|browser|Tab icons use only icons already received from ordinary pages.
+test-browser-tab-rows|browser|Tabs, groups and history show site icons with a local fallback.
+test-browser-group-strip|browser|Optional tab icons, selection, closing and scrolling in a group.
 test-browser-tabs-native|browser,engine|Browser tabs, link menu, pop-ups and redirects in the Kotlin source.
 test-sort-classifier|engine,downloads|File-type classifier and sortPreview contract and vectors match the Rust table.
 `.trim().split('\n').reduce((m, l) => {

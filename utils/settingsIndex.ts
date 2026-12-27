@@ -2713,6 +2713,14 @@ const ALL_SETTINGS: SettingEntry[] = [
     ["file icon", "file type", "icon", "icons", "media", "video", "audio", "kind of file", "transfers", "downloads"],
   ),
   e(
+    "browser-group-tab-icons",
+    "Site icons",
+    "browser-general",
+    "Browser · General",
+    ["tab groups", "tab icons", "favicon", "favicons", "bookmarks", "history", "frequent sites", "start page", "bottom bar", "strip", "switch tabs", "close tab"],
+    "Tabs",
+  ),
+  e(
     "browser-links-in-group",
     "Open links in this group",
     "browser-general",
