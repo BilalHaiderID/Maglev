@@ -410,6 +410,12 @@ The open tab switcher reads normal tabs in one batch for the list and its group 
 | `onSiteIconsChanged` | Kotlin event | `{ cleared: boolean }` without addresses or image data. Visible lists refresh after a changed icon or drop their icons and ignore outstanding results after clearing. |
 | `clearSiteIcons()` | Kotlin (`AsyncFunction`) | Deletes every icon and forgets the ones in memory. Called with Clear browsing data and clearing all history. "Clear history when I close Maglev" removes the start-page icons natively. |
 
+### Browser tab thumbnails
+
+The optional `MaglevBrowserView.previewDocument` prop names the document requested by the foreground tab overview. Empty or absent cancels the request. `TabThumbnailView.documentId` uses the same native document identifier on the card. Only the exact live WebView can supply its picture. Unknown documents, sign-in and private pages, unsafe inputs and unsupported WebViews show the ordinary card fallback. Site icons is independent.
+
+The [thumbnail model](../specs/tab-thumbnails/) covers late results and disposal. A document-start script in an isolated world checks for sensitive elements only on request and watches for changes during capture. It reports decisions, never page text. A small software canvas reads the rendered WebView alone. Pictures stay in native memory while the overview is open. Nothing goes to JS, disk, logs, backups or a network service. The checks reduce exposure but cannot determine the meaning of arbitrary text or images on the web.
+
 ### Browser filter lists
 
 The browser's ad blocker: Brave's adblock-rust in Rust, the lists and the update pipeline in Kotlin (`browser/filters/FilterStore.kt`), the screens in TS. The design is [designs/filter-engine.md](designs/filter-engine.md) and the states are [specs/filter-lists/](../specs/filter-lists/). All four calls are in `modules/maglev-engine/src/MaglevBrowser.tsx` and resolve an envelope; they never reject.

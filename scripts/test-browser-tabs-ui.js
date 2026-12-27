@@ -18,6 +18,7 @@ const store = read('utils/browser/tabStore.ts');
 const shared = read('utils/browser/tabData.ts');
 const opener = read('utils/browser/openBrowser.ts');
 const sw = read('components/browser/TabSwitcher.tsx');
+const preview = read('components/browser/TabPreviewCard.tsx');
 const menu = read('components/browser/LinkMenu.tsx');
 const card = read('components/browser/PopupCard.tsx');
 const set = read('app/settings/browser-blocking.tsx');
@@ -87,8 +88,8 @@ check('the tab button is a 44 px target', /tabButton: \{ width: (44|touch\.min),
 
 console.log('switcher');
 check('newest first, a group as one card, through switcherEntries', /entries=\{switcherEntries\(tabsState\)\}/.test(scr));
-check('rows show title (host or New tab fallback), host and a close X', /browserTabs\.switcher\.blankTitle/.test(sw) && /hostOf\(t\.url\)/.test(sw) && /icon="close"/.test(sw));
-check('the X says Close {title}', /browserTabs\.switcher\.closeTabLabel\(title\)/.test(sw));
+check('rows show title (host or New tab fallback), host and a close X', /browserTabs\.switcher\.blankTitle/.test(preview) && /hostOf\(tab\.url\)/.test(preview) && /icon="close"/.test(preview));
+check('the X says Close {title}', /browserTabs\.switcher\.closeTabLabel\(title\)/.test(preview) && /<TabPreviewCard/.test(sw));
 check('the active row is highlighted', /rowActive/.test(sw) && /item\.id === activeId/.test(sw));
 check('the header has New tab and a menu with Close all tabs', /browserTabs\.switcher\.newTab/.test(sw) && /browserTabs\.switcher\.menuLabel/.test(sw) && /browserTabs\.switcher\.closeAll/.test(sw));
 check('closing one or all offers Undo for 5 s', /UNDO_MS = 5000/.test(scr) && /browserTabs\.closedTab/.test(scr) && /browserTabs\.closedAll/.test(scr) && /actionLabel: browserTabs\.undo/.test(scr) && /tabs\.undo\(u\)/.test(scr));

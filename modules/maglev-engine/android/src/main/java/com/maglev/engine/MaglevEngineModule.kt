@@ -17,6 +17,7 @@ import com.maglev.engine.browser.HistoryWipe
 import com.maglev.engine.browser.MaglevBrowserView
 import com.maglev.engine.browser.SiteIcons
 import com.maglev.engine.browser.StreamLinkRefresh
+import com.maglev.engine.browser.TabThumbnailView
 import com.maglev.engine.browser.TabStates
 import com.maglev.engine.browser.WebViewSupport
 import com.maglev.engine.debrid.debridFunctions
@@ -303,6 +304,7 @@ class MaglevEngineModule : Module() {
         // The launcher icon switch waits until the app is out of sight.
         OnActivityEntersBackground {
             AppUpdater.inForeground = false
+            MaglevBrowserView.hideThumbnails()
             Passwords.front(false)
             EngineHost.onBackground()
             FilterStore.leftScreen()
@@ -1105,6 +1107,7 @@ class MaglevEngineModule : Module() {
         // Forget every saved page state (history cleared).
         AsyncFunction("clearTabStates") { promise: Promise ->
             TabStates.clear()
+            MaglevBrowserView.hideThumbnails()
             promise.resolve(null)
         }
     }
@@ -1120,6 +1123,7 @@ class MaglevEngineModule : Module() {
             Prop("url") { view: MaglevBrowserView, url: String -> view.setUrl(url) }
             Prop("urlSource") { view: MaglevBrowserView, source: String -> view.setUrlSource(source) }
             Prop("referrer") { view: MaglevBrowserView, value: String? -> view.setReferrer(value) }
+            Prop("previewDocument") { view: MaglevBrowserView, id: String? -> view.previewDocument = id.orEmpty() }
             Prop("tabId") { view: MaglevBrowserView, id: String -> view.setTabId(id) }
             Prop("adBlock") { view: MaglevBrowserView, enabled: Boolean -> view.setAdBlock(enabled) }
             Prop("allowAdsHosts") { view: MaglevBrowserView, hosts: List<String> -> view.setAllowAdsHosts(hosts) }
@@ -1177,6 +1181,9 @@ class MaglevEngineModule : Module() {
 
             OnViewDidUpdateProps { view: MaglevBrowserView -> view.applyProps() }
             OnViewDestroys { view: MaglevBrowserView -> view.destroyBrowser() }
+        }
+        View(TabThumbnailView::class) {
+            Prop("documentId") { view: TabThumbnailView, id: String? -> view.documentId = id.orEmpty() }
         }
     }
 

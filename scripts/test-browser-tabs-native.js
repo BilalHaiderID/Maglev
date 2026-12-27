@@ -127,4 +127,70 @@ for (const c of ['followRedirect', 'openApp']) check(`AsyncFunction ${c}`, new R
 check('popupAllowHosts and popupBlockHosts matched by suffix (PopupRules.hostListed)', /h\.endsWith\(".\$n"\)/.test(host) && /hostListed\(host, popupAllowHosts\)/.test(view) && /hostListed\(host, popupBlockHosts\)/.test(view));
 
 if (failed) { console.error(`\n${failed} check(s) failed`); process.exit(1); }
+
+
+// Run the same isolated-world script Android installs. A page never supplies a positive decision itself.
+{
+  const assert = require('node:assert/strict');
+  const probe = read(`${base}/browser/PreviewProbe.kt`).split('"""')[1];
+  const exercise = (override = {}) => {
+    const sent = [];
+    const bridge = { postMessage: msg => sent.push(msg) };
+    const listeners = {};
+    const document = { readyState: 'complete', body: {}, title: 'Article', getElementsByTagName: () => [], querySelector: () => null,
+      addEventListener: (name, fn) => listeners[name] = fn };
+    let mutate;
+    const window = { addEventListener: (name, fn) => listeners[name] = fn };
+    window.top = window;
+    const location = { protocol: 'https:', href: 'https://example.org/article' };
+    const ctx = { document, window, location, MaglevPreview: bridge, localStorage: { length: 0 }, sessionStorage: { length: 0 },
+      MutationObserver: class { constructor(fn) { mutate = fn; } disconnect() {} observe() {} }, ...override };
+    require('node:vm').runInNewContext(probe, ctx);
+    const ask = cmd => bridge.onmessage({ data: cmd + ':7:' + location.href });
+    return { sent, document, ask, change: () => mutate(), listeners };
+  };
+  const safe = exercise();
+  safe.ask('check');
+  safe.ask('verify');
+  assert.deepEqual(safe.sent, ['ready', 'allow:7', 'verified:7']);
+  safe.change();
+  assert.equal(safe.sent.at(-1), 'drop:7');
+  const sensitive = exercise();
+  sensitive.document.querySelector = selector => selector.includes('input') ? {} : null;
+  sensitive.ask('check');
+  assert(!sensitive.sent.includes('allow:7'));
+  const after = exercise();
+  after.ask('check');
+  after.document.title = 'Account settings';
+  after.ask('verify');
+  assert(!after.sent.includes('verified:7'));
+  for (const element of [{localName: 'payment-panel'}, {localName: 'div', shadowRoot: {}}]) {
+    const host = exercise();
+    host.document.getElementsByTagName = () => [element];
+    host.ask('check');
+    assert(!host.sent.includes('allow:7'), 'shadow content is unknown');
+  }
+  const stored = exercise({ localStorage: { length: 1 } });
+  stored.ask('check');
+  assert(!stored.sent.includes('allow:7'));
+  const capture = read(`${base}/browser/PageThumbnail.kt`);
+  assert(!/PixelCopy|Base64|FileOutputStream|\.compress\(|Log\.|loadUrl|evaluateJavascript/.test(capture));
+  assert(capture.includes('postVisualStateCallback') && capture.includes('view.draw('));
+  assert(capture.includes('JS_INJECTION_IN_FRAME_AND_WORLD'));
+  assert(capture.includes('sender !== installed') && capture.includes('postDelayed'));
+  assert(view.includes('owner === previewOwner') && view.includes('owner.started') &&
+    view.includes('previewOwner = navigation?.takeIf') && view.includes('!request.isRedirect') &&
+    view.includes('request.requestHeaders?.keys?.none') && view.includes('HttpAuthRules.sameAddress(view.url, mainRequestUrl)'));
+  assert(capture.includes('installed?.let { current(it, generation) }'));
+  assert(/onRenderProcessGone[\s\S]{1,170}thumbnail.refuse\(\)[\s\S]{1,85}recreateAfterCrash/.test(view));
+  assert(view.includes('TabThumbnailView.wanted('));
+  assert(mod.includes('View(TabThumbnailView::class)') && mod.includes('Prop("previewDocument")'));
+  assert(view.includes('!fromPrivate()') && view.includes('thumbnail.cancel()'));
+}
+
+const card = read(`${base}/browser/TabThumbnailView.kt`);
+check('only mounted card views subscribe to memory cleanup',
+  card.includes('registerComponentCallbacks') && card.includes('unregisterComponentCallbacks') &&
+  /onTrimMemory[^{\n]*MaglevBrowserView.hideThumbnails/.test(card));
+if (failed) process.exit(1);
 console.log('\nall browser tabs native checks passed');

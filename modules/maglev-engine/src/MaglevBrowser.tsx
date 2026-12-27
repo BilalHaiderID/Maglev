@@ -226,6 +226,7 @@ export type MaglevBrowserProps = {
   /** Private browsing: the page cache is bypassed while true. */
   privateMode?: boolean;
   mediaInspection?: boolean;
+  previewDocument?: string;
   showSiteIcons?: boolean;
   /** Pull down at the top of a page to reload it. Default true. */
   pullToRefresh?: boolean;
@@ -339,6 +340,7 @@ type NativeProps = {
   textZoom?: number;
   privateMode?: boolean;
   mediaInspection?: boolean;
+  previewDocument?: string;
   showSiteIcons?: boolean;
   pullToRefresh?: boolean;
   blockThirdPartyCookies?: boolean;
@@ -385,6 +387,14 @@ const browserAvailable: boolean = Native != null;
 
 const NativeBrowser: React.ComponentType<NativeProps & React.RefAttributes<MaglevBrowserRef>> | null =
   browserAvailable ? requireNativeViewManager<NativeProps>('MaglevEngine', 'MaglevBrowserView') : null;
+
+type ThumbnailProps = { documentId: string; style?: StyleProp<ViewStyle> };
+const NativeThumbnail = browserAvailable ? requireNativeViewManager<ThumbnailProps>('MaglevEngine', 'TabThumbnailView') : null;
+
+/** The native card is transparent until the owning live WebView accepts this document. */
+export function TabThumbnail({ documentId }: Pick<ThumbnailProps, 'documentId'>) {
+  return NativeThumbnail && documentId ? <NativeThumbnail documentId={documentId} style={StyleSheet.absoluteFill} /> : null;
+}
 
 const NOT_AVAILABLE = "The browser isn't available in this build.";
 /** The screens show their own copy first (constants/copy.ts `noWebView`); this is the last guard. */

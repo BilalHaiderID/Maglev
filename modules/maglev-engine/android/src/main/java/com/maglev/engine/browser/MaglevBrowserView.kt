@@ -413,6 +413,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         set(value) {
             if (field == value) return
             field = value
+            if (!value) thumbnail.cancel()
             syncInspections()
         }
     // A reply proxy addresses only the isolated script in the frame that requested it.
@@ -544,6 +545,40 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     private var darkPages = false
     // Maglev's resolved look. The WebView reads dark or light from its own theme, so it is built with this one, not the phone's.
     private var appDark = false
+
+    internal var previewDocument = ""
+    private var challenged = false
+    @Volatile private var previewOwner: MainRequests.Navigation? = null
+    private val thumbnail = PageThumbnail(::requestThumbnail) { view, document ->
+        !destroyed && view === webView && tabId.isNotEmpty() && AppUpdater.inForeground &&
+            document == previewDocument && document == documentId && TabThumbnailView.wanted(document) &&
+            mediaInspection && !fromPrivate() &&
+            privateSession == null && documentSession == null && !privateRefused && !pageForgotten &&
+            pageCommitted && loadedOnce && !loading && !navigationPending && !loadFailed && sslRefusedUrl == null &&
+            mainRequestGet && !challenged && pendingAuth == null && customView == null &&
+            view.progress == 100 && view.url == docUrl && HttpAuthRules.sameAddress(view.url, mainRequestUrl) &&
+            synchronized(tracker) {
+                val owner = mainRequests.current
+                owner != null && owner === previewOwner && owner.started &&
+                    owner.address == view.url?.let(FoundClassifier::navigationAddress)
+            } &&
+            appContext.currentActivity?.window?.attributes?.flags?.and(android.view.WindowManager.LayoutParams.FLAG_SECURE) == 0
+    }
+
+    private fun requestThumbnail() {
+        if (!destroyed) thumbnail.request(webView, previewDocument)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) thumbnail.cancel() else requestThumbnail()
+    }
+
+    override fun onDetachedFromWindow() {
+        thumbnail.cancel()
+        super.onDetachedFromWindow()
+    }
+
     // Safety: a reload that never reports loaded ends after PULL_SAFETY_MS.
     private val reloadSafety = Runnable { if (!destroyed) endReload() }
 
@@ -606,6 +641,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     /** The tab id, read before the first load to find a saved page state (TabStates). */
     fun setTabId(value: String) {
         if (tabId != value) cancelHttpAuth()
+        if (tabId != value) thumbnail.cancel()
         tabId = value
     }
 
@@ -765,12 +801,14 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             pageCallbacks.begin(url)
             mainRequests.expect(url)
         }
+        thumbnail.cancel()
         siteCookies.begin(url)
         archiveHandoff.clear()
     }
 
     /** Never let a queued rewrite or HTTP fallback replace a newer user navigation. */
     private fun postNavigation(url: String, load: () -> Unit) {
+        thumbnail.cancel()
         archiveHandoff.clear()
         pageCallbacks.begin(url)
         val generation = pageCallbacks.generation
@@ -844,6 +882,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
      */
     fun setPrivateMode(value: Boolean) {
         if (value == privateMode) return
+        thumbnail.refuse()
         cancelHttpAuth()
         // Drop what a private page counted before the flag flips, so nothing from it can reach the log afterwards.
         if (privateMode) clearBlockedTally()
@@ -1076,6 +1115,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
     /** Forget this site's localStorage and sessionStorage (main frame only). The screen reloads afterwards. */
     fun clearSiteStorage() {
+        thumbnail.cancel()
         if (destroyed || webView.url == null) return
         webView.evaluateJavascript("try{localStorage.clear();sessionStorage.clear()}catch(e){}", null)
     }
@@ -1219,6 +1259,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     fun applyProps() {
         if (destroyed) return
         enableSiteIconsIfAllowed()
+        requestThumbnail()
         val u = pendingUrl ?: return
         pendingUrl = null
         // A woken tab takes back its history and scroll position instead of loading the url again.
@@ -1289,6 +1330,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
      * its page: the next address typed in the tab would otherwise bring the failed page back instead of loading.
      */
     fun forgetPage() {
+        thumbnail.cancel()
         cancelHttpAuth()
         passwordPage.gone()
         archiveHandoff.clear()
@@ -1685,12 +1727,14 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     }
 
     fun clearData(cookies: Boolean, cache: Boolean) {
+        thumbnail.cancel()
         if (destroyed) return
         BrowserData.clear(context, webView, cookies, cache) { }
     }
 
     /** Forgets this screen's back/forward list (history is cleared from the history screen's side too). Main thread. */
     fun clearHistoryList() {
+        thumbnail.cancel()
         archiveHandoff.clear()
         if (destroyed) return
         historyMode.clear()
@@ -1699,6 +1743,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
     /** Called by React Native when the view is dropped (OnViewDestroys). */
     fun destroyBrowser() {
+        thumbnail.cancel()
         if (destroyed) {
             // A view with no WebView that React drops must not be filled again by a later load.
             noWebView = false
@@ -1823,6 +1868,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
             override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
                 val base = super.onCreateInputConnection(outAttrs) ?: return null
+                if (outAttrs.inputType != InputType.TYPE_NULL) thumbnail.refuse()
                 // No script of Maglev's is in a page the phone's app is in charge of. WebView names a password box here itself.
                 // https://chromium.googlesource.com/chromium/src/+/refs/heads/main/content/public/android/java/src/org/chromium/content/browser/input/ImeUtils.java
                 val password = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
@@ -1889,6 +1935,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         cosmetic.install(w)
         installStreamSniff(w)
         installFrameScan(w)
+        thumbnail.install(w)
         applyGpcScript(w)
         installFileHook(w)
         passwordLink.sync(w, whoIsInCharge() == InCharge.MAGLEV)
@@ -1925,6 +1972,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
     private fun tearDown(w: WebView) {
         cancelHttpAuth()
+        thumbnail.detach()
         passwordPage.gone()
         archiveHandoff.clear()
         saving?.pageGone()
@@ -1999,6 +2047,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         redirectInFlight = false
         navigationUrl = null
         mainRequestUrl = null
+        previewOwner = null
         pageCallbacks.begin(null)
         history.clear()
         historyMode.clear()
@@ -2111,6 +2160,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     // region Page state
 
     private fun newNonce(): String {
+        thumbnail.cancel()
         inspections.clear()
         declarations.clear()
         playing.clear()
@@ -3258,6 +3308,10 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
     private fun browserClient() = object : WebViewClient() {
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String?) {
+            if (currentView(view)) {
+                challenged = true
+                thumbnail.refuse()
+            }
             // Android supplies a host and realm, but no URL. Only handle the current top-level
             // navigation, never a different site's challenge inside a page or a hidden tab.
             val url = mainRequestUrl
@@ -3315,6 +3369,11 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
                 historyMode.request(url, request.method, historyOwner)
                 mainRequestUrl = url
                 mainRequestGet = request.method.equals("GET", ignoreCase = true)
+                // A matching address alone cannot authorize a restored page or another visit to the same URL.
+                previewOwner = navigation?.takeIf {
+                    mainRequestGet && !request.isRedirect && it.address == FoundClassifier.navigationAddress(url) &&
+                        request.requestHeaders?.keys?.none { key -> key.equals("Authorization", ignoreCase = true) } == true
+                }
                 httpAuth.requested()
                 if (blockingOn(host, snap.exemptSite)) {
                     // A page waits (at most one budget, silently) for an engine built from the lists on now, so it never
@@ -3388,6 +3447,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
                 return scheme != "http" && scheme != "https" && uri.toString() != "about:blank"
             }
             if (!request.isRedirect || !httpAuth.carry(uri.toString())) cancelHttpAuth(jump = !request.isRedirect)
+            thumbnail.cancel()
             archiveHandoff.clear()
             redirectInFlight = request.isRedirect
             redirectTarget = if (request.isRedirect) uri.toString() else null
@@ -3557,6 +3617,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             if (!request.isForMainFrame) return
             if (!currentView(view)) return
             val failed = request.url?.toString()
+            thumbnail.refuse()
             siteCookies.ended(failed, view.url)
             if (failed != null) {
                 val owner = synchronized(tracker) { mainRequests.current }
@@ -3644,6 +3705,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
             if (!currentView(view)) return
             httpAuth.started(url)
+            thumbnail.newDocument()
             passwordPageStarted(view)
             passwordPage.started(pagePasswords.inCharge == InCharge.MAGLEV, privateMode)
             // A start that is late still says which page is in the tab.
@@ -3757,6 +3819,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
             val retry = if (currentView(view)) httpAuth.committed(url, mainRequestUrl, !HttpAuthRules.sameAddress(sslRefusedUrl, url)) else null
+            if (currentView(view)) thumbnail.cancel()
             updateVisitedHistory(view, url, isReload)
             // The attachment request may own the navigation slot even though the old document stayed visible.
             if (currentView(view) && !isReload && url != null) offerInterruptedDownload(view, url)
@@ -3811,6 +3874,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             if (!currentView(view)) return
             finishHttpAuth(request.url.toString(), false)
             archiveHandoff.reject(synchronized(tracker) { mainRequests.current }, request.url.toString())
+            thumbnail.refuse()
             passwordPage.failed()
             if (errorResponse.statusCode == 401 && httpAuth.answered401(request.url.toString())) endTryIfCommitted(request.url.toString())
         }
@@ -3827,6 +3891,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             handler.cancel()
             if (!currentView(view)) return
             archiveHandoff.reject(synchronized(tracker) { mainRequests.current }, error.url)
+            thumbnail.refuse()
             if (!pageCallbacks.owns(error.url)) return
             // A certificate problem on the https try is not shown as a refusal; the http address loads instead.
             if (upgrade?.owns(error.url) == true) {
@@ -3845,6 +3910,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            if (currentView(view)) thumbnail.refuse()
             mainHandler.post { recreateAfterCrash(view) }
             return true
         }
@@ -4051,6 +4117,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     // region Fullscreen video
 
     private fun showFullscreen(view: View, callback: WebChromeClient.CustomViewCallback) {
+        thumbnail.cancel()
         if (destroyed || customView != null) {
             callback.onCustomViewHidden()
             return
@@ -4152,6 +4219,22 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
         /** Views not yet destroyed. A service worker belongs to no view, so its requests are judged by them ([WorkerJudge]). */
         private val liveViews = CopyOnWriteArraySet<MaglevBrowserView>()
+
+        internal fun previewChanged(document: String) {
+            if (document.isNotEmpty()) liveViews.firstOrNull { it.documentId == document }?.requestThumbnail()
+        }
+
+        internal fun thumbnailFor(document: String): Bitmap? =
+            if (document.isEmpty() || !AppUpdater.inForeground) null
+            else liveViews.firstOrNull { it.documentId == document }?.thumbnail?.image(document)
+
+        internal fun hideThumbnails() {
+            for (view in liveViews) {
+                if (Looper.myLooper() == Looper.getMainLooper()) view.thumbnail.cancel()
+                else view.mainHandler.post { view.thumbnail.cancel() }
+            }
+        }
+
 
         /** Every open tab hears that the person picked another app for passwords. Any thread. */
         internal fun passwordChargeChanged() {
