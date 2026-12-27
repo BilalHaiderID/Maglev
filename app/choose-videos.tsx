@@ -381,6 +381,7 @@ function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string
           code={errorCode}
           details={errorDetails}
           pageUrl={url}
+          privateLink={privateOpen}
           onTryWithAccount={() => void read('on')}
           onRetry={() => void read('auto')}
           onClose={onClose}

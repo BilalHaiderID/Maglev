@@ -344,7 +344,7 @@ async function main() {
         useCallback: f => f, useEffect: f => f(), useRef: current => ({ current }),
         token: { current: 0 }, leftRef: { current: false }, urlRef: {}, linkHeadersRef: {}, allowLanRef: {},
         setStreamAllowLan() {}, resetState() {}, probeUrl() {}, probeStream() {}, router: {},
-        getLinkHeaders: async () => ({}), privateLinkRef: { current: false }, setDetectedPrivate() {},
+        getLinkHeaders: async () => ({}), privateLinkRef: { current: false }, privateAccountRef: { current: false }, setDetectedPrivate() {},
         infoHashToMagnet: () => null, consumeTrustedShare: async () => false,
         setText: field => fields.push(field), setPhase: phase => phases.push(phase), setSite: site => options.push(...site.options),
         setPageRead() {}, setPeek() {}, setSignInUse() {}, setOptionId() {}, setSoundOverride() {}, setBaseName() {},
@@ -515,7 +515,7 @@ async function main() {
       const cancelRead = () => { if (readIdRef.current) s.cancels++; readIdRef.current = null; };
       const submit = vm.runInNewContext(consts + code + '\n;submit', { ...shared, token, readIdRef, cancelRead, privateOpen: false,
         setTimeout: (f, ms) => setTimeout(f, ms / 250), clearTimeout, console, Date, Math, JSON, Promise, Set, Array, Object,
-        useCallback: (f) => f, leftRef: { current: false }, urlRef: {}, linkHeadersRef: {}, allowLanRef: {}, privateLinkRef: { current: false }, setDetectedPrivate() {}, handed: { current: handed }, streamQualityRef: { current: '720p' },
+        useCallback: (f) => f, leftRef: { current: false }, urlRef: {}, linkHeadersRef: {}, allowLanRef: {}, privateLinkRef: { current: false }, privateAccountRef: { current: false }, setDetectedPrivate() {}, handed: { current: handed }, streamQualityRef: { current: '720p' },
         resetState: () => { token.current++; }, router: { push(to) { s.pushed = to; }, replace() {} }, infoHashToMagnet: () => null, normalizeIncoming: (x) => x,
         isTorrentSource: () => false, INVALID_TEXT: '', getLinkHeaders: async () => ({}), streamKindOfLink: () => null, probeStream: async () => ({ ok: false }),
         isEngineStopped: () => false, splitName: (n) => ({ base: n }), foundOnParam: () => ({}), loadPlaybackSupport: async () => null,

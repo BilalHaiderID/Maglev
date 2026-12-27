@@ -851,7 +851,7 @@ object VideoSites {
         val began = android.os.SystemClock.elapsedRealtime()
         val mode = if (completedPrivate) SIGN_IN_OFF else modeOf(signIn)
         // A private screen can outlive its tab. Its holder prefix only disables storage, never grants sign-in.
-        val memoryOnly = mode == SIGN_IN_OFF || privateRead || holder.startsWith("options-private-") ||
+        val memoryOnly = mode == SIGN_IN_OFF || privateRead || holder.startsWith("options-private-") || holder.startsWith("add-private-") ||
             (mode == SIGN_IN_ON && runCatching { LinkSignIn.heldBack(context) }.getOrDefault(true))
         // The source `on` would read from, for the join key only. A failure here is the read's own to report.
         val startSource = if (mode == SIGN_IN_ON) {

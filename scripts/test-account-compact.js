@@ -104,20 +104,25 @@ module.exports = async ({ read, check }) => {
       const pressStart = source.indexOf('  const press = (id: SignInButtonId) => {');
       const pressEnd = source.indexOf('\n  const tint =', pressStart);
       const pressJs = ts.transpileModule(source.slice(pressStart, pressEnd) + '\npress;', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-      for (const privateFirst of [false, true]) {
-        const actual = [];
+      for (const [privateFirst, privateLink] of [[false, false], [true, false], [false, true]]) {
+        const actual = [], opened = { private: privateLink };
         const press = require('node:vm').runInNewContext(pressJs, {
-          haptic() {}, model: { askPrivateFirst: privateFirst }, site: 'example.invalid', router: {}, pageUrl: 'https://example.invalid/post', rereadsOnReturn: false,
-          setPrivateAsk: () => actual.push('private'), openSignInTab: () => actual.push('signIn'), openBrowser: () => actual.push('browser'),
+          haptic() {}, model: { askPrivateFirst: privateFirst }, site: 'example.invalid', router: {}, pageUrl: 'https://example.invalid/post', rereadsOnReturn: true, privateLink: opened.private,
+          setPrivateAsk: () => actual.push('private'), openSignInTab: (_router, _site, ...pages) => { actual.push('signIn'); opened.pages = pages; }, openBrowser: () => actual.push('browser'),
           onTryWithAccount: () => actual.push('tryWithAccount'), onRetry() {}, onClose() {}, OTHER_WAYS_ROUTE: '', PRIVACY_ROUTE: '',
         });
         const actualTree = CompactAccountActions({ buttons: chosen, site: 'example.invalid', press });
         const actualItems = []; const walk = (node) => { if (!React.isValidElement(node)) return; if (node.type === RetryAccountAction) return walk(RetryAccountAction(node.props)); if (node.type === 'Button' || node.type === 'PressableScale') actualItems.push(node); React.Children.forEach(node.props.children, walk); }; walk(actualTree);
         actualItems.forEach((b) => b.props.onPress());
         check('compact actions keep existing destinations' + (privateFirst ? ' and the private prompt' : ''), actual.join('|') === (privateFirst ? 'private|browser|tryWithAccount' : 'signIn|browser|tryWithAccount'), actual);
+        if (!privateFirst) check('the sign-in tab gets the link' + (privateLink ? ' never from private browsing, since that tab is not private' : ', also to read again on return'),
+          opened.pages.join('|') === (privateLink ? '|' : 'https://example.invalid/post|https://example.invalid/post'), opened.pages);
       }
     }
   }
+  check('a private link looks up no account status, and opens its page only while tabs are private', /useSignInStatus\(privateLink \? null : details\?\.site\)/.test(source) &&
+    /b\.id !== 'openBrowser' \|\| !privateLink \|\| privateBrowsing/.test(source));
+  check('every screen tells the account block that the link is private', ['add-download', 'download-options', 'choose-videos'].every((name) => /<SignInErrorBlock[\s\S]{0,120}privateLink=\{private(?:Page|Open)\}/.test(read(`app/${name}.tsx`))));
   const copySource = read('constants/copy.ts');
   check('the account screen shows and reads the approved short message', /mayNeedAccountBody: ["']This post may need a sign-in, or it may have been removed\./.test(copySource) &&
     /code === 'SITE_MAY_NEED_LOGIN' \? signInCopy\.mayNeedAccountBody : model\.body/.test(source) && /accessibilityLabel=\{displayA11y\}/.test(source));

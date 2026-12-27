@@ -42,7 +42,7 @@ import { openBrowser } from '../utils/browser/openBrowser';
 import { selectStream } from '../components/browser/foundFilter';
 import { NextTimeQuestion, SignInErrorBlock, useNextTimeQuestion } from '../components/videoSites/SignInBlock';
 import { VideoReadFailed } from '../components/videoSites/VideoReadFailed';
-import { BROWSER_ACTION_ACCESSIBILITY_LABEL, isSignInCode, privateReadMode, startFailureText } from '../utils/signIn';
+import { BROWSER_ACTION_ACCESSIBILITY_LABEL, isSignInCode, noteAccountPress, privateReadMode, startFailureText } from '../utils/signIn';
 import { fileKind } from '../utils/fileKind';
 import { SubtitlesAutoRow, useSubtitlesAuto } from '../components/search/SubtitlesAutoRow';
 import { askSubtitles, markNotThisOne } from '../utils/subtitles/requests';
@@ -132,6 +132,8 @@ export default function AddDownloadScreen() {
   const [detectedPrivate, setDetectedPrivate] = useState(false);
   const privateLinkRef = useRef(false);
   const privatePage = privateOpen || detectedPrivate;
+  // The quality list came from a private read with your account, which you pressed for.
+  const privateAccountRef = useRef(false);
   // Still the link a share opened this screen with (not one typed or pasted over it): Stats files it under "Shared to Maglev".
   const shareHere = () => isShareOpen({ url: params.url, from: params.from }) && [(params.url ?? '').trim(), normalizeIncoming((params.url ?? '').trim())].includes(urlRef.current);
 
@@ -297,11 +299,12 @@ export default function AddDownloadScreen() {
   // only a video or sound takes over by itself: pictures and errors are handed back (`ReadEnd`).
   // `fresh` skips the 10-minute read cache: Try again must really read again.
   const readSite = useCallback(async (input: string, mine: number, quiet: boolean, fresh = false, asked?: SignInMode, readPrivate = privateOpen): Promise<ReadEnd> => {
-    const signIn = readPrivate ? 'off' : privateReadMode(asked, false);
+    const signIn = privateReadMode(asked, readPrivate);
     if (!quiet && !readPrivate) void maglevEngine.noteNewsUse('video');
     setPageRead(quiet);
     setPhase('reading');
-    const readId = `add-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    // The reader keeps nothing on disk for a private id, also when private browsing closes meanwhile.
+    const readId = `add-${readPrivate ? 'private-' : ''}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     readIdRef.current = readId;
     // The title and channel land in about a second on YouTube; the native side answers null at once for other links.
     // Only while this read is the one on screen: a late answer after the read, a new link or Cancel shows nothing.
@@ -355,10 +358,11 @@ export default function AddDownloadScreen() {
           setPeek(null);
           setPhase('input');
           // `from=add-link` vouches for the link (the user already tapped Get info), `account` keeps a sign-in choice this
-          // read succeeded with, and `private` keeps the host out of Stats.
+          // read succeeded with, and `private` keeps the host out of Stats. In private the choice goes in memory only.
+          if (readPrivate && signIn === 'on') noteAccountPress(input);
           router.push({
             pathname: '/download-options',
-            params: { url: input, from: 'add-link', ...(signIn === 'on' || signIn === 'off' ? { account: signIn } : {}), ...(readPrivate ? { private: '1' } : {}), ...foundOnParam(handed.current, input) },
+            params: { url: input, from: 'add-link', ...(readPrivate ? { account: 'off' } : signIn === 'on' || signIn === 'off' ? { account: signIn } : {}), ...(readPrivate ? { private: '1' } : {}), ...foundOnParam(handed.current, input) },
           });
         };
         if (quiet && info.options.length === 0) return openPost;
@@ -366,7 +370,9 @@ export default function AddDownloadScreen() {
         return true;
       }
       if (info && info.options.length > 0) {
-        setSignInUse(res.signIn ?? null);
+        // A private read never asks about using the site's account next time.
+        setSignInUse(readPrivate ? null : res.signIn ?? null);
+        privateAccountRef.current = readPrivate && res.signIn?.used === true;
         setSite(info);
         // Start on the tallest row at or below the Video quality setting, not on the tallest row there is.
         const start = defaultVideoOption(info.options, streamQualityRef.current) ?? info.options[0];
@@ -451,6 +457,7 @@ export default function AddDownloadScreen() {
       // does. `allowLan` is left out: a music host is a known public site, so no private-address check applies.
       if (!cloudShare && isMusicLink(input) && isVideoLink(input)) {
         setPhase('input');
+        if (privateLink && signIn === 'on') noteAccountPress(input);
         router.push({
           pathname: '/download-options',
           params: {
@@ -548,7 +555,7 @@ export default function AddDownloadScreen() {
       const { ended, details } = handed.current;
       if (readBefore && ended && afterCheck(res, true) === 'page') {
         if (ended === 'PLAYLIST') router.replace({ pathname: '/choose-videos', params: { url: input, ...(privateLink ? { private: '1' } : {}) } });
-        else if (ended === 'PHOTOS') router.replace({ pathname: '/download-options', params: { url: input, from: 'add-link', ...(privateLink ? { private: '1' } : {}) } });
+        else if (ended === 'PHOTOS') router.replace({ pathname: '/download-options', params: { url: input, from: 'add-link', ...(privateLink ? { private: '1' } : {}), ...foundOnParam(handed.current, input) } });
         else showReadError(input, ended, details);
         return;
       }
@@ -868,7 +875,7 @@ export default function AddDownloadScreen() {
           via: 'video',
           format: picked.audioOnly ? audioFormatOf(null, !picked.extractAudio, picked.ext) : videoFormat(picked.height),
           durationSec: site.durationSec ?? undefined,
-          ...(privatePage ? { noSite: true } : {}),
+          ...(privatePage ? { noSite: true, ...(privateAccountRef.current ? { account: true } : {}) } : {}),
         }),
         name: `${sanitizeFileName(baseName.trim()) || 'Video'}.${picked.ext}`,
         ...saveOptions(save.target),
@@ -1034,13 +1041,16 @@ export default function AddDownloadScreen() {
       </Screen>
     );
   }
-  if (phase === 'error' && siteCode && isSignInCode(siteCode) && !privatePage) {
+  // A private link's page opens only in a private tab: the browser's tabs are private while private browsing is on.
+  const opensPage = !privatePage || videoPrefs.privateBrowsing;
+  if (phase === 'error' && siteCode && isSignInCode(siteCode)) {
     return (
       <Screen title="Add a link" onBack={close} scroll>
         <SignInErrorBlock
           code={siteCode}
           details={siteDetails}
           pageUrl={urlRef.current}
+          privateLink={privatePage}
           onTryWithAccount={() => void submit(urlRef.current, false, true, 'on')}
           onRetry={() => void submit(urlRef.current, false, true, 'auto')}
           onClose={backToInput}
@@ -1075,7 +1085,7 @@ export default function AddDownloadScreen() {
           body={errorView?.body}
           primary={{ label: 'Back', onPress: backToInput }}
           secondary={
-            !privatePage && videoSiteErrorAction(siteCode ?? undefined).secondary === 'browser'
+            opensPage && videoSiteErrorAction(siteCode ?? undefined).secondary === 'browser'
               ? { label: signInCopy.openInBrowser, accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL, onPress: () => openBrowser(router, { url: urlRef.current }, 'replace') }
               : undefined
           }
@@ -1110,19 +1120,22 @@ export default function AddDownloadScreen() {
           pairedActions={!!siteCode}
           body={signsInHere ? undefined : errorView?.body}
           primary={
-            notAFile && !privatePage
+            notAFile && opensPage
               ? { label: 'Open in browser', onPress: () => openBrowser(router, { url: urlRef.current }, 'replace') }
               : errorView?.primary === 'pasteAnother'
                 ? { label: 'Paste another link', onPress: () => { setText(''); void handlePaste(); } }
                 // Only you can do the site's check, on its page; the file is then tapped there.
-                : errorView?.primary === 'openPage' && !privatePage
+                : errorView?.primary === 'openPage' && opensPage
                   ? { label: sessionCopy.openPage, onPress: () => openBrowser(router, { url: urlRef.current }, 'replace') }
                 : { label: 'Try again', onPress: () => void submit(urlRef.current, false, true) }
           }
           secondary={
             notAFile
               ? { label: 'Paste another link', onPress: () => { setText(''); void handlePaste(); } }
-              : { label: 'Back', onPress: backToInput }
+              // A private link isn't offered to other apps, so the browser stands here instead of on VideoReadFailed.
+              : siteCode && offersOtherApps(siteCode) && opensPage
+                ? { label: signInCopy.openInBrowser, accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL, onPress: () => openBrowser(router, { url: urlRef.current }, 'replace') }
+                : { label: 'Back', onPress: backToInput }
           }
         >
           {signInLink && signInLink.view === errorView ? (

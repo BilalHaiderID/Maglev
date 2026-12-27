@@ -32,7 +32,7 @@ import { audioFormatOf, statsOption, videoFormat } from '../utils/stats/tag';
 import { photoFormatOf } from '../utils/stats/media';
 import { NextTimeQuestion, SignInErrorBlock, useNextTimeQuestion } from '../components/videoSites/SignInBlock';
 import { VideoReadFailed } from '../components/videoSites/VideoReadFailed';
-import { BROWSER_ACTION_ACCESSIBILITY_LABEL, isSignInCode, openSignInTab, privateReadMode, startFailureText, takeSignedInBack } from '../utils/signIn';
+import { BROWSER_ACTION_ACCESSIBILITY_LABEL, isSignInCode, openSignInTab, privateReadMode, startFailureText, takeAccountPress, takeSignedInBack } from '../utils/signIn';
 import { signInCopy } from '../constants/copy';
 import { readerStartHelp, videoSitesCopy } from '../constants/selfUpdateCopy';
 import { startFailedNotice } from '../utils/startFailedNotice';
@@ -560,7 +560,10 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     }
     let alive = true;
     if (handoff) {
-      void startRead(fresh, holder, false, false, account ?? undefined);
+      // A route can't turn on the account in private; a press on Add a link for this link can.
+      const pressed = privateOpen && takeAccountPress(url);
+      if (pressed) accountModeRef.current = 'on';
+      void startRead(fresh, holder, false, false, pressed ? 'on' : account ?? undefined);
       return;
     }
     void consumeTrustedShare(url).then((trusted) => {
@@ -895,15 +898,21 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   }
 
   // ---------- Error ----------
-  if (!privateOpen && phase === 'error' && errorCode && isSignInCode(errorCode)) {
+  // Your account for this link, by your press. In private only such a press turns it on.
+  const readWithAccount = (behindForm: boolean) => {
+    accountModeRef.current = 'on';
+    void startRead(true, null, behindForm, behindForm, 'on');
+  };
+  if (phase === 'error' && errorCode && isSignInCode(errorCode)) {
     return (
       <Screen title={C.title} onBack={close} scroll>
         <SignInErrorBlock
           code={errorCode}
           details={errorDetails}
           pageUrl={url}
+          privateLink={privateOpen}
           rereadsOnReturn
-          onTryWithAccount={() => void startRead(true, null, false, false, 'on')}
+          onTryWithAccount={() => readWithAccount(false)}
           onRetry={() => void startRead(true, null, false, false, 'auto')}
           onClose={close}
         />
@@ -926,7 +935,9 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     }
     const action = videoSiteErrorAction(errorCode ?? undefined);
     const canRetry = action.primary === 'retry' || action.secondary === 'retry';
-    const toBrowser = (action.primary === 'browser' || action.secondary === 'browser') && !privateOpen;
+    // A private link's page opens only in a private tab: the browser's tabs are private while private browsing is on.
+    const toBrowser = (action.primary === 'browser' || action.secondary === 'browser') && (!privateOpen || (!!url && videoPrefs.privateBrowsing));
+    const browserButton = { label: signInCopy.openInBrowser, accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL, onPress: () => openBrowser(router, { url }, 'replace') };
     return (
       <Screen title={C.title} onBack={close}>
         <EmptyBlock
@@ -940,9 +951,11 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
               : canRetry
                 ? { label: C.tryAgain, onPress: () => void startRead(true, null) }
                 : toBrowser
-                  ? { label: signInCopy.openInBrowser, accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL, onPress: () => openBrowser(router, { url }, 'replace') }
+                  ? browserButton
                   : { label: C.close, onPress: close }
           }
+          // A private link isn't offered to other apps, so Try again and the browser are both here.
+          secondary={privateOpen && canRetry && toBrowser ? browserButton : undefined}
         />
       </Screen>
     );
@@ -977,10 +990,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       title={signInCopy.optionsExpired}
       body={signInCopy.optionsExpiredBody}
       actionLabel={signInCopy.optionsUse}
-      onAction={() => {
-        accountModeRef.current = 'on';
-        void startRead(true, null, true, true, 'on');
-      }}
+      onAction={() => readWithAccount(true)}
     />
   ) : addError ? (
     addStopped ? (

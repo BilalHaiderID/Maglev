@@ -1931,6 +1931,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       cancelRead() { optionsToken.current++; dropLimit(); }, startRead(...args) { freshReads.push(args); },
       setPhase: p => { card.phase = p; }, setErrorText: t => { card.errorText = t; },
       setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; }, videoReadErrorTitle: () => 'title', C: { close: 'Close', tryAgain: 'Try again' }, close() {}, router: {},
+      privateOpen: false, signInCopy: { openInBrowser: 'Browser' }, BROWSER_ACTION_ACCESSIBILITY_LABEL: 'Open in browser',
       React: { createElement: (type, props, ...children) => ({ type, props, children }) }, Screen: 'Screen', EmptyBlock: 'EmptyBlock',
     });
     const optionsButton = () => renderOptions().children[0].props.primary;
@@ -2094,7 +2095,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
           normalizeIncoming: url => url, isTorrentSource: () => false, infoHashToMagnet: () => null,
           isDownloadLink: url => url === page, isCloudShareLink: () => false, isPlaylistUrl: () => false,
           getLinkHeaders: async () => ({}), streamKindOfLink: () => null, loadPlaybackSupport: async () => null,
-          privateOpen: false, privatePage: false, router: {}, probeStream() { throw Error('unexpected stream probe'); },
+          privateOpen: false, privatePage: false, opensPage: true, router: {}, probeStream() { throw Error('unexpected stream probe'); },
           probeUrl: async url => { probes.push(url); return { ok: false, code: probeCode }; },
           maglevEngine: {
             videoSitesPeek: async () => null,

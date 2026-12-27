@@ -565,10 +565,10 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       /fun heldBack\(c: Context\?\): Boolean = PrivateProfiles\.anyOpen\(\) \|\| \(c != null && PrivateMarker\.isDirty\(c\)\)/.test(read(eng + 'share/LinkSignIn.kt')) &&
       /if \(c == null \|\| LinkSignIn\.heldBack\(c\)\) mapOf\("private" to true\)/.test(read(eng + 'MaglevEngineModule.kt')) && /\.getOrNull\(\) \?: mapOf\("private" to true\)/.test(read(eng + 'MaglevEngineModule.kt')));
 
-    // Download options can retain an explicitly chosen account; Add a link keeps detected private reads separate.
+    // Both screens can use an account you chose for a private link: the saved download then says so and names no site.
     const Tag = await import('../utils/stats/tag.ts');
     check('private read account tags follow the screen that made the choice', Tag.statsTag({ via: 'video', noSite: true, account: true }, true).account === true && Tag.statsTag({ via: 'video', noSite: true }, true).account === undefined &&
-      /privatePage \? \{ noSite: true \}/.test(add) && /noSite: true, \.\.\.\([^)]*? \? \{ account: true \} : \{\}\)/.test(options) && /pub account: bool/.test(read('native/maglev-core/src/types.rs')));
+      /privatePage \? \{ noSite: true, \.\.\.\(privateAccountRef\.current \? \{ account: true \} : \{\}\) \}/.test(add) && /noSite: true, \.\.\.\([^)]*? \? \{ account: true \} : \{\}\)/.test(options) && /pub account: bool/.test(read('native/maglev-core/src/types.rs')));
 
     // A browser asks a page for its media wherever the page says; which cookies may follow is decided per site.
     const jar = read(eng + 'browser/DownloadCookies.kt');

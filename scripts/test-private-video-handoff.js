@@ -289,8 +289,47 @@ const checks = {
   'options keep errors, tickets and same-link navigation private'() {
     assert(options.includes("params.private !== '1' && typeof params.signInTicket"));
     assert(options.split('\n').some(line => line.includes('key={') && line.includes('holder') && line.includes('params.private')));
-    assert(/offersOtherApps\(.*\) && !privateOpen/.test(options) && /const toBrowser = .* && !privateOpen;/.test(options));
-    assert(options.includes("if (!privateOpen && phase === 'error' && errorCode && isSignInCode"));
+    assert(/offersOtherApps\(.*\) && !privateOpen/.test(options), 'a private link is not offered to other apps');
+  },
+  'a private error offers your account by a press only, and its page only in a private tab'() {
+    const buttons = (code, privateBrowsing) => {
+      const calls = [], account = { current: 'off' };
+      const from = options.indexOf('  const readWithAccount ='), to = options.indexOf('  const switchKinds =', from);
+      assert(from >= 0 && to > from);
+      const code_ = ts.transpileModule('function render() {' + options.slice(from, to) + '}\nrender()', { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
+      const screen = vm.runInNewContext(code_, {
+        ...require('../utils/videoSites.ts'), ...require('../utils/signIn.ts'), BROWSER_ACTION_ACCESSIBILITY_LABEL, videoReadErrorTitle: () => 'title',
+        phase: 'error', errorCode: code, errorDetails: { site: 'example.test' }, errorText: 'failed', url, privateOpen: true, info: null, picked: null, itemMode: false,
+        videoPrefs: { privateBrowsing }, accountModeRef: account, startRead: (...args) => calls.push([account.current, args[4]]), openBrowser: (_router, page) => calls.push(page.url),
+        React: { createElement: (type, props, ...children) => ({ type, props, children }) }, Screen: 'Screen', SignInErrorBlock: 'SignInErrorBlock', EmptyBlock: 'EmptyBlock',
+        C: { tryAgain: 'Try again', close: 'Close' }, signInCopy: { openInBrowser: 'Browser' }, videoSitesCopy: { add: {} }, router: {}, close() {},
+      });
+      return { ...screen.children[0], calls };
+    };
+    const login = buttons('SITE_NEEDS_LOGIN', true);
+    assert.equal(login.type, 'SignInErrorBlock');
+    assert.equal(login.props.privateLink, true);
+    login.props.onRetry();
+    assert.deepEqual(login.calls, [['off', 'auto']]);
+    login.props.onTryWithAccount();
+    assert.deepEqual(login.calls[1], ['on', 'on']);
+    const failed = buttons('SITE_FAILED', true);
+    assert.deepEqual([failed.props.primary.label, failed.props.secondary.label], ['Try again', 'Browser']);
+    failed.props.secondary.onPress();
+    assert.deepEqual(failed.calls, [url]);
+    assert.equal(buttons('SITE_UNAVAILABLE', true).props.primary.label, 'Browser');
+    // With private browsing off again its page would open in a normal tab, which keeps history.
+    assert.equal(buttons('SITE_FAILED', false).props.secondary, undefined);
+    assert.equal(buttons('SITE_UNAVAILABLE', false).props.primary.label, 'Close');
+  },
+  'the account press on Add a link reaches Download options once, for its own link'() {
+    const { noteAccountPress, takeAccountPress } = require('../utils/signIn.ts');
+    noteAccountPress(url);
+    assert.deepEqual([takeAccountPress(url), takeAccountPress(url)], [true, false]);
+    noteAccountPress(url);
+    assert.deepEqual([takeAccountPress('https://example.test/other'), takeAccountPress(url)], [false, false]);
+    assert(options.includes('const pressed = privateOpen && takeAccountPress(url);'));
+    assert(/holder\.startsWith\("options-private-"\) \|\| holder\.startsWith\("add-private-"\)/.test(sites), 'neither screen leaves a private read on disk');
   },
   'private audio omits cover and public lyrics queries, captions use the captured mode'() {
     assert(options.includes('privateOpen || info.lyricsPrivate') && jobs.includes('!hidden && audio?.wantsCover'));

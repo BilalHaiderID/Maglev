@@ -16,13 +16,13 @@ assert(effectFrom >= 0 && effectTo > effectFrom);
 const code = ts.transpileModule(source.slice(effectFrom, effectTo) + source.slice(closeFrom, closeTo) + source.slice(from, to) + '\n({ submit, close })', { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
 
 async function scenario({ privateAtStart = true, slow = false, direct = false, photos = false, repeat = false, failure = false, playlist = false, music = false, nextLink = false, delayedClose = false, lookup = null, ended = null } = {}) {
-  const calls = [], pushes = [], stats = [], peeks = [], phases = [];
+  const calls = [], pushes = [], stats = [], peeks = [], phases = [], uses = [], notes = [];
   const codes = [];
   let checks = 0, probes = 0, releaseLookup, unmount;
   const noop = () => {};
   const setters = Object.fromEntries(['Phase','PageRead','Peek','StreamAllowLan','StreamItem','Probe','BaseName','Site','OptionId','SoundOverride','SignInUse','SiteCode','SiteDetails','NoVideo','NotAFile','ReaderOld','ErrorView','SignInLink','Message','DetectedPrivate'].map(x => ['set' + x, noop]));
   const ctx = {
-    ...setters, setPhase: p => phases.push(p), setSiteCode: c => codes.push(c),
+    ...setters, setPhase: p => phases.push(p), setSiteCode: c => codes.push(c), setSignInUse: use => uses.push(use), privateAccountRef: { current: false }, noteAccountPress: link => notes.push(link),
     isNoVideoError: () => false, errorEndsHere: () => false, errorOffersBrowser: () => false, offersReaderUpdate: () => false, linkKind: () => 'page',
     videoReadErrorTitle: () => '', videoSiteErrorMessage: () => '', isPostLink: () => false, useCallback: fn => fn, useEffect: fn => { unmount = fn(); }, privateOpen: false, token: { current: 0 }, urlRef: { current: '' },
     readIdRef: { current: null }, linkHeadersRef: { current: {} }, privateLinkRef: { current: false }, allowLanRef: {},
@@ -43,15 +43,15 @@ async function scenario({ privateAtStart = true, slow = false, direct = false, p
     foundOnParam: () => ({}), isSignInCode: () => false,
     router: { push: x => pushes.push(x), replace: x => pushes.push(x) },
     maglevEngine: { noteNewsUse: x => stats.push(x), videoSitesPeek: async url => { peeks.push(url); return null; }, videoSitesCancel: noop,
-      videoSitesResolve: async (url, id, fresh, mode) => { calls.push({ url, mode }); return { ok: true, json: '{"formats":[{}]}' }; } },
+      videoSitesResolve: async (url, id, fresh, mode) => { calls.push({ url, mode, id }); return { ok: true, json: '{"formats":[{}]}', signIn: { used: mode === 'on', site: 'example.test' } }; } },
   };
   const app = vm.runInNewContext(code, ctx);
   const pending = app.submit('https://example.test/page');
   if (delayedClose) { await Promise.resolve(); if (delayedClose === 'unmount') unmount(); else app.close(); releaseLookup({}); }
   await pending;
-  if (repeat) await app.submit('https://example.test/page', false, true, 'on');
+  if (repeat) await app.submit('https://example.test/page', false, true, repeat === 'plain' ? 'auto' : 'on');
   if (nextLink) await app.submit('https://example.test/other');
-  return { codes, probes, calls, pushes, stats, peeks, phases, headers: ctx.linkHeadersRef.current };
+  return { account: ctx.privateAccountRef.current, uses, notes, codes, probes, calls, pushes, stats, peeks, phases, headers: ctx.linkHeadersRef.current };
 }
 (async () => {
   for (const slow of [false, true]) {
@@ -71,7 +71,15 @@ async function scenario({ privateAtStart = true, slow = false, direct = false, p
   const post = await scenario({ photos: true });
   assert.equal(post.pushes[0]?.params.private, '1', 'photo options retain privacy');
   const retry = await scenario({ repeat: true });
-  assert.deepEqual(retry.calls.map(x => x.mode), ['off', 'off'], 'retry must not use the normal account after private browsing closes');
+  assert.deepEqual(retry.calls.map(x => x.mode), ['off', 'on'], 'Try again with my account is honoured for a private link');
+  assert(retry.calls.every(x => x.id.startsWith('add-private-')), 'the reader keeps nothing of a private read, also after private browsing closes');
+  assert(retry.account && retry.uses.every(x => x === null) && !retry.stats.length && !retry.peeks.length, 'it asks nothing about next time and records no site');
+  const plain = await scenario({ repeat: 'plain' });
+  assert.deepEqual([plain.calls.map(x => x.mode), plain.account], [['off', 'off'], false], 'Try again leaves the account out');
+  const other = await scenario({ repeat: true, nextLink: true });
+  assert.deepEqual([other.calls.map(x => x.mode), other.account], [['off', 'on', undefined], false], 'the press never goes on to another link');
+  const album = await scenario({ repeat: true, photos: true });
+  assert.deepEqual([album.notes, album.pushes.map(x => x.params.account)], [['https://example.test/page'], ['off', 'off']], 'photo options get the press in memory, never in the route');
   const direct = await scenario({ direct: true });
   assert.equal(direct.calls[0]?.mode, 'off', 'direct reads capture private browsing too');
   const list = await scenario({ playlist: true });
