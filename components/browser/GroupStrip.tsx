@@ -56,9 +56,8 @@ export function GroupStrip({
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const viewport = useRef(0);
   const focused = useRef<string | null>(null);
-  const offset = useRef<number | null>(0);
-  const contentWidth = useRef<number | null>(0);
-  const grewRtl = useRef(false);
+  const offset = useRef(0);
+  const mirrorIcons = showIcons && Platform.OS === 'android' && I18nManager.isRTL;
   const deferred = useRef(false);
   const touchClose = useRef<{ tab: string; finger: number } | null>(null);
   const slots = useRef(new Map<string, { index: number; x: number; width: number }>());
@@ -67,11 +66,7 @@ export function GroupStrip({
   const attachScroll = useCallback((node: React.ComponentRef<typeof ScrollView> | null) => {
     scroll.current = node;
     viewport.current = 0;
-    // Android first lays out an RTL row at its right edge, before JS receives a scroll event.
-    const androidRtl = Platform.OS === 'android' && I18nManager.isRTL;
-    offset.current = androidRtl ? null : 0;
-    contentWidth.current = androidRtl ? null : 0;
-    grewRtl.current = false;
+    offset.current = 0;
     slots.current.clear();
     deferred.current = false;
     touchClose.current = null;
@@ -82,19 +77,9 @@ export function GroupStrip({
   const reveal = useCallback(() => {
     const slot = slots.current.get(activeId);
     deferred.current = !!focused.current && focused.current !== activeId;
-    if (deferred.current || !slot || !viewport.current || contentWidth.current === null) return;
-    offset.current ??= Math.max(0, contentWidth.current - viewport.current);
+    if (deferred.current || !slot || !viewport.current) return;
     const left = offset.current + FADE;
     const end = slot.x + slot.width;
-    // Native shifts a growing RTL row before its scroll event reaches JS. Reassert the
-    // physical left edge for an active appended tab, even when the old offset was zero.
-    const appendedAtLeft = grewRtl.current && slot.index === 0 && contentWidth.current > viewport.current;
-    grewRtl.current = false;
-    if (appendedAtLeft) {
-      offset.current = 0;
-      scroll.current?.scrollTo({ x: 0, animated: false });
-      return;
-    }
     if (slot.x >= left && end <= offset.current + viewport.current - FADE) return;
     // A second activation may arrive before Android reports the first scroll.
     offset.current = Math.max(0, slot.x < left ? slot.x - FADE : end + FADE - viewport.current);
@@ -155,19 +140,12 @@ export function GroupStrip({
         onScroll={showIcons ? (event) => {
           offset.current = event.nativeEvent.contentOffset.x;
         } : undefined}
-        onContentSizeChange={showIcons && Platform.OS === 'android' && I18nManager.isRTL ? (width) => {
-          const previousWidth = contentWidth.current;
-          if (width === previousWidth) return;
-          contentWidth.current = width;
-          grewRtl.current = previousWidth !== null && width > previousWidth;
-          if (previousWidth === null || grewRtl.current) reveal();
-        } : undefined}
         scrollEventThrottle={16}
         scrollsChildToFocus
         keyboardShouldPersistTaps={showIcons ? 'handled' : undefined}
         onLayout={showIcons ? measureViewport : undefined}
-        contentContainerStyle={showIcons ? s.icons : s.chips}
-        style={s.scroll}
+        contentContainerStyle={mirrorIcons ? [s.icons, s.mirroredRow] : showIcons ? s.icons : s.chips}
+        style={mirrorIcons ? [s.scroll, s.physicalScroll] : s.scroll}
       >
         {tabs.map((t, index) => {
           const active = t.id === activeId;
@@ -209,6 +187,7 @@ export function GroupStrip({
               } : undefined}
               focusRingOffset={showIcons ? -2 : undefined}
               accessibilityState={{ selected: active }}
+              containerStyle={mirrorIcons ? s.rtlIcon : undefined}
               style={showIcons ? s.iconTarget : s.chipTarget}
             >
               {showIcons ? (
@@ -272,6 +251,11 @@ const makeStyles = (c: ThemeColors) =>
     overview: { width: ICON_TARGET, height: ICON_TARGET, alignItems: 'center', justifyContent: 'center' },
     up: { transform: [{ rotate: '180deg' }] },
     count: { ...type.monoBold, fontSize: type.size.sm, maxHeight: 26 },
+    // Android shifts RTL scroll content on growth. Mirror the row visually
+    // while keeping native offsets physical and accessibility order unchanged.
+    physicalScroll: { direction: 'ltr' },
+    mirroredRow: { direction: 'ltr', flexDirection: 'row-reverse', flexGrow: 1 },
+    rtlIcon: { direction: 'rtl' },
     icons: { alignItems: 'center', paddingHorizontal: FADE },
     fade: { position: 'absolute', width: FADE, top: 0, bottom: 0 },
     start: { start: ICON_TARGET },
