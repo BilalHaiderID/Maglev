@@ -1,5 +1,6 @@
 package com.maglev.engine.videosites
 
+import com.maglev.engine.util.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -10,6 +11,48 @@ class VideoStreamsTest {
     private fun variant(height: Int) = mapOf(
         "id" to "picture-$height", "height" to height, "bandwidth" to height * 1000, "audio" to "separate",
     )
+
+    @Test fun unattendedMixedAudioKeepsTheEngineDefaultOrDeclines() {
+        for (camel in listOf(false, true)) {
+            fun choose(hint: Any?, ids: List<String>? = listOf("fr", "hi"), pool: List<String> = listOf("fr", "hi")): Map<String, Any?>? {
+                val mixed = if (camel) "mixedAudio" else "mixed_audio"
+                val scoped = if (camel) "audioTrackIds" else "audio_track_ids"
+                val tracks = if (camel) "audioTracks" else "audio_tracks"
+                val picture = variant(720) + (mixed to hint) + (scoped to ids)
+                val probe = mapOf("kind" to "hls", "variants" to listOf(picture), tracks to pool.map(::track))
+                return VideoStreams.selection(probe, 720, false)
+            }
+            val key = if (camel) "defaultId" else "default_id"
+            val hint = mapOf(key to "hi")
+            val automatic = mapOf("kind" to "hls", "variantId" to "picture-720")
+            assertEquals(automatic, choose(hint))
+            assertEquals(automatic, choose(hint, pool = listOf("hi", "fr")))
+            assertNull(choose(mapOf(key to null)))
+            assertNull(choose(null))
+            assertNull(choose(emptyMap<String, String>()))
+            assertNull(choose(hint, ids = null))
+            assertNull(choose(hint, ids = listOf("fr")))
+            assertNull(choose(hint, pool = listOf("fr")))
+            assertNull(choose(hint, ids = listOf("hi", "hi")))
+            assertNull(choose(hint, pool = listOf("hi", "hi")))
+        }
+    }
+
+    @Test fun jniOptionsDistinguishAnAutomaticDefaultFromALanguagePress() {
+        fun wire(stream: Map<String, Any?>): Any? {
+            val options = Json.snakeify(mapOf("stream" to stream))
+            return Json.parseObject(Json.toJson(options))["stream"]
+        }
+        val picture = variant(720) + mapOf(
+            "audio_track_ids" to listOf("fr", "hi"),
+            "mixed_audio" to mapOf("default_id" to "hi"),
+        )
+        val probe = mapOf("kind" to "hls", "variants" to listOf(picture), "audio_tracks" to listOf(track("fr"), track("hi")))
+        val automatic = requireNotNull(VideoStreams.selection(probe, 720, false))
+        val expected = mapOf("kind" to "hls", "variant_id" to "picture-720")
+        assertEquals(expected, wire(automatic))
+        assertEquals(expected + ("audio_id" to "fr"), wire(automatic + ("audioId" to "fr")))
+    }
 
     @Test fun backgroundHlsUsesTheChosenAudioGroupInEitherProbeOrder() {
         val low = variant(360) + ("audio_track_ids" to listOf("low-en"))

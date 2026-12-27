@@ -9,6 +9,11 @@ use super::{MediaPlan, StreamError, StreamKind, StreamSpec, TrackRole, MAX_SEGME
 use crate::http_dl::sidecar::TrackSide;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MixedAudio {
+    pub default_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct VariantOut {
     pub id: String,
     pub height: Option<u32>,
@@ -21,6 +26,8 @@ pub struct VariantOut {
     /// Original track IDs from this rendition's HLS audio group, for interactive selection.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_track_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mixed_audio: Option<MixedAudio>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -95,6 +102,38 @@ pub fn best_hls_variant(m: &Master) -> Option<&Variant> {
     m.variants.iter().max_by_key(|v| (v.height.unwrap_or(0), v.bandwidth))
 }
 
+/// Match codec families, not substrings. Some masters list audio before video.
+fn hls_audio_codec(codecs: &str) -> bool {
+    codecs.split(',').any(|token| {
+        let family = token.trim().split('.').next().unwrap_or_default();
+        matches!(
+            family.to_ascii_lowercase().as_str(),
+            "mp4a" | "aac" | "ac-3" | "ec-3" | "ac-4" | "ac3" | "eac3" | "opus" | "flac" | "alac" | "mp3" | "vorbis"
+                | "dts" | "dtsc" | "dtse" | "dtsh" | "dtsl"
+        )
+    })
+}
+
+/// A declared group must resolve. A matching URI-less entry means in-band audio.
+/// Without a group, omitted CODECS keeps the existing unverified single-stream fallback.
+fn hls_audio_kind(m: &Master, v: &Variant, tracks: &[&AudioEntry]) -> &'static str {
+    if !tracks.is_empty() {
+        return "separate";
+    }
+    if let Some(group) = &v.audio_group {
+        return if !group.is_empty() && m.audio.iter().any(|a| &a.group == group && a.uri.is_none()) {
+            "muxed"
+        } else {
+            "none"
+        };
+    }
+    match v.codecs.as_deref() {
+        None => "muxed",
+        Some(codecs) if hls_audio_codec(codecs) => "muxed",
+        Some(_) => "none",
+    }
+}
+
 fn group_audio<'a>(m: &'a Master, v: &Variant) -> Vec<&'a AudioEntry> {
     match &v.audio_group {
         Some(g) => m.audio.iter().filter(|a| &a.group == g && a.uri.is_some()).collect(),
@@ -133,10 +172,47 @@ pub fn matches_hls_media(url: &str, spec: &StreamSpec) -> bool {
     spec.audio_id.is_none() && spec.variant_id == media_variant_id(url)
 }
 
+/// An in-band selection keeps the complete declared set. The player cannot choose
+/// a particular embedded language, so there must be one unambiguous default.
+fn embedded_identity(m: &Master, v: &Variant) -> Option<String> {
+    use std::fmt::Write;
+
+    let Some(group) = &v.audio_group else { return Some("none".to_owned()) };
+    let mut entries: Vec<_> = m.audio.iter().filter(|a| &a.group == group && a.uri.is_none()).collect();
+    if group.is_empty() || entries.is_empty() || entries.iter().any(|a| a.name.as_deref().is_none_or(str::is_empty)) {
+        return None;
+    }
+    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    if entries.windows(2).any(|pair| pair[0].name == pair[1].name)
+        || (entries.len() > 1 && entries.iter().filter(|a| a.default).count() != 1)
+    {
+        return None;
+    }
+    // Persist a versioned sequence of counts and UTF-8 byte lengths independent of Rust Debug output.
+    let mut fields = String::new();
+    for a in entries {
+        write!(&mut fields, "{}:{}:", u8::from(a.default), a.identity_attrs.len()).unwrap();
+        for (key, value) in &a.identity_attrs {
+            write!(&mut fields, "{}:{key}{}:{value}", key.len(), value.len()).unwrap();
+        }
+    }
+    Some(identity("hi1", &fields))
+}
+
+/// When a group also advertises embedded audio, never assume the first external track is the default.
+fn automatic_external(m: &Master, track: &AudioEntry) -> bool {
+    !m.audio.iter().any(|a| a.group == track.group && a.uri.is_none())
+        || (track.default && m.audio.iter().filter(|a| a.group == track.group && a.default).count() == 1)
+}
+
 fn variant_choice_id(m: &Master, v: &Variant) -> String {
     let tracks = group_audio(m, v);
     let automatic = tracks.iter().copied().find(|a| a.default).or_else(|| tracks.first().copied());
-    format!("{}.{}", variant_identity(v), automatic.map(audio_identity).unwrap_or_else(|| "none".to_string()))
+    let suffix = match automatic {
+        Some(a) => automatic_external(m, a).then(|| audio_identity(a)),
+        None => embedded_identity(m, v),
+    };
+    format!("{}.{}", variant_identity(v), suffix.as_deref().unwrap_or("unresolved"))
 }
 
 pub fn probe_hls_master(m: &Master, duration_sec: f64, _interactive: bool) -> StreamProbe {
@@ -145,13 +221,7 @@ pub fn probe_hls_master(m: &Master, duration_sec: f64, _interactive: bool) -> St
         .iter()
         .map(|v| {
             let tracks = group_audio(m, v);
-            let audio = if !tracks.is_empty() {
-                "separate"
-            } else if v.codecs.as_deref().map(|c| !has_audio_codec(c)).unwrap_or(false) {
-                "none"
-            } else {
-                "muxed"
-            };
+            let audio = hls_audio_kind(m, v, &tracks);
             VariantOut {
                 id: variant_choice_id(m, v),
                 height: v.height,
@@ -161,6 +231,11 @@ pub fn probe_hls_master(m: &Master, duration_sec: f64, _interactive: bool) -> St
                 est_bytes: est_bytes(v.avg_bandwidth.unwrap_or(v.bandwidth), duration_sec),
                 audio,
                 audio_track_ids: Some(tracks.iter().map(|a| audio_identity(a)).collect()),
+                mixed_audio: tracks.first().filter(|first| {
+                    m.audio.iter().any(|a| a.group == first.group && a.uri.is_none())
+                }).map(|_| MixedAudio {
+                    default_id: tracks.iter().find(|a| a.default).filter(|a| automatic_external(m, a)).map(|a| audio_identity(a)),
+                }),
             }
         })
         .collect();
@@ -185,6 +260,7 @@ pub fn probe_hls_media(p: &MediaPlan, url: &str) -> StreamProbe {
             codecs: None,
             est_bytes: None,
             audio_track_ids: None,
+            mixed_audio: None,
             audio: "muxed",
         }],
         audio_tracks: vec![],
@@ -200,20 +276,27 @@ pub struct Selected {
     pub bandwidth: u64,
 }
 
+/// The suffix records the automatic track. It can change on reorder without changing an explicit track.
+pub(crate) fn hls_choice(spec: &StreamSpec) -> Option<(&str, &str)> {
+    let (variant, automatic) = spec.variant_id.split_once('.')?;
+    Some((variant, spec.audio_id.as_deref().unwrap_or(automatic)))
+}
+
 /// Resolve only a unique previously inspected rendition and its exact selected or automatic audio.
 pub fn select_hls(m: &Master, spec: &StreamSpec) -> Result<Selected, StreamError> {
-    let (variant_id, automatic_id) = spec.variant_id.split_once('.').ok_or(StreamError::Unsupported)?;
+    let (variant_id, wanted) = hls_choice(spec).ok_or(StreamError::Unsupported)?;
     let mut variants = m.variants.iter().filter(|v| variant_identity(v) == variant_id);
     let v = variants.next().ok_or(StreamError::Unsupported)?;
     if variants.next().is_some() { return Err(StreamError::Unsupported); }
     let group = group_audio(m, v);
-    let wanted = spec.audio_id.as_deref().unwrap_or(automatic_id);
-    let audio_uri = if wanted == "none" && spec.audio_id.is_none() && group.is_empty() {
+    let audio_uri = if spec.audio_id.is_none() && group.is_empty() {
+        if embedded_identity(m, v).as_deref() != Some(wanted) { return Err(StreamError::Unsupported); }
         None
     } else {
         let mut matches = group.iter().copied().filter(|a| audio_identity(a) == wanted);
         let audio = matches.next().ok_or(StreamError::Unsupported)?;
         if matches.next().is_some() { return Err(StreamError::Unsupported); }
+        if spec.audio_id.is_none() && !automatic_external(m, audio) { return Err(StreamError::Unsupported); }
         audio.uri.clone()
     };
     Ok(Selected { video_uri: v.uri.clone(), audio_uri, height: v.height, bandwidth: v.avg_bandwidth.unwrap_or(v.bandwidth) })
@@ -234,6 +317,7 @@ pub fn probe_dash(d: &Dash) -> StreamProbe {
             codecs: r.codecs.clone(),
             est_bytes: est_bytes(r.bandwidth, d.duration_sec),
             audio_track_ids: None,
+            mixed_audio: None,
             audio: if has_sets {
                 "separate"
             } else if r.codecs.as_deref().map(has_audio_codec).unwrap_or(false) {
@@ -255,6 +339,7 @@ pub fn probe_dash(d: &Dash) -> StreamProbe {
                     codecs: best.codecs.clone(),
                     est_bytes: est_bytes(best.bandwidth, d.duration_sec),
                     audio_track_ids: None,
+                    mixed_audio: None,
                     audio: "muxed",
                 });
             }
@@ -411,6 +496,7 @@ mod tests {
             codecs: None,
             est_bytes: None,
             audio_track_ids: None,
+            mixed_audio: None,
             audio: "muxed",
         };
         let mut list = vec![v("a", Some(360), 500), v("b", None, 9999), v("c", Some(1080), 100), v("d", Some(360), 900)];
@@ -423,6 +509,116 @@ mod tests {
     fn segment_cap() {
         assert!(check_count(20_000).is_ok());
         assert_eq!(check_count(20_001), Err(StreamError::Unsupported));
+    }
+
+    fn audio_master(entries: &str) -> Master {
+        master(&format!("#EXTM3U\n{entries}#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"g\"\nvideo.m3u8\n"))
+    }
+
+    const INSIDE: &str = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",NAME=\"English\",LANGUAGE=\"en\",AUTOSELECT=YES,DEFAULT=YES\n";
+    const OTHER: &str = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",NAME=\"Hindi\",LANGUAGE=\"hi\",AUTOSELECT=YES,DEFAULT=NO\n";
+
+    fn automatic_spec(m: &Master) -> StreamSpec {
+        spec(StreamKind::Hls, &probe_hls_master(m, 10.0, true).variants[0].id, None)
+    }
+
+    #[test]
+    fn muxed_contract_identity_survives_reorder_but_not_a_change_of_sound() {
+        let one = audio_master(INSIDE);
+        let saved = automatic_spec(&one);
+        assert_eq!(select_hls(&one, &saved).unwrap().audio_uri, None);
+        for changed in [OTHER.to_owned(), String::new(), INSIDE.replace("AUTOSELECT=", "CHANNELS=\"6\",AUTOSELECT=")] {
+            assert_eq!(select_hls(&audio_master(&changed), &saved), Err(StreamError::Unsupported));
+        }
+        let reordered = "#EXT-X-MEDIA:DEFAULT=YES,AUTOSELECT=YES,LANGUAGE=\"en\",NAME=\"English\",GROUP-ID=\"g\",TYPE=AUDIO\n";
+        let unrelated = OTHER.replace("\"g\"", "\"other\"");
+        assert_eq!(saved, automatic_spec(&audio_master(&format!("{unrelated}{reordered}"))));
+        let pair = audio_master(&format!("{INSIDE}{OTHER}"));
+        let reversed = audio_master(&format!("{OTHER}{INSIDE}"));
+        let pair_pick = automatic_spec(&pair);
+        assert_eq!(pair_pick, automatic_spec(&reversed));
+        assert!(select_hls(&reversed, &pair_pick).is_ok());
+        assert!(select_hls(&pair, &saved).is_err());
+        let flipped = audio_master(&format!("{}{}", INSIDE.replace("DEFAULT=YES", "DEFAULT=NO"), OTHER.replace("DEFAULT=NO", "DEFAULT=YES")));
+        assert!(select_hls(&flipped, &pair_pick).is_err());
+        let weak = spec(StreamKind::Hls, &format!("{}.none", variant_identity(&one.variants[0])), None);
+        assert!(select_hls(&one, &weak).is_err());
+        let plain = master("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nvideo.m3u8\n");
+        assert!(automatic_spec(&plain).variant_id.ends_with(".none"));
+        assert!(select_hls(&plain, &automatic_spec(&plain)).is_ok());
+    }
+
+    #[test]
+    fn muxed_contract_missing_or_ambiguous_group_never_confirms_itself() {
+        for entries in [String::new(), INSIDE.replace("\"g\"", "\"other\""), format!("{INSIDE}{INSIDE}"),
+            format!("{}{OTHER}", INSIDE.replace("DEFAULT=YES", "DEFAULT=NO")),
+            format!("{INSIDE}{}", OTHER.replace("DEFAULT=NO", "DEFAULT=YES")),
+            format!("{INSIDE}{}", OTHER.replace("Hindi", "English"))] {
+            let m = audio_master(&entries);
+            assert_eq!(select_hls(&m, &automatic_spec(&m)), Err(StreamError::Unsupported), "{entries}");
+        }
+    }
+
+    #[test]
+    fn muxed_contract_mixed_group_preserves_explicit_external_only_when_present() {
+        let outside = OTHER.replace("NAME=", "URI=\"hi.m3u8\",NAME=");
+        let mixed = audio_master(&format!("{INSIDE}{outside}"));
+        let auto = automatic_spec(&mixed);
+        let explicit = spec(StreamKind::Hls, &auto.variant_id, Some(&audio_identity(&mixed.audio[1])));
+        let reordered = audio_master(&format!("{outside}{INSIDE}"));
+        assert_eq!(select_hls(&reordered, &explicit).unwrap().audio_uri.as_deref(), Some("https://cdn.test/hi.m3u8"));
+        assert!(select_hls(&audio_master(INSIDE), &explicit).is_err());
+        assert!(select_hls(&mixed, &auto).is_err());
+        let ext_default = audio_master(&format!("{}{}", INSIDE.replace("DEFAULT=YES", "DEFAULT=NO"), outside.replace("DEFAULT=NO", "DEFAULT=YES")));
+        assert!(select_hls(&ext_default, &auto).is_err());
+        let hints = |m: &Master| serde_json::to_value(probe_hls_master(m, 12.0, true)).unwrap();
+        assert_eq!(hints(&mixed)["variants"][0]["mixed_audio"], serde_json::json!({"default_id":null}));
+        assert_eq!(hints(&ext_default)["variants"][0]["mixed_audio"]["default_id"], audio_identity(&ext_default.audio[1]));
+        assert!(hints(&audio_master(INSIDE))["variants"][0].get("mixed_audio").is_none());
+        assert_eq!(select_hls(&ext_default, &automatic_spec(&ext_default)), select_hls(&mixed, &explicit));
+    }
+
+    #[test]
+    fn hls_audio_evidence_keeps_in_band_audio_and_valid_groups() {
+        let inside = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",NAME=\"Inside\"";
+        let outside = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"g\",NAME=\"Track\",URI=\"a.m3u8\"";
+        let both = format!("{inside}\n{outside}");
+        let mut failures = Vec::new();
+        let mut check = |label: &str, codecs: &str, group: &str, entries: &str, expected: &str| {
+            let codec_attr = if codecs.is_empty() { String::new() } else { format!(",CODECS=\"{codecs}\"") };
+            let group_attr = if group.is_empty() { String::new() } else { format!(",AUDIO=\"{group}\"") };
+            let text = format!("#EXTM3U\n{entries}\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=720x1280{codec_attr}{group_attr}\nv.m3u8");
+            let m = master(&text);
+            for interactive in [false, true] {
+                let probe = probe_hls_master(&m, 12.0, interactive);
+                let v = &probe.variants[0];
+                if v.audio != expected {
+                    failures.push(format!("{label} interactive={interactive} expected {expected}, got {}", v.audio));
+                }
+                if expected == "separate" {
+                    assert_eq!(probe.audio_tracks.len(), 1);
+                    if interactive {
+                        assert_eq!(v.audio_track_ids.as_deref(), Some(&[probe.audio_tracks[0].id.clone()][..]));
+                    }
+                }
+            }
+        };
+        for codec in ["aac", "ALAC", "ac-4.02.01", "AC3", "eac3", "dts", "dtsc", "dtse", "dtsh", "dtsl",
+                      "mp4a.40.2", "AC-3", "ec-3", "opus", "fLaC", "mp3", "vorbis"] {
+            check(codec, &format!("avc1.640028, {codec} "), "", "", "muxed");
+        }
+        check("audio first", "AAC, avc1.640028", "", "", "muxed");
+        check("in band", "avc1", "g", inside, "muxed");
+        check("unrelated group", "avc1", "other", inside, "none");
+        check("unreferenced group", "avc1", "", inside, "none");
+        check("external", "avc1", "g", outside, "separate");
+        check("external priority", "avc1,mp4a", "g", &both, "separate");
+        check("broken group", "avc1,mp4a", "missing", outside, "none");
+        check("missing codecs", "", "", "", "muxed");
+        check("silent", "avc1.640028", "", "", "none");
+        check("unknown", "avc1.640028,zzzz", "", "", "none");
+        check("substring", "avc1.640028,notmp4a", "", "", "none");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

@@ -255,6 +255,9 @@ object VideoWork {
     /** Forgets a finished queue or a failed job. A running queue or a waiting job is refused. */
     fun dismiss(c: Context, id: String): Map<String, Any?> = synchronized(lock) {
         val item = load(c, id) ?: return@synchronized mapOf("ok" to true)
+        if (item.optBoolean("undoRetryable")) {
+            return@synchronized mapOf("ok" to false, "code" to "INVALID_STATE", "message" to "Finish Undo first.")
+        }
         // A batch that waits for Wi-Fi or is being undone is still work: Undo is never left half done by a dismiss.
         val live = (item.optString("kind") == "queue" && item.optString("state") in setOf("running", "waitingNetwork", "undoing")) ||
             (item.optString("kind") == "job" && item.optString("state") != "failed")

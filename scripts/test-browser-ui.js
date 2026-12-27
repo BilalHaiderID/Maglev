@@ -96,56 +96,105 @@ async function main() {
       createElement: (tag, props, ...children) => ({ tag, props: props ?? {}, children }),
       useState: (first) => { const s = slot(() => ({ v: first })); return [s.v, (n) => { const v = typeof n === 'function' ? n(s.v) : n; if (!Object.is(v, s.v)) { s.v = v; dirty = true; } }]; },
       useRef: (first) => slot(() => ({ current: first })),
-      useMemo: (make) => make(),
+      useMemo: (make, deps) => {
+        const saved = slot(() => ({}));
+        if (changed(saved.deps, deps)) { saved.deps = deps; saved.value = make(); }
+        return saved.value;
+      },
       useEffect: (run, deps) => { const s = slot(() => ({})); if (changed(s.deps, deps)) { s.deps = deps; effects.push(() => { s.stop?.(); s.stop = run() || undefined; }); } },
     };
     const any = () => new Proxy(() => '', { get: (_t, k) => (typeof k === 'symbol' || k === 'then' ? undefined : any()) });
-    const probes = [], starts = [], streams = [];
-    let answer;
+    const probes = [], starts = [], streams = [], sortRequests = [];
+    const duplicateTimers = new Map();
+    const saveChoice = await import('../utils/saveChoice.ts');
+    const { categoryIdForFolder } = await import('../utils/sortDestination.ts');
+    const { DEFAULT_SORT_FOLDERS } = await import('../modules/maglev-engine/src/sortFolders.ts');
+    const { sanitizeFileName } = await import('../modules/maglev-engine/src/downloadLink.ts');
+    const sortByType = { enabled: false, folders: DEFAULT_SORT_FOLDERS };
+    let answer, pickedFolder = null, field, saveCard;
     const actions = { showNotice() {},
       probeUrl: async (url, options) => { probes.push({ url, ...options }); return answer(options); },
       startDownload: async (url, options) => { starts.push({ url, ...options }); return { ok: true, id: '1' }; } };
     const modules = {
       react: { __esModule: true, default: React, ...React },
       'react-native': { StyleSheet: { create: (s) => s }, Text: 'Text', View: 'View' },
-      'maglev-engine': { sanitizeFileName: (n) => n, maglevEngine: { sortPreview: async () => ({ known: false }) } },
+      'maglev-engine': { sanitizeFileName, maglevEngine: {
+        sortPreview: (request) => new Promise(resolve => sortRequests.push({ request, resolve })),
+        downloadConflict: async () => ({ ok: true, conflict: null, plan: 'fixture-plan' }),
+      } },
       '../ui': { Banner: 'Banner', Button: 'Button', ButtonPair: 'ButtonPair', TextField: 'TextField' },
       '../../context/ThemeContext': { useTheme: () => ({ colors: {} }) },
-      '../../context/SettingsContext': { useSettings: () => ({ settings: { storage: { sortByType: { enabled: false } }, network: {} } }) },
+      '../../context/SettingsContext': { useSettings: () => ({ settings: { storage: { sortByType }, network: {} } }) },
       '../../context/EngineContext': {
         useEngineState: () => ({}),
         useEngineActions: () => actions,
       },
       '../../utils/useDownloadAdmission': { useDownloadAdmission: () => ({ doesntFit: false }) },
       '../../utils/downloadCopy': await import('../utils/downloadCopy.ts'),
+      '../../utils/downloadDuplicate': await import('../utils/downloadDuplicate.ts'),
       '../../utils/prefs/browser': { getBrowserPrefs: () => ({}) },
       '../../utils/prefs/linkDownloads': { partsSegments: () => ({}) },
-      '../../utils/saveChoice': { saveOptions: () => ({}) },
+      '../../utils/saveChoice': saveChoice,
       '../../utils/stats/tag': { statsOption: () => ({}), browserTag: () => '' },
-      '../add/useSaveTo': { useSaveTo: () => ({ target: {}, select() {}, remember() {}, blocked: false }) },
+      '../add/useSaveTo': { useSaveTo: ({ detectedFolder }) => ({
+        detectedFolder,
+        target: saveChoice.saveTarget(saveChoice.effectiveChoice(pickedFolder, sortByType.enabled),
+          categoryIdForFolder(sortByType.folders, detectedFolder)),
+        select(choice) { pickedFolder = choice; }, remember() {}, blocked: false,
+      }) },
+      '../add/SaveToCard': { SaveToCard: 'SaveToCard' },
       '../transfers/relink': { RELINK: {}, looksLikeSameFile: () => false },
       './downloadHeaders': { buildDownloadHeaders: async () => ({}) },
       './pageUrlOption': { pageUrlOption: () => ({}) },
       './defaultName': await import('../components/browser/defaultName.ts'),
       './foundFilter': await import('../components/browser/foundFilter.ts'),
     };
-    const code = ts.transpileModule(read('components/browser/FoundDownload.tsx'),
+    const compile = file => ts.transpileModule(read(file),
       { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, esModuleInterop: true } }).outputText;
+    const resolve = name => modules[name] ?? any();
+    const duplicate = {};
+    new Function('require', 'exports', 'setTimeout', 'clearTimeout', compile('components/add/DuplicateChoices.tsx'))(
+      resolve, duplicate,
+      (run, delay) => {
+        const timer = Symbol();
+        duplicateTimers.set(timer, { run, delay });
+        return timer;
+      },
+      timer => duplicateTimers.delete(timer),
+    );
+    modules['../add/DuplicateChoices'] = duplicate;
     const out = {};
     let warned = false;
-    new Function('require', 'exports', code)((name) => modules[name] ?? any(), out);
+    new Function('require', 'exports', compile('components/browser/FoundDownload.tsx'))(resolve, out);
     const show = async (target) => {
       let tree;
       for (let i = 0; i < 20; i++) {
         at = 0; dirty = false; effects = [];
         tree = out.FoundDownloadSheet({ target, onClose() {}, onStream: (...args) => streams.push(args) });
         for (const run of effects) run();
+        for (const [timer, task] of duplicateTimers) {
+          if (task.delay !== 100) continue;
+          duplicateTimers.delete(timer);
+          task.run();
+        }
         await new Promise((done) => setImmediate(done));
         if (!dirty && !effects.length) break;
       }
       const buttons = {};
       warned = false;
-      const walk = (n) => { if (Array.isArray(n)) n.forEach(walk); else if (n?.props) { if (n.tag === 'Banner' && n.props.tone === 'warning') warned = true; if (n.tag === 'Button') buttons[n.props.label] = n.props.onPress; walk(n.children); } };
+      field = saveCard = null;
+      const walk = (n) => {
+        if (Array.isArray(n)) n.forEach(walk);
+        else if (n?.props) {
+          if (n.tag === 'Banner' && n.props.tone === 'warning') warned = true;
+          if (n.tag === 'Button' && !(n.props.disabled || n.props.held || n.props.loading)) {
+            buttons[n.props.label] = n.props.onPress;
+          }
+          if (n.tag === 'TextField') field = n.props;
+          if (n.tag === 'SaveToCard') saveCard = n.props.save;
+          walk(n.children);
+        }
+      };
       walk(tree);
       return buttons;
     };
@@ -186,6 +235,73 @@ async function main() {
     check('a playlist takes the permission to the stream sheet', streams.length === 1 && streams[0][2] === true &&
       /onStream=\{\(t, kind, allowLan\)[\s\S]*?openStreamFor\([^\n]*allowLan/.test(read('app/browser.tsx')) &&
       /<StreamSheet\s[^>]*allowLan=\{streamItem\?\.allowLan\}/.test(read('app/browser.tsx')));
+
+    await show(null);
+    sortByType.enabled = true;
+    answer = () => ({ ok: true, name: 'fixture.mp4', size: 10, contentType: 'video/mp4' });
+    const video = { ...target, url: 'https://fixture.test/fixture.mp4', name: 'fixture.mp4', mime: 'video/mp4' };
+    const folders = folder => ({ known: true, folder });
+    await show(video);
+    sortRequests.at(-1).resolve(folders('Videos'));
+    await show(video);
+    check('the ready found file shows its detected type', saveCard.detectedFolder === 'Videos');
+
+    field.onChangeText('draft');
+    await show(video);
+    const basename = sortRequests.at(-1);
+    check('a basename preview sends the server MIME used by Start',
+      basename.request.name === 'draft' && basename.request.contentType === 'video/mp4');
+    check('a renamed file does not inherit the previous preview while it waits', saveCard.detectedFolder == null);
+    basename.resolve(folders('Videos'));
+    await show(video);
+    check('the renamed basename can still show Videos', saveCard.detectedFolder === 'Videos');
+
+    field.onChangeText('draft.txt');
+    await show(video);
+    const document = sortRequests.at(-1);
+    field.onChangeText('another-name');
+    sheet = await show(video);
+    check('Start is enabled after duplicate checking while the automatic preview is still pending', !!sheet.Start);
+    check('a pending Start has no automatic category from the prior file name', saveCard.target.sort && !saveCard.target.category);
+    document.resolve(folders('Documents'));
+    sheet = await show(video);
+    check('a late result cannot restore the prior preview', saveCard.detectedFolder == null);
+    sheet.Start?.();
+    await show(video);
+    const pendingStart = starts.at(-1);
+    check('Start while the preview is pending sends the renamed file and server MIME for native sorting',
+      pendingStart.name === 'another-name' && pendingStart.duplicateMime === 'video/mp4' &&
+      pendingStart.sort === true && pendingStart.category == null && pendingStart.duplicatePlan === 'fixture-plan');
+
+    await show(null);
+    await show(video);
+    field.onChangeText(' draft.txt ');
+    await show(video);
+    const renamedDocument = sortRequests.at(-1);
+    renamedDocument.resolve(folders('Documents'));
+    sheet = await show(video);
+    check('an explicitly typed suffix can change the automatic displayed category',
+      renamedDocument.request.name === 'draft.txt' && renamedDocument.request.contentType === 'video/mp4' &&
+      saveCard.detectedFolder === 'Documents');
+    sheet.Start?.();
+    await show(video);
+    check('the settled preview supplies the same sanitized name and selected automatic category to Start',
+      starts.at(-1).name === 'draft.txt' && starts.at(-1).category === 'documents');
+
+    for (const choice of [{ kind: 'type', id: 'other' }, { kind: 'folder', path: 'Synthetic/Chosen' }, { kind: 'default' }]) {
+      await show(null);
+      await show(video);
+      pickedFolder = choice;
+      field.onChangeText('draft.txt');
+      sheet = await show(video);
+      sheet.Start?.();
+      await show(video);
+      const actual = starts.at(-1);
+      const expected = saveChoice.saveTarget(choice, null);
+      check('the explicit ' + choice.kind + ' choice wins while the automatic preview is pending',
+        actual.sort === expected.sort && actual.category === expected.category && actual.folder === expected.folder);
+    }
+
   }
 
   console.log('early read cap');
@@ -817,6 +933,14 @@ async function main() {
     check('scoped submission rejects stale or missing tracks without substituting audio',
       select(low, 't1') === null && select(low, 'gone') === null &&
       select({ ...low, audioTrackIds: [] }) === null && select({ ...low, audioTrackIds: ['gone'] }) === null);
+    const mixed = { ...one, mixedAudio: { defaultId: null } };
+    const automatic = { ...low, mixedAudio: { defaultId: 't3' } };
+    check('a mixed group needs a real press even for one external alternative',
+      sc.needsAudioPicker(mixed, tr) && sc.displayedAudio(mixed, tracks(mixed)) === null &&
+      select(mixed) === null && select(mixed, 't3')?.audioId === 't3' && select(mixed, 't2') === null);
+    check('the declared default remains automatic until a press',
+      sc.displayedAudio(automatic, tracks(automatic)) === 't3' && !('audioId' in select(automatic)) &&
+      select(automatic, 't2')?.audioId === 't2');
     const muxed = { ...low, audio: 'muxed', audioTrackIds: [] };
     check('a scoped muxed quality clears separate audio and rejects a stale explicit ID',
       sc.defaultAudio(tracks(muxed), 't2') === null && !('audioId' in select(muxed)) && select(muxed, 't2') === null);
@@ -893,18 +1017,21 @@ async function main() {
     /probeStream\(link, \{ \.\.\.options, mediaDiagnostics, listStreamQualities: true \}\)/.test(sheetSrc) &&
     sheetSrc.split('listStreamQualities').length === 2);
   check('the sheet filters audio on initial pick, quality change and display',
-    /defaultAudio\(audioTracksFor\(.*res\.audioTracks/.test(sheetSrc) &&
-    /setAudioId\(\(current\) => defaultAudio\(audioTracksFor\(v, probe\.audioTracks\), current\)/.test(sheetSrc) &&
+    /setVariantId\(initial\?\.id \?\? null\);\s+setAudioId\(null\)/.test(sheetSrc) &&
+    /const nextAudio = audioTracksFor\(v, probe\.audioTracks\)\.find/.test(sheetSrc) && /setAudioId\(nextAudio\)/.test(sheetSrc) &&
+    /displayedAudio\(variant, tracks, audioId\)/.test(sheetSrc) && /setAudioId\(t\.id\)/.test(sheetSrc) &&
     /audioTracksFor\(variant, probe\.audioTracks\)/.test(sheetSrc) && /\{tracks\.map\(/.test(sheetSrc));
   check('start and queue both require a valid selection', /if \(!selection\) return;/.test(sheetSrc) &&
-    /stream: selection,/.test(sheetSrc) && (sheetSrc.match(/disabled=\{[^}]*!selection/g) ?? []).length === 2);
+    /stream: selection,/.test(sheetSrc) &&
+    /<Button\s+label=\{queueCopy\.addToQueue\}[^>]*disabled=\{[^}]*!selection/.test(sheetSrc) &&
+    /<MorphButton\s+label="Start"[^>]*disabled=\{[^}]*!selection/.test(sheetSrc));
   check('the quality sheet shows no MP4 switch', !/Toggle/.test(sheetSrc) && !/saveAsMp4/i.test(sheetSrc));
   check('the quality sheet adds once, even on a double tap', /if \(phase !== 'ready' \|\| !probe \|\| !variant\) return;/.test(sheetSrc));
   check('Start and Add to queue stop reading cookies when the sheet closes',
     /const selectionChanged = \(\) => actionToken !== token\.current;/.test(sheetSrc) &&
     /await streamHeaders\(target, selectionChanged\);\s*if \(!headers \|\| selectionChanged\(\)\)/.test(sheetSrc));
   check('quality and audio choices lock while the selection is submitted',
-    (sheetSrc.match(/<RadioCard\s+[^>]*?disabled=\{adding\}/g) ?? []).length === 2 &&
+    (sheetSrc.match(/<RadioCard\s+[^>]*?disabled=\{adding \|\| relinking\}/g) ?? []).length === 2 &&
     /<PressableScale\s+[^>]*?disabled=\{disabled\}/.test(read('components/ui/RadioCard.tsx')));
   check('closing the sheet retires its requests before the parent renders',
     /const closeSheet = \(\) => \{\s*token\.current\+\+;\s*onClose\(\);/.test(sheetSrc) &&

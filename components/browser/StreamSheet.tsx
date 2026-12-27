@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useNavigation } from 'expo-router';
-import { getCookies, getDownloadCookies, sanitizeFileName, type FoundItem, type StreamProbe } from 'maglev-engine';
+import { getCookies, getDownloadCookies, sanitizeFileName, type FoundItem, type StreamProbe, type StreamSelection } from 'maglev-engine';
 import { useTheme } from '../../context/ThemeContext';
 import { useEngineActions, useEngineState } from '../../context/EngineContext';
 import { ThemeColors, spacing, type } from '../../constants/theme';
@@ -29,7 +29,7 @@ import { useSaveTo } from '../add/useSaveTo';
 import { saveOptions } from '../../utils/saveChoice';
 import { pageUrlOption } from './pageUrlOption';
 import { noteStarted, visitOf } from './foundButtonMarks';
-import { audioLabel, audioTracksFor, buildSelection, defaultAudio, isAudioOnly, needsAudioPicker, pickStreamVariant, qualityLabel } from './streamChoice';
+import { audioLabel, audioTracksFor, buildSelection, displayedAudio, isAudioOnly, needsAudioPicker, pickStreamVariant, qualityLabel } from './streamChoice';
 import { preferredStreamName } from './defaultName';
 import { getBrowserPrefs } from '../../utils/prefs/browser';
 import { browserTag, statsOption } from '../../utils/stats/tag';
@@ -100,6 +100,7 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
   // The link and User-Agent the probe was answered with. The download must use the same pair.
   const [relinking, setRelinking] = useState(false);
   const accepted = useRef<{ url: string; userAgent: string } | null>(null);
+  const explicitPick = useRef<{ token: number; id: string; done: RelinkCompletion; choice: StreamSelection | null } | null>(null);
   const actionAttempt = useRef<{ isStale: () => boolean } | null>(null);
   const relinkNow = useRef({ id: relink?.download.id, done: onRelinkDone });
   relinkNow.current = { id: relink?.download.id, done: onRelinkDone };
@@ -179,7 +180,7 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
         setProbe(res);
         const initial = pickStreamVariant(res.variants, getBrowserPrefs().streamQuality);
         setVariantId(initial?.id ?? null);
-        setAudioId(defaultAudio(audioTracksFor(initial, res.audioTracks)));
+        setAudioId(null);
         if (!editedRef.current) {
           const next = preferredStreamName({
             pageTitle,
@@ -257,6 +258,7 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
   const adding = phase === 'adding';
   const mobileNote = phase === 'ready' ? mobileDataLine(onMeteredNetwork, settings.network.wifiOnly, variant?.estBytes ?? null, false) : null;
   const tracks = probe ? audioTracksFor(variant, probe.audioTracks) : [];
+  const shownAudio = displayedAudio(variant, tracks, audioId);
   const selection = probe && variant ? buildSelection(probe.kind, probe, variant, audioId) : null;
   const askAudio = probe ? needsAudioPicker(variant, probe.audioTracks) : false;
 
@@ -268,7 +270,9 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
 
   // A download waiting for a link from this page. The engine reads the stream again for the quality it saves.
   const waiting = relink && it.stream && phase === 'ready' && takesStream(relink.download, it.stream) ? relink.download : null;
-  const sameStream = waiting != null && looksLikeSameStream(waiting, name);
+  // A matching name cannot recover an old positional HLS choice. Keep its picker reachable.
+  const sameStream = waiting != null && looksLikeSameStream(waiting, name)
+    && !(it.stream === 'hls' && (waiting.downloaded > 0 || (waiting.stream?.segmentsDone ?? 0) > 0));
   const actionToken = token.current;
   const selectionChanged = () => actionToken !== token.current;
   // Both buttons can be pressed before the sheet renders its loading state.
@@ -281,9 +285,22 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
       if (actionAttempt.current === attempt) actionAttempt.current = null;
     };
   };
+  // A probe default is only a suggestion. A fresh owner or probe cannot inherit a radio press.
+  const rememberChoice = (choice: StreamSelection | null) => {
+    if (selectionChanged() || relinking || (actionAttempt.current && !actionAttempt.current.isStale())) return false;
+    if (waiting && it.stream === 'hls' && onRelinkDone) {
+      if (waiting.id !== relinkNow.current.id || onRelinkDone !== relinkNow.current.done || !onRelinkDone.isCurrent()) return false;
+      explicitPick.current = { token: actionToken, id: waiting.id, done: onRelinkDone, choice };
+    }
+    return true;
+  };
   const giveLink = async () => {
     if (!waiting || relinking || !onRelinkDone) return;
-    const isStale = () => selectionChanged() || waiting.id !== relinkNow.current.id
+    const pick = explicitPick.current;
+    const manual = pick?.token === actionToken && pick.id === waiting.id && pick.done === onRelinkDone;
+    const confirmedStream = manual ? pick.choice : null;
+    if (manual && !confirmedStream) return;
+    const isStale = () => selectionChanged() || pick !== explicitPick.current || waiting.id !== relinkNow.current.id
       || onRelinkDone !== relinkNow.current.done || !onRelinkDone.isCurrent();
     const release = claimAction(isStale);
     if (!release) return;
@@ -294,7 +311,7 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
       const headers = await streamHeaders(target, isStale).catch(() => null);
       if (isStale()) return;
       const res = headers
-        ? await refreshDownloadUrl(waiting.id, target.url, { headers, ...(allowLan ? { allowLan: true } : {}), ...privateOption, ...(it.private ? {} : pageUrlOption(it.pageUrl || pageUrl)) })
+        ? await refreshDownloadUrl(waiting.id, target.url, { headers, ...(confirmedStream ? { confirmedStream } : {}), ...(allowLan ? { allowLan: true } : {}), ...privateOption, ...(it.private ? {} : pageUrlOption(it.pageUrl || pageUrl)) })
         : { ok: false as const };
       const out = relinkOutcome(res, waiting.state);
       if (out.kind === 'updated') {
@@ -422,16 +439,18 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
             <View style={styles.cards} accessibilityRole="radiogroup">
               {probe.variants.map((v) => (
                 <RadioCard
-                  disabled={adding}
+                  disabled={adding || relinking}
                   key={v.id}
                   title={qualityLabel(v, probe.variants)}
                   description={v.audio === 'none' ? 'No sound' : streamBitrate(v.bandwidth)}
                   icon="file"
                   selected={v.id === variantId}
                   onPress={() => {
+                    const nextAudio = audioTracksFor(v, probe.audioTracks).find((t) => t.id === audioId)?.id ?? null;
+                    if (!rememberChoice(buildSelection(probe.kind, probe, v, nextAudio))) return;
                     haptic('select');
                     setVariantId(v.id);
-                    setAudioId((current) => defaultAudio(audioTracksFor(v, probe.audioTracks), current));
+                    setAudioId(nextAudio);
                   }}
                 />
               ))}
@@ -442,12 +461,13 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
                 <View style={styles.cards} accessibilityRole="radiogroup">
                   {tracks.map((t) => (
                     <RadioCard
-                      disabled={adding}
+                      disabled={adding || relinking}
                       key={t.id}
                       title={audioLabel(t, probe.audioTracks.indexOf(t))}
                       icon="play"
-                      selected={t.id === audioId}
+                      selected={t.id === shownAudio}
                       onPress={() => {
+                        if (!variant || !rememberChoice(buildSelection(probe.kind, probe, variant, t.id))) return;
                         haptic('select');
                         setAudioId(t.id);
                       }}
@@ -494,7 +514,7 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
             disabled={adding}
           />
           {/* A full phone allows this one too: it downloads nothing by itself. */}
-          {waiting ? <Button label={RELINK.useFor(waiting.name)} icon="link" variant="secondary" size="lg" fullWidth loading={relinking} disabled={relinking} onPress={() => void giveLink()} /> : null}
+          {waiting ? <Button label={RELINK.useFor(waiting.name)} icon="link" variant="secondary" size="lg" fullWidth loading={relinking} disabled={relinking || (it.stream === 'hls' && variant != null && !selection)} onPress={() => void giveLink()} /> : null}
           {/* Add to queue downloads nothing, so a full phone still allows it. */}
           {phase === 'error' ? null : (
             <Button
@@ -516,7 +536,7 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
               ) : (
                 <MorphButton label="Start" morphed={adding && !queuedAdd} disabled={phase !== 'ready' || !variant || !selection || doesntFit || save.blocked || relinking} onPress={() => void start()} />
               )}
-              <Button label="Cancel" variant="secondary" size="lg" fullWidth disabled={adding} onPress={closeSheet} />
+              <Button label="Cancel" variant="secondary" size="lg" fullWidth disabled={adding || relinking} onPress={closeSheet} />
             </ButtonPair>
           )}
         </View>

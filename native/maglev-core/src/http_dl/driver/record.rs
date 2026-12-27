@@ -28,6 +28,10 @@ pub(super) struct LegacyRecovery {
 #[serde(default)]
 pub struct DlRecord {
     pub id: String,
+    pub transfer_instance: Option<String>,
+    /// Identifies the newly inserted record even before its first durable save.
+    #[serde(skip)]
+    pub instance_candidate: Option<String>,
     /// The link without user name, password, or fragment.
     pub url: String,
     pub final_url: Option<String>,
@@ -121,6 +125,10 @@ pub struct DlRecord {
     pub stats: Option<StatsTag>,
     /// Set for an HLS or DASH download: ids and counts, nothing secret.
     pub stream: Option<StreamRec>,
+    /// Old HLS order numbers do not bind the bytes to a rendition. Recheck
+    /// recovered parts whenever a new playlist is resolved, even after restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verify_stream_prefix: bool,
     /// All bytes of a stream with separate video and audio parts (or a single file waiting for audio extraction or an
     /// MP4 rewrap) are in.
     pub mux_needed: bool,
@@ -150,6 +158,8 @@ pub struct DlRecord {
     pub secret_link: bool,
     /// The debrid job that owns this download, and the file of the torrent it holds.
     pub debrid_job_id: Option<String>,
+    /// Retained for recovering a child whose job had not yet saved its admission receipt.
+    pub debrid_owner_instance: Option<String>,
     /// After pruning, keep only the destination identity. Never use it to request links.
     pub debrid_batch_id: Option<String>,
     pub file_key: Option<String>,
@@ -250,6 +260,8 @@ impl Default for DlRecord {
     fn default() -> Self {
         DlRecord {
             id: String::new(),
+            transfer_instance: None,
+            instance_candidate: None,
             url: String::new(),
             final_url: None,
             name: String::new(),
@@ -293,6 +305,7 @@ impl Default for DlRecord {
             sound: None,
             stats: None,
             stream: None,
+            verify_stream_prefix: false,
             mux_needed: false,
             remux_to_mp4: false,
             ts_fallback: None,
@@ -304,6 +317,7 @@ impl Default for DlRecord {
             timing: Timing::default(),
             secret_link: false,
             debrid_job_id: None,
+            debrid_owner_instance: None,
             debrid_batch_id: None,
             file_key: None,
             debrid_subfolder: None,

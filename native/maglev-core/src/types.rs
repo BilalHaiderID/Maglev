@@ -33,6 +33,8 @@ pub struct Metadata {
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
     pub id: String,
+    #[serde(rename = "transferInstance")]
+    pub transfer_instance: Option<String>,
     pub name: String,
     pub state: TorrentState,
     pub paused_by: Option<String>,

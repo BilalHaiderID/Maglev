@@ -30,7 +30,8 @@ object VideoStreams {
     /**
      * The `options.stream` for a probe's answer, or null when no variant or required audio track matches.
      * Pick the tallest picture at or below [height], or the shortest if all are taller. For [audioOnly],
-     * prefer sound-only variants and pick the highest bandwidth. Separate audio takes the first track
+     * prefer sound-only variants and pick the highest bandwidth. Mixed groups defer to a verified external default or stop.
+     * Other separate audio takes the first track
      * in probe order that belongs to the chosen variant. DASH and older HLS probes share all tracks.
      */
     internal fun selection(probe: Map<String, Any?>, height: Int?, audioOnly: Boolean): Map<String, Any?>? {
@@ -53,6 +54,14 @@ object VideoStreams {
         if (picked["audio"] == "separate") {
             @Suppress("UNCHECKED_CAST")
             val tracks = (probe["audio_tracks"] as? List<Map<String, Any?>>) ?: (probe["audioTracks"] as? List<Map<String, Any?>>).orEmpty()
+            if (probe["kind"] == "hls" && ("mixed_audio" in picked || "mixedAudio" in picked)) {
+                val mixed = (picked["mixed_audio"] ?: picked["mixedAudio"]) as? Map<*, *> ?: return null
+                val id = (mixed["default_id"] ?: mixed["defaultId"]) as? String ?: return null
+                val ids = (picked["audio_track_ids"] ?: picked["audioTrackIds"]) as? List<*> ?: return null
+                if (id.isBlank() || ids.count { it == id } != 1 || tracks.count { it["id"] == id } != 1) return null
+                // No language was pressed. Leave audioId absent so the engine rechecks its recorded default.
+                return sel
+            }
             sel["audioId"] = if (probe["kind"] == "hls" && ("audio_track_ids" in picked || "audioTrackIds" in picked)) {
                 val ids = (picked["audio_track_ids"] ?: picked["audioTrackIds"]) as? List<*> ?: return null
                 val group = ids.toHashSet()

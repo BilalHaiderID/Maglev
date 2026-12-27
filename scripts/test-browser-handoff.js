@@ -22,7 +22,7 @@ async function run(oldId, nextId, {
   }, { isCurrent: () => ownerCurrent });
   const nextEnd = Object.assign(() => { ended++; return true; }, { isCurrent: () => true });
   const context = { exports: {}, waiting: { id: oldId, state: 'needs_link' }, relinking: false, token: { current: 1 },
-    actionAttempt: { current: null },
+    actionAttempt: { current: null }, explicitPick: { current: null },
     relinkNow: { current: { id: oldId, done: firstEnd } }, onRelinkDone: firstEnd,
     setRelinking() {}, setMessage: message => messages.push(message), streamHeaders: (_, cancelled) => new Promise(resolve => { headersReady = resolve; isCancelled = cancelled; }), headerTarget: () => ({}),
     refreshDownloadUrl: () => new Promise(resolve => { dispatched++; finish = resolve; }),
@@ -81,7 +81,7 @@ async function queuedPresses(replacement, replaceSelection = false) {
   const next = Object.assign(() => { consumed++; return true; }, { isCurrent: () => true });
   const context = {
     exports: {}, waiting: { id: 'first', state: 'needs_link' }, relinking: false, token: { current: 1 },
-    actionAttempt: { current: null },
+    actionAttempt: { current: null }, explicitPick: { current: null },
     relinkNow: { current: { id: 'first', done: first } }, onRelinkDone: first,
     setRelinking() {}, setMessage() {}, headerTarget: () => ({}), streamHeaders: async () => ({}),
     refreshDownloadUrl: async () => { dispatched++; return { ok: true }; },
@@ -106,7 +106,8 @@ async function queuedPresses(replacement, replaceSelection = false) {
 
 async function pickerActions() {
   const source = sheet.slice(sheet.indexOf('  const headerTarget ='), sheet.indexOf('  // The stream the download waits for:'));
-  const compiled = ts.transpileModule(source + '\nexports.actions = { start, giveLink };', {
+  const close = sheet.slice(sheet.indexOf('  const closeSheet ='), sheet.indexOf('  if (!it) return null;'));
+  const compiled = ts.transpileModule(close + source + '\nexports.actions = { start, giveLink, choose: rememberChoice, closeSheet };', {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const noop = () => {};
@@ -115,15 +116,15 @@ async function pickerActions() {
 
   function picker() {
     const accepted = { current: null }, token = { current: 1 }, actionAttempt = { current: null };
-    const relinkNow = { current: null };
-    const reads = [], adds = [], refreshes = [], finishes = [], addReplies = [];
+    const relinkNow = { current: null }, explicitPick = { current: null };
+    const reads = [], adds = [], refreshes = [], finishes = [], addReplies = [], feedback = [];
     function render(name, isPrivate = false, holdAdd = false) {
       const it = { url: `https://sample.test/${name}`, session: name, private: isPrivate, stream: 'hls' };
       const done = Object.assign(() => done.isCurrent(), { isCurrent: () => relinkNow.current.done === done });
       relinkNow.current = { id: 'waiting', done };
       accepted.current = { url: `${it.url}?probe`, userAgent: name };
       const ctx = {
-        exports: {}, token, accepted, actionAttempt, relinkNow,
+        exports: {}, token, accepted, actionAttempt, relinkNow, explicitPick,
         it, phase: 'ready', probe: {}, variant: {}, selection: { variantId: name }, name, pageUrl: '',
         relink: { download: { id: 'waiting' } }, onRelinkDone: done, relinking: false,
         takesStream: () => true, looksLikeSameStream: () => false,
@@ -136,20 +137,86 @@ async function pickerActions() {
           adds.push({ url, options });
           return holdAdd ? new Promise(resolve => addReplies.push(resolve)) : { ok: true };
         },
-        refreshDownloadUrl: (id, url) => new Promise(resolve => { refreshes.push({ id, url }); finishes.push(resolve); }),
-        relinkOutcome: () => ({ kind: 'updated' }), allowLan: false, getBrowserPrefs: empty,
+        refreshDownloadUrl: (id, url, options) => new Promise(resolve => { refreshes.push({ id, url, options }); finishes.push(resolve); }),
+        relinkOutcome: res => res.ok ? { kind: 'updated' } : { kind: 'error', message: 'link failed' },
+        allowLan: false, getBrowserPrefs: empty,
         visitOf: noop, browserTag: noop, onAdded: noop, setQueuedAdd: noop, setPhase: noop,
-        setMessage: noop, setRelinking: noop, keepUnread: noop, sanitizeFileName: x => x,
+        setMessage: value => { if (value) feedback.push(value); }, setRelinking: noop, keepUnread: noop, sanitizeFileName: x => x,
         pageUrlOption: empty, statsOption: empty, saveOptions: empty, save: { target: {}, remember: noop },
-        onStarted: noop, haptic: noop, afterSheetCloses: noop, settleMorph: noop,
-        closeSheet: () => { token.current++; }, showNotice: noop, queuedNotice: empty,
+        onStarted: noop, haptic: kind => feedback.push(kind), afterSheetCloses: () => feedback.push('notice'), settleMorph: noop,
+        onClose: () => feedback.push('closed'), showNotice: noop, queuedNotice: empty,
       };
       vm.runInNewContext(compiled, ctx);
       return ctx.exports.actions;
     }
-    return { token, render, reads, adds, refreshes, finishes, addReplies };
+    return { token, render, reads, adds, refreshes, finishes, addReplies, feedback };
   }
 
+  const compact = sheet.match(/const sameStream = ([^;]+);/)[1];
+  const disabled = sheet.match(/<Button label=\{RELINK.useFor\(waiting.name\)\}[^>]*disabled=\{([^}]+)\}/)[1];
+  for (const [stream, downloaded, segmentsDone, expected] of [
+    ['hls', 1024, 1, false], ['hls', 0, 1, false], ['hls', 1024, 0, false],
+    ['hls', 0, 0, true], ['dash', 1024, 1, true],
+  ]) {
+    const waiting = { downloaded, stream: { kind: stream, segmentsDone } };
+    assert.equal(vm.runInNewContext(compact, { waiting, it: { stream }, name: 'movie.mp4', looksLikeSameStream: () => true }),
+      expected, 'a same-name HLS partial needs a reachable picker');
+  }
+  for (const selection of [null, { variantId: 'video', audioId: 'en' }]) {
+    const variant = { mixedAudio: { defaultId: null } };
+    assert.equal(vm.runInNewContext(disabled, { it: { stream: 'hls' }, variant, selection, relinking: false }),
+      !selection, 'Use must wait for a required sound choice');
+  }
+  {
+    const p = picker();
+    const act = p.render('incomplete');
+    assert.equal(act.choose(null), true);
+    await act.giveLink();
+    assert.deepEqual([p.reads.length, p.refreshes.length], [0, 0]);
+  }
+  const chosen = { kind: 'hls', variantId: 'saved-video', audioId: 'saved-audio' };
+  for (const when of ['headers', 'submitted', 'failed']) {
+    const p = picker();
+    const act = p.render('restored');
+    assert.equal(act.choose(chosen), true);
+    const request = act.giveLink();
+    if (when !== 'headers') await flush();
+    act.closeSheet();
+    if (when !== 'headers') {
+      assert.deepEqual(p.refreshes[0].options.confirmedStream, chosen);
+      p.finishes[0]({ ok: when === 'submitted' });
+    }
+    await request;
+    assert.equal(p.refreshes.length, when === 'headers' ? 0 : 1, 'dismiss stops only unsubmitted requests');
+    assert.deepEqual(p.feedback, ['closed'], 'a dismissed picker cannot close again, vibrate or announce a stale result');
+  }
+  for (const manual of [true, false]) {
+    const p = picker();
+    const act = p.render('restored');
+    if (manual) assert.equal(act.choose(chosen), true);
+    const pending = act.giveLink();
+    assert.equal(act.choose(chosen), false, 'radio presses cannot change the claim during the header read');
+    await flush();
+    const hit = p.refreshes[0];
+    assert.equal(hit.id, 'waiting');
+    assert.equal(hit.url, 'https://sample.test/restored?probe');
+    assert.deepEqual(hit.options.confirmedStream, manual ? chosen : undefined, 'only a deliberate radio choice confirms video and audio');
+    assert.equal(act.choose(chosen), false, 'do not change the visible choice during a submitted refresh');
+    p.finishes[0]({ ok: true });
+    await pending;
+  }
+  {
+    const p = picker();
+    const old = p.render('old');
+    old.choose(chosen);
+    const next = p.render('replacement');
+    assert.equal(old.choose(chosen), false, 'late radio presses must not change a replacement');
+    const pending = next.giveLink();
+    await flush();
+    assert.equal(p.refreshes[0].options.confirmedStream, undefined);
+    p.finishes[0]({ ok: true });
+    await pending;
+  }
   {
     const p = picker();
     const act = p.render('public');
@@ -333,5 +400,13 @@ function hookCases() {
   recovery();
   await deferredProbe();
   await pickerActions();
+  const cancel = [...sheet.matchAll(/<Button label="Cancel"[^>]*disabled=\{([^}]+)\}[^>]*onPress=\{closeSheet\}/g)];
+  assert.equal(cancel.length, 2);
+  for (const [, disabled] of cancel) {
+    for (const relinking of [true, false]) {
+      assert.equal(vm.runInNewContext(disabled, { adding: false, relinking }), relinking,
+        'neither picker should offer Cancel while a link is being applied');
+    }
+  }
   console.log('handoff: stale dispatch, completion, probe, watcher and picker action cases passed');
 })().catch(e => { console.error(e); process.exitCode = 1; });

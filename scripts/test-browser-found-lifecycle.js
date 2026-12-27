@@ -617,8 +617,8 @@ async function screen() {
   check('Scan again is the first button of the header, not while selecting', /onScanAgain/.test(tray) && /testing \? null : !selecting \? \(\s*<IconButton icon="retry" accessibilityLabel=\{foundTray\.scanAgainLabel\}/.test(tray));
   check('the list raises no notice, which would sit behind it', !/showNotice/.test(tray));
   check('the empty tray offers Scan again too', /<EmptyBlock [^\n]*empty\.browser\.noFiles\.title[^\n]*onPress: scanAgain \}/.test(tray) && /const scanAgain = \(\) => \{\s*onScanAgain\(\);/.test(tray));
-  check('Undo sits in the line that is always there, so no row moves when it comes or goes', /text: undo\.message, live: true, end: \{ label: foundTray\.undo, onPress: undoNow/.test(tray) && !/undoRow/.test(tray));
-  check('Undo stays longer when Android asks for it', /setTimeout\(\(\) => setUndo\(null\), undoWindowMs\(undoTimeout\.current, UNDO_MS\)\)/.test(scr) && /getRecommendedTimeoutMillis\(UNDO_MS\)/.test(scr));
+  check('Undo sits in the line that is always there, so no row moves when it comes or goes', /text: undo\.message,\s*live: true,\s*end: \{ label: foundTray\.undo, onPress: undoNow/.test(tray) && !/undoRow/.test(tray));
+  check('Undo stays longer when Android asks for it', /setTimeout\(\(\) => setUndo\(\(current\) => current === next \? null : current\), undoWindowMs\(undoTimeout\.current, UNDO_MS\)\)/.test(scr) && /getRecommendedTimeoutMillis\(UNDO_MS\)/.test(scr));
   check('Scan again asks again for sizes nobody would tell', /forgetUnknownSizes\(\)/.test(block(scr, /const scanAgain = useCallback/)));
   check('a new page starts the list afresh: filters, search and ticks', /if \(movedDocument\) d\.files = newFilesView\(d\.allImages && d\.files\.showSmall\)/.test(block(scr, /onPage: \(id, e\) =>/)) && /d\.files = newFilesView\(d\.allImages && d\.files\.showSmall\)/.test(block(scr, /onLoadError: \(id, e\) =>/)));
   check('the end of private browsing forgets every address whose size was looked up', (scr.match(/endPrivateSiteChoices\(\);\s*clearFoundSizes\(\);/g) ?? []).length === 2 && (scr.match(/endPrivateSiteChoices\(\);/g) ?? []).length === 2);
