@@ -18,25 +18,28 @@ function callback(source, start, end, name, context) {
   return vm.runInNewContext(code + '\n;' + name, { ...setters, ...context });
 }
 
-async function open(privateOpen, used, mode, marked = false, explicit, holder = 'options-held', reload = false, timeout = false) {
+async function open(privateOpen, used, mode, marked = false, explicit, holder = 'options-held', reload = false, timeout = false, again = null) {
   const state = { lookups: 0, cancels: 0 }, ref = current => ({ current });
   const account = ref(privateOpen ? 'off' : null);
   let timer;
   const start = callback(options, 'const startRead =', '// Update now:', 'startRead', {
     READ_WITH_ACCOUNT: 'maglev_read_with_account', privateOpen, url, file: false, since: null, accountModeRef: account,
     useCallback: fn => fn, cancelRead() {}, dropLimit() {}, msLeftOfReadLimit: () => 1000, setTimeout: (fn) => { timer = fn; return 0; },
-    readIdRef: ref(null), limitTimer: ref(null), refreshingRef: ref(false), token: ref(0), startAfterReadRef: ref(false),
+    readIdRef: ref(null), limitTimer: ref(null), refreshingRef: ref(false), token: ref(0), startAfterReadRef: state.startAfter = ref(false), accountAnswerRef: ref(false), addingRef: ref(false),
     previousTiles: ref(null), modeRef: ref({ mode: 'video' }), videoPrefs: {}, router: {},
     privateReadMode: m => m, loadPlaybackSupport: async () => null, buildVideoSiteInfo: () => ({ photos: [], videoItems: [], options: [{}] }),
     defaultVideoOption: () => ({}), postItemTiles: () => [], postChangedSince: () => false, modeChoices: () => [], activeModeOf: () => 'video',
     isPostLink: () => false, isMusicLink: () => false, linkKind: () => 'page', videoSiteErrorMessage: () => 'failed',
-    setPostGeneration: v => { state.postGeneration = v; }, setAccountOn: v => { state.accountOn = v; }, setPhase: p => { state.phase = p; }, setRaw: () => { state.accepted = true; },
+    setPostGeneration: v => { state.postGeneration = v; }, setAccountOn: v => { state.accountOn = v; }, setPhase: p => { state.phase = p; }, setRaw: () => { state.accepted = true; state.swaps = (state.swaps || 0) + 1; },
+    setAccountExpired: v => { state.expired = v; }, setStartTick: () => { state.starts = (state.starts || 0) + 1; },
     maglevEngine: {
       noteNewsUse() {},
       videoSitesCancel() { state.cancels++; },
       signInStatus: async () => { state.lookups++; return { ok: false }; },
       videoSitesOptions: async (...args) => {
         state.sent = args[5];
+        state.reads = (state.reads || 0) + 1;
+        if (state.reads > 1 && again) return { ok: true, signIn: { used: again.used, site: 'example.test', postGeneration: 'second-read' }, json: JSON.stringify({ formats: [{}] }) };
         if (timeout) timer();
         return { ok: true, signIn: { used, explicit, site: 'example.test', postGeneration: 'first-read' }, json: JSON.stringify({ formats: [{}], maglev_read_with_account: marked }) };
       },
@@ -44,6 +47,12 @@ async function open(privateOpen, used, mode, marked = false, explicit, holder = 
   });
   await start(false, holder, false, false, mode);
   if (reload) await start(true, null, false, false, reload === 'revoke' ? 'off' : undefined);
+  if (again) {
+    // The answer went stale: the screen's timer reads again, or a tap on Download does (it asks to start afterwards).
+    if (again.mode === 'on') account.current = 'on';
+    state.startAfter.current = !!again.tap;
+    await start(true, null, true, !!again.tap || !!again.mode, again.mode);
+  }
   return { ...state, mode: account.current };
 }
 
@@ -145,6 +154,24 @@ const checks = {
     assert.equal((await open(true, false, undefined, false, true)).mode, 'off');
     const authorized = await save(true, 'audio', true);
     assert(authorized.stats.noSite && authorized.stats.account && authorized.lyricsPrivate);
+  },
+  async 'an expired account choice keeps the form and starts nothing until it is given again'() {
+    const stale = again => open(true, true, undefined, false, true, 'options-held', false, false, again);
+    for (const tap of [false, true]) {
+      const left = await stale({ tap, used: false });
+      assert.deepEqual([left.reads, left.swaps, left.expired, left.phase, left.starts, left.startAfter.current], [1, 1, true, 'open', undefined, false]);
+      assert.equal(left.accountOn, true);
+    }
+    // The button on the notice reads with the account once more. It does not start the download by itself.
+    const used = await stale({ mode: 'on', used: true });
+    assert.deepEqual([used.sent, used.reads, used.swaps, used.expired, used.starts], ['on', 2, 2, false, undefined]);
+    assert.equal(used.postGeneration, 'second-read');
+    // A site that answered without the account after all doesn't replace the form either.
+    const refused = await stale({ mode: 'on', used: false });
+    assert.deepEqual([refused.reads, refused.swaps, refused.expired, refused.phase, refused.starts], [2, 1, true, 'open', undefined]);
+    // Going on without the account is a choice too.
+    const without = await stale({ mode: 'off', used: false });
+    assert.deepEqual([without.sent, without.swaps, without.expired, without.accountOn], ['off', 2, false, false]);
   },
   async 'a timed out handoff cannot authorize an account after cancellation'() {
     const result = await open(true, true, undefined, true, true, 'options-held', false, true);

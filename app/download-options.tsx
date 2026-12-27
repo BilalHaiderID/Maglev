@@ -208,6 +208,9 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   // The account mode later reads keep (the stale-answer read must not undo a pick); null until the person picks one, or
   // off for a post from a private tab.
   const accountModeRef = useRef<SignInMode | null>(privateReadMode(null, privateOpen) ?? null);
+  // Private browsing: the answer on the form was read with your account. Only a choice on this screen may read with it again.
+  const accountAnswerRef = useRef(false);
+  const [accountExpired, setAccountExpired] = useState(false);
   const nextTime = useNextTimeQuestion(signInUse);
 
   // One read at a time: a new start kills the old read and makes its late answer count for nothing.
@@ -321,6 +324,20 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     async (fresh: boolean, takeOver: string | null, quiet = false, fromDownload = false, mode?: SignInMode) => {
       // A check never starts under a Download that is already adding: it would replace the links that add is using.
       if (quiet && addingRef.current) return;
+      // The form stays, but nothing starts from it: a read without the account could show another version of the page, and
+      // the download would then be that one.
+      const accountRanOut = () => {
+        startAfterReadRef.current = false;
+        setStartAfterRead(false);
+        setRefresh(null);
+        setAddError(null);
+        setAccountExpired(true);
+        setPhase('open');
+      };
+      if (privateOpen && quiet && !mode && accountAnswerRef.current && accountModeRef.current !== 'on') {
+        accountRanOut();
+        return;
+      }
       cancelRead();
       const mine = ++token.current;
       const readId = `options-${privateOpen ? 'private-' : ''}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -333,6 +350,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
         setPhase('reading');
       }
       setAddError(null);
+      setAccountExpired(false);
       // A read handed over by the card has used part of its 3 minutes already.
       const limit = takeOver ? msLeftOfReadLimit(since, Date.now()) : msLeftOfReadLimit(null, Date.now());
       limitTimer.current = setTimeout(() => {
@@ -407,6 +425,10 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
         if (!endOnFile('SITE_FAILED')) fail('SITE_FAILED');
         return;
       }
+      if (privateOpen && accountAnswerRef.current && mode !== 'off' && !res.signIn?.used) {
+        accountRanOut();
+        return;
+      }
       // A playlist goes to Choose videos: its picker has its own quality row.
       if (parsed?._type === 'playlist') {
         if (endOnFile('PLAYLIST')) return;
@@ -470,6 +492,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       }
       const privateAccount = privateOpen && (consent || (accountModeRef.current === 'on' && !!res.signIn?.used));
       if (privateOpen) {
+        accountAnswerRef.current = privateAccount;
         setPostGeneration(privateAccount ? res.signIn?.postGeneration : undefined);
         if (privateAccount && res.signIn?.site) setAccountSite(res.signIn.site);
       }
@@ -948,7 +971,18 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       <SaveToCard save={save} disabled={adding} textFont="body" />
     </>
   );
-  const addErrorBlock = addError ? (
+  const addErrorBlock = accountExpired ? (
+    <Banner
+      tone="warning"
+      title={signInCopy.optionsExpired}
+      body={signInCopy.optionsExpiredBody}
+      actionLabel={signInCopy.optionsUse}
+      onAction={() => {
+        accountModeRef.current = 'on';
+        void startRead(true, null, true, true, 'on');
+      }}
+    />
+  ) : addError ? (
     addStopped ? (
       <Banner
         tone="danger"

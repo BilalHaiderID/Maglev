@@ -316,7 +316,7 @@ async function main() {
     const compile = code => ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const br = read('app/browser.tsx'), add = read('app/add-download.tsx');
     const pickCode = compile(br.slice(br.indexOf('  const pickFile ='), br.indexOf('  const copy = async', br.indexOf('  const pickFile ='))) + '\npickFile(item)');
-    const addCode = compile(add.slice(add.indexOf('  const readSite ='), add.indexOf('  const updateReaderAndRetry =')) +
+    const addCode = compile(add.slice(add.indexOf('  const showReadError ='), add.indexOf('  const updateReaderAndRetry =')) +
       add.slice(add.indexOf('  const lastIncoming ='), add.indexOf('  // Free space refreshes')));
     const link = await import('../modules/maglev-engine/src/downloadLink.ts');
     const shared = { ...er, ...link, ...await import('../utils/videoSites.ts'), ...await import('../utils/videoPlaylist.ts'),
@@ -427,7 +427,7 @@ async function main() {
         setTimeout: () => 0, clearTimeout() {}, Date, Math, JSON, Array, Promise,
         url, since: null, privateOpen, file, router: { replace: (to) => { s.to = to; } },
         useCallback: (f) => f, cancelRead() {}, dropLimit() {}, token: ref(0), readIdRef: ref(null), limitTimer: ref(null), addingRef: ref(false), refreshingRef: ref(false),
-        accountModeRef: s.account = ref(privateOpen ? 'off' : null), startAfterReadRef: ref(false), queuedAfterReadRef: ref(false), previousTiles: tiles, nameTouchedRef: ref(false),
+        accountModeRef: s.account = ref(privateOpen ? 'off' : null), accountAnswerRef: ref(false), startAfterReadRef: ref(false), queuedAfterReadRef: ref(false), previousTiles: tiles, nameTouchedRef: ref(false),
         modeRef: ref({ mode: 'video', touched: false }), subtitleSettingsRef: ref({}), videoPrefs: { soundLanguage: 'original', streamQuality: '720p' },
         loadPlaybackSupport: async () => null, msLeftOfReadLimit: () => 1000, privateReadMode: () => undefined, effectiveLanguages: () => [], defaultSubtitlePicks: () => [],
         maglevEngine: { noteNewsUse() {}, videoSitesCancel() {}, signInStatus: async () => ({ ok: false }), videoSitesOptions: async (...args) => {
@@ -494,13 +494,13 @@ async function main() {
     check('More options shows a video that was found, file or not', !found.to && found.phase === 'open', JSON.stringify(found));
     const behind = await run({ ok: false, code: 'SITE_FAILED' }, true, true);
     check('a failed read behind the open form leaves the form', !behind.to && behind.phase === null, JSON.stringify(behind));
-    check('the card says that it knows a file only while the page is read', /val file = \(phase == Phase\.READING \|\| phase == Phase\.SLOW\) && host\.knownFile\(\) != null/.test(read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickVideoFlow.kt')));
+    check('the card says that a file is known, or still asked about, only while the page is read', /val file = \(phase == Phase\.READING \|\| phase == Phase\.SLOW\) && \(host\.knownFile\(\) != null \|\| host\.asking\(\)\)/.test(read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickVideoFlow.kt')));
   }
   // Add a link: the "is it a file" check beside the page read, with the screen's own code and a clock 250 times as fast.
   {
     const ts = require('typescript'), vm = require('node:vm');
     const add = read('app/add-download.tsx');
-    const code = ts.transpileModule(add.slice(add.indexOf('  const readSite ='), add.indexOf('  const updateReaderAndRetry =')),
+    const code = ts.transpileModule(add.slice(add.indexOf('  const showReadError ='), add.indexOf('  const updateReaderAndRetry =')),
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const consts = ts.transpileModule((add.match(/^const (?:PAGE_READ_MS|CHECK_ALONE_MS) = .*$|^const PAGE_READ_KEEPS[\s\S]*?;$/gm) ?? []).join('\n'), {}).outputText;
     const shared = { ...await import('../modules/maglev-engine/src/downloadLink.ts'), ...await import('../utils/videoSites.ts'),
