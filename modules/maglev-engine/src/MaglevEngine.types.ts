@@ -2252,6 +2252,8 @@ export interface VideoQueueRequest {
   usedSite?: string | null;
   /** "Use my account for these videos": Kotlin writes the queue's grant for `usedSite` before the queue. */
   useAccount?: boolean;
+  /** A private account queue must present the marker from its explicit read. */
+  postGeneration?: string;
   /** The post came from private browsing: every download the queue adds asks Stats to store no host. Kept with the queue. */
   noSite?: boolean;
   /**
@@ -2390,6 +2392,8 @@ export interface VideoJob {
   site?: string | null;
   source?: SignInSource | null;
   action: 'choose_videos' | 'open_browser' | 'try_again' | 'free_space' | 'show' | 'update' | 'open' | 'storage' | string;
+  /** Private browsing was open at the tap: its link is opened again as one from a private tab. */
+  private?: boolean;
 }
 
 // region sign-in for video sites
@@ -2410,6 +2414,10 @@ export interface VideoSitePeek {
 export interface SignInUse {
   /** The answer came from a read with your account. */
   used: boolean;
+  /** True only on a private handoff from the same video's explicit card retry. Automatic retries omit it. */
+  explicit?: boolean;
+  /** In-memory revocation marker for a queue from this read. */
+  postGeneration?: string;
   /** `youtube.com`. */
   site: string;
   /** Null when not used. */

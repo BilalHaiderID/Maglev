@@ -7,6 +7,7 @@ process.removeAllListeners('warning');
 const fs = require('fs');
 const { readRustModule } = require('./lib/rust-module');
 const path = require('path');
+const { spawnSync } = require('node:child_process');
 
 let failed = 0;
 function check(name, cond, extra) {
@@ -382,7 +383,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       keepsKt.includes('VideoSites.READER_FAILED') && keepsKt.includes('VideoSites.RESTORE_PENDING') &&
       /errCode = codeShown\(r\.code, viaPage = via == "page"\)/.test(flow) &&
       /val code = errCode[\s\S]{0,500}VideoErrorSteps\.of\(code\)/.test(flow));
-    check('Add a link titles a blocked read "This site is blocking Maglev", not a bad link', /res\.code === 'SITE_BLOCKS_READER' \|\| \(page && res\.code === 'SITE_FAILED'\) \? videoReadErrorTitle\(res\.code, false, false, page\)/.test(addSrc) && /phase === 'error' && noVideo\)[\s\S]{0,300}title=\{errorView\?\.title \?\? empty\.addDownload\.badLink\.title\}/.test(addSrc));
+    check('Add a link titles a blocked read "This site is blocking Maglev", not a bad link', /code === 'SITE_BLOCKS_READER' \|\| \(page && code === 'SITE_FAILED'\) \? videoReadErrorTitle\(code, false, false, page\)/.test(addSrc) && /phase === 'error' && noVideo\)[\s\S]{0,300}title=\{errorView\?\.title \?\? empty\.addDownload\.badLink\.title\}/.test(addSrc));
     // An album link from Add a link reads on Choose videos: its error takes the code's title and steps (Browser, no Try again).
     const choose = read('app/choose-videos.tsx');
     const errBlock = choose.slice(choose.indexOf("if (phase === 'error') {"), choose.indexOf('const header = ('));
@@ -644,7 +645,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
   }
   check('kotlin runs yt-dlp with --dump-single-json and --no-playlist', kt.includes('--dump-single-json') && kt.includes('--no-playlist'));
   check('kotlin validates URL before running yt-dlp', /Regex\("\^https\?:\/\/"/.test(kt) && kt.includes('isWhitespace()') && kt.includes('host.isNullOrBlank()') && !kt.includes('addOption("--")'));
-  check('kotlin picks first carousel entry with formats', /for \(i in 0 until entries\.length\(\)\)[\s\S]{0,200}optJSONArray\("formats"\)/.test(kt));
+  check('kotlin picks first carousel entry with formats', /for \(i in 0 until entries\.length\(\)\)[\s\S]{0,200}if \(hasFormats\(entry\)\) \{\s*found = entry/.test(kt));
   const mod = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/MaglevEngineModule.kt');
   check('module exposes videoSitesResolve and videoSitesVersion', mod.includes('AsyncFunction("videoSitesResolve")') && mod.includes('AsyncFunction("videoSitesVersion")'));
   check('module resolves off the main thread', /private fun videoSitesLookup[\s\S]*?EngineHost\.ioScope\.launch/.test(mod) && /AsyncFunction\("videoSitesResolve"\)[\s\S]{0,300}videoSitesLookup/.test(mod));
@@ -656,6 +657,80 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     check('Choose videos cancels its read when it is left or starts another', cv.includes('videoSitesCancel(id)') && /return \(\) => \{\s*token\.current\+\+;\s*stopRead\(\);/.test(cv));
   }
   check('kotlin kills a read by its process id until execute returns', /YoutubeDL\.execute\(request, read\.processId, null\)/.test(kt) && /while \(read\.done\.count > 0\)[\s\S]{0,200}destroyProcessById\(read\.processId\)/.test(kt));
+  {
+    // One table for the "is it a file" check, read by this script and by ReaderSitesTest.kt: which links may be a page of a
+    // site the reader knows, and what each answer of the check leads to.
+    const RS = await import('../utils/readerSites.ts');
+    const { READER_SITES } = await import('../constants/readerSites.generated.ts');
+    check('the reader site list is generated from constants/readerSites.json', read('constants/readerSites.generated.ts') === require('./gen-video-hosts.js').renderSites());
+    check('the reader site list holds plain host names, once each', READER_SITES.length > 800 && new Set(READER_SITES).size === READER_SITES.length && READER_SITES.every((x) => /^(?:\*\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z0-9-]+$/.test(x) && !/^(?:\*\.)?www\./.test(x)));
+    {
+      // A host is left out when it, or a domain above it, is in the file of hashes.
+      const out = new Set(JSON.parse(read('scripts/fixtures/video-sites/left-out-sites.json')).sha256);
+      const sha = (x) => require('crypto').createHash('sha256').update(x).digest('hex');
+      const isOut = (h) => h.toLowerCase().replace(/^\*\./, '').split('.').some((_, i, all) => out.has(sha(all.slice(i).join('.'))));
+      check('the hashes of left out sites catch a host and any host under it', out.size > 40 && isOut('mail.google.com') && isOut('*.any.Mail.Google.com') && !isOut('google.com'));
+      const listed = [...READER_SITES, ...JSON.parse(read('constants/videoHosts.json')).hosts.flatMap((x) => [x.host, ...(x.also ?? [])])];
+      const shipped = listed.filter(isOut);
+      check('no site that is left out is in the reader site list or the video host list', listed.length > READER_SITES.length && shipped.length === 0, shipped.join(' '));
+    }
+    for (const row of JSON.parse(read('scripts/fixtures/video-sites/file-check.json'))) {
+      const { ok, code, http_status: httpStatus, content_type: contentType } = row.answer;
+      const may = RS.mayBeReaderPage(row.url), then = RS.afterCheck({ ok, code, httpStatus, contentType }, may);
+      check(`file check: ${row.url} answering ${JSON.stringify(row.answer)} leads to ${row.then}`, may === row.mayBePage && then === row.then, `${may} ${then}`);
+    }
+    const batch = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/PlaylistQueue.kt');
+    check('a batch keeps what the check said when the page holds nothing', /if \(readFirst\) runVideo\([^\n]*instead = fail\) else fail\(\)/.test(batch) && /instead = \{ addProbed\(/.test(batch));
+    check('a site that limits a batch is read no more, and a file it named is still added',
+      /if \(batch && x\.code == VideoSites\.RATE_LIMITED\) stopSite\([^\n]*, failed = false\)\s*nothing = true/.test(batch) && /if \(failed\) markEntryFailed\(me, code, site, source\)/.test(batch));
+    check('a batch never reads past a final answer, whatever page came with it', /"NOT_A_FILE", "LINK_REFUSED", "SITE_CHECK" -> if \(then != ReaderSites\.Then\.PAGE\) fail\(\) else if/.test(batch));
+    const act = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickShareActivity.kt');
+    const card = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickVideoFlow.kt');
+    const jobs = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/VideoJobs.kt');
+    check('a batch adds a file the check named unless a video or sound was found', /runVideo\([^\n]*instead = \{ addProbed\([^\n]*, file = true\)/.test(batch) &&
+      /instead != null && \(file \|\| timedOut\.get\(\) \|\| !BatchRules\.provesVideo\(x\.code\)\) -> \{[^}]*nothing = true\s*\}/.test(batch) && /if \(instead != null && \(file \|\| noVideo\)\)/.test(batch));
+    check('the share card goes on listening to the check while it reads the page', /if \(id != askId \|\| !asking \|\| isDestroyed\) return/.test(act) && /if \(may\) KNOWN_ASK_MS else ASK_MS/.test(act));
+    check('the share card asks what comes first before it shows how a read without a video ended',
+      (card.match(/via == "page" && [^\n]*host\.readOver\(/g) ?? []).length === 4 && /host\.readOver\(says = false\)/.test(card) && /QuickShareAdd\.shownOf\(said, /.test(act));
+    check('Download during the read hands the file the card knows to the job, which adds it when no video is found',
+      /file = if \(reading\) host\.knownFile\(\) else null/.test(card) && (jobs.match(/addKnownFile\(c, id[,)]/g) ?? []).length === 4);
+    check('JSON, a script, XML or text is not saved as the media when the page could not be read, and the job keeps it for Try again',
+      /addKnownFile\(c, id, notRead = timedOut\.get\(\) \|\| ReaderSites\.notRead\(e\.code\)\) -> Unit/.test(jobs) && /if \(file == null \|\| \(notRead && isPageData\(c, j\)\)\) return false/.test(jobs) &&
+      /val unread = file && \(timedOut\.get\(\) \|\| ReaderSites\.notRead\(x\.code\)\)/.test(batch) && /then == ReaderSites\.Then\.PAGE && failIfSiteStopped\(c, qid, eid, url\)\) Unit/.test(batch));
+    check('More options during a slow check hands on that the server may still name a file', /val file = \([^\n]*\) && \(host\.knownFile\(\) != null \|\| host\.asking\(\)\)/.test(card));
+    check('a playlist never replaces a file, on the card and in its job', /is Result\.Playlist -> \{[^}]*if \(via == "page" && host\.readOver\(says = true\)\) return/.test(card) &&
+      /if \(trimmed\.optString\("_type"\) == "playlist"\) \{\s*if \(addKnownFile\(c, id\)\) return false/.test(jobs));
+    check('Download before the server answered: the job asks it once when the read found no video',
+      /askFile = reading && host\.asking\(\)/.test(card) && /if \(askFile\) j\.put\("askFile", true\)/.test(jobs) &&
+      /private fun addKnownFile\(c: Context, id: String, notRead: Boolean = false\): Boolean \{\s*askForFile\(c, id\)/.test(jobs) && /QuickShareAdd\.askServer\(url, ASK_MS, mayBePage = false\) as\? QuickShareAdd\.Answer\.File/.test(jobs));
+    const named = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickShareAdd.kt').match(/internal fun addNamed\([\s\S]*?return opts\n/)?.[0] ?? '';
+    check('every job keeps from the tap on whether private browsing was open, and its file never gets the normal session then',
+      /worker\.execute \{[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*val noSession = keepPrivate \|\| runCatching \{ LinkSignIn\.heldBack\(app\) \}\.getOrDefault\(true\)\s*val id = VideoJobs\.create\(/.test(card) && /askFile = askFile, noSession = noSession,/.test(card) &&
+      /rememberTap\(j, file, askFile, noSession\)/.test(jobs) && /rememberTap\(j, null, askFile = false, noSession = LinkSignIn\.heldBack\(c\)\)/.test(jobs) && /noSession = noSessionOf\(j\) \{ LinkSignIn\.heldBack\(c\) \}/.test(jobs) && !/remove\("noSession"\)/.test(jobs) &&
+      /if \(noSession\) emptyMap<String, Any\?>\(\) else signIn\(\)/.test(named) && /if \(noSession\) opts\["privateTab"\] = true/.test(named) && !/heldBack|heldMark|signInOptions/.test(named));
+    check('a batch keeps the same from its start on, also for a file added after its page was read',
+      /LinkSignIn\.headersFor\(c, url, q\.optBoolean\("noSession", false\)\)/.test(batch) && /instead = \{ addProbed\(c, q, e, probe, signIn, iterSnap\) \}/.test(batch) &&
+      /private fun addProbed\([\s\S]*?batchExtra\(q, qid, eid\)\)\s*opts\.putAll\(signIn\)/.test(batch));
+    check('the card never looks at private browsing on the main thread, because a phone without profiles keeps it in a file',
+      card.split('LinkSignIn.heldBack(app)').slice(0, -1).every((before) => before.lastIndexOf('worker.execute {') > Math.max(before.lastIndexOf('\n    fun '), before.lastIndexOf('\n    private fun '))));
+    check('the card reads without your account while private browsing is open, and so does a read it hands on then',
+      /val held = runCatching \{ LinkSignIn\.heldBack\(app\) \}\.getOrDefault\(true\)[\s\S]*?val how = modeFor\(mode, held\)/.test(card) && !/VideoSites\.read(?:Playlist)?\([^\n]*, mode\)/.test(card) &&
+      /VideoSites\.readPlaylist\(app, link, 1, h, how\)/.test(card) && /VideoSites\.read\(app, link, h, fresh, null, how, privateRead = held, retainForOptions = explicit && held\)/.test(card) &&
+      /VideoWork\.save\(c, j\)\s*if \(cardHolder != null\) VideoSites\.handoffToJob\(cardHolder, holderOf\(id\), url, noSession\)/.test(jobs) &&
+      /VideoSites\.handoffToOptions\(h, options, link, held\)/.test(card) &&
+      /if \(read\.mode != SIGN_IN_AUTO \|\| read\.accountOut\) throw e/.test(read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/VideoSites.kt')));
+    check('every screen the card opens on the link is told that private browsing was open',
+      !/host\.launch\("maglev:\/\/(?:download-options|choose-videos)/.test(card) && (card.match(/launchLink\("(?:download-options|choose-videos)"/g) ?? []).length === 5 &&
+      /val keepPrivate = \(cardHolder != null && privateRead != false\) \|\| video\?\.privateRead == true/.test(card) &&
+      /val held = keepPrivate \|\| runCatching \{ LinkSignIn\.heldBack\(app\) \}\.getOrDefault\(true\)\s*ui\.post \{ if \(!host\.gone\(\)\) host\.launch\("maglev:\/\/\$screen\?url=" \+ Uri\.encode\(link\) \+ more\(held\) \+ VideoJobs\.privateParam\(held\), link\) \}/.test(card));
+    check('a video, a sound and a post saved by a private job keep their site out of Stats, and remember a read made with your account',
+      (jobs.match(/noSite = hidden, account = account/g) ?? []).length === 3 && /val hidden = j\.optBoolean\("noSession"\)/.test(jobs) &&
+      /if \(j\.optBoolean\("noSession"\)\) privateJobPost\(/.test(jobs) && /VideoJobs\.postQueueSpec\(items, link, noSession, v\.accountSite, generation\)/.test(card));
+    check('a private job that failed opens its link as private again, from its notification and from Transfers',
+      /val hidden = privateParam\(j\.optBoolean\("noSession"\)\)/.test(jobs) && /"choose-videos\?url=" \+ Uri\.encode\(url\) \+ hidden/.test(jobs) && /"download-options\?url=" \+ Uri\.encode\(url\) \+ hidden/.test(jobs) &&
+      (read('components/transfers/WorkRows.tsx').match(/params: \{ url: j\.url, \.\.\.\(j\.private \? \{ private: '1' \} : \{\}\) \}/g) ?? []).length === 3);
+    check('an engine that gives no answer is no answer of the server', (act.match(/QuickShareAdd\.noAnswer\(may\)/g) ?? []).length === 1 && !/else \{\s*QuickShareAdd\.Answer\.Failed\s*\}/.test(act));
+  }
   check('the host list is generated from constants/videoHosts.json', read('constants/videoHosts.generated.ts') === require('./gen-video-hosts.js').render());
   {
     // Instagram photos: the trimmed read keeps each photo's sizes; both builders pick the largest, by place in the post.
@@ -1258,7 +1333,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     const opts = read('app/download-options.tsx');
     check('options: Photo saves one photo as a file and a carousel through the queue, each with its place', /photos\.length === 1[\s\S]{0,300}startDownload\(p\.url, \{ pageUrl: photoPage\(url, p\.position, photos\.length\)/.test(opts) && /videoQueueStart\(\{[\s\S]{0,200}quality: all \? allQueueQuality\(videoPrefs\.streamQuality\) : 'photo'/.test(opts));
     check('options: All lists every photo and video to pick, and marks each photo in the queue', DO.postEntries(grid, 'https://www.instagram.com/p/example/', 'Garden', true).map(e => e.kind).join() === 'video,photo,photo' && opts.includes('entries: postEntries(itemTiles, url, base, all)') && /activeModeOf\(mode, choices, modeTouched\)/.test(opts) && /modeChoices\(displayed, photos\.length, videoItems\.length\)/.test(opts));
-    check('queue grant: a read that used your account sends its site and the yes with the All and Photo queues, from the screen and from the card', /\.\.\.\(accountSite && accountOn \? \{ usedSite: accountSite, useAccount: true \} : \{\}\)/.test(opts) && /spec \+ mapOf\("usedSite" to askSite, "useAccount" to true\)/.test(flow) && /PlaylistQueue\.start\(app, granted\)/.test(flow));
+    check('queue grant: a read that used your account sends its site and the yes with the All and Photo queues, from the screen and from the card', /\.\.\.\(accountSite && accountOn \? \{ usedSite: accountSite, useAccount: true \} : \{\}\)/.test(opts) && /VideoJobs\.postQueueSpec\(items, link, noSession, v\.accountSite, generation\)/.test(flow) && /PlaylistQueue\.start\(app, granted\)/.test(flow));
     check('queue names: an All video is saved under the entry title, a playlist video under the site title', /e\.optString\("kind"\) == "video"\) e\.optString\("title"\)\.ifEmpty \{ null \} else null/.test(pq) && /addOptions\(info, row, url, folder, (?:batch|tag), named = named, noSite = hidden, account = account\)/.test(pq) && /cleanTitle\(named \?: info\.title\)/.test(read(`${KT}videosites/VideoSiteInfo.kt`)));
     check('queue retry: each entry keeps its kind from the engine to the retry request, so a retried photo stays a photo', /"kind" to \(if \(e\.has\("kind"\)\) e\.optString\("kind"\) else null\)/.test(pq) && /kind\?: 'photo' \| 'video' \| null/.test(read('modules/maglev-engine/src/MaglevEngine.types.ts')) && /url: e\.url, \.\.\.\(e\.kind === 'photo' \|\| e\.kind === 'video' \? \{ kind: e\.kind \} : \{\}\)/.test(read('app/choose-videos.tsx')));
     check('a read of a pasted link with a place that holds a photo opens the post; only a queue read fails when its video is gone', /read\.queueId != null && requestedVideoMissing\(raw, position\)/.test(vs));
@@ -1424,8 +1499,8 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       check('job recovery resolves Spotlight format and requires a picture match for explicit Video',
         recovery.includes('val videoOnly = j.optBoolean("videoOnly")') &&
         /kindFor\(.*quality.*videoOnly, audioOnly\)/.test(recovery) &&
-        recovery.includes('val strict = videoOnly || audioOnly') &&
-        recovery.includes('transfer.matches(it, audio, recovering = !strict)'));
+        recovery.includes('transfer.matches(it, audio)') &&
+        jobs.includes('pageLinkMatches(row["page_url"] as? String, original) && isSound(row) == audio'));
       check('whole-post recovery bypasses single-download lookup before a queue is written',
         /if \(info == null \|\| queuePost\(info, quality, videoOnly, audioOnly\)\) return step/.test(recovery) &&
         recovery.indexOf('queuePost(') < recovery.indexOf('nativeListTorrents()'));
@@ -1475,7 +1550,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     check('snapchat: the extensionless MP4 is a single video download with its own sound',
       snap.options[0]?.video.url === snapUrl && !snap.options[0].audio && !snap.options[0].audioOnly && snap.options[0].ext === 'mp4');
   }
-  check('the plugin copies the host list into the APK for Kotlin', read('plugins/withShareIntents.js').includes("'videoHosts.json'"));
+  check('the plugin copies the host list into the APK for Kotlin', read('plugins/withShareIntents.js').includes("'videoHosts.json'") && read('plugins/withShareIntents.js').includes("'readerSites.json'"));
   check('vk: one video page, also opened over a feed or wall by ?z=, not a feed, profile or video list; the browser and refresher only take one video there', ['https://vk.com/video-1_2', 'https://vk.com/clip-1_2', 'https://vk.com/video_ext.php?oid=-1&id=2', 'https://vk.com/feed?z=video-1_2%2Fpl_cat', 'https://vk.com/wall-1_2?z=clip-1_2', 'https://vkvideo.ru/video-1_2'].every((u) => V.isVideoLink(u)) && ['https://vk.com/feed', 'https://vk.com/id123', 'https://vk.com/videos-123', 'https://vk.com/video/@club', 'https://vk.com/feed?z=photo1_2'].every((u) => !V.isVideoLink(u) && !V.isReadableSiteUrl(u)) && V.isReadableSiteUrl('https://vk.com/video-1_2') && V.isReadableSiteUrl('https://www.youtube.com/@channel'));
   check('vk: a video opened over a feed or wall reads as its own page (clip stays a clip), any other link is left alone; kotlin reads the same', V.vkVideoLink('https://vk.com/feed?z=video-22822305_456239018') === 'https://vk.com/video-22822305_456239018' && V.vkVideoLink('https://m.vk.com/feed?w=x&z=video-1_2%2Fabc') === 'https://vk.com/video-1_2' && V.vkVideoLink('https://vk.com/wall-1_5?z=clip-1_2') === 'https://vk.com/clip-1_2' && V.vkVideoLink('https://vk.com/video-1_2_abc') === 'https://vk.com/video-1_2' && V.vkVideoLink('https://vk.com/feed') === 'https://vk.com/feed' && V.vkVideoLink('https://example.com/feed?z=video-1_2') === 'https://example.com/feed?z=video-1_2' && /VideoHosts\.vkVideoLink\(clean\)/.test(read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/VideoSites.kt')));
   check('new hosts: one video page, not a channel', V.isVideoLink('https://clips.twitch.tv/Abc') && !V.isVideoLink('https://www.twitch.tv/somechannel') && V.isVideoLink('https://fb.watch/abc/') && !V.isVideoLink('https://www.linkedin.com/feed/') && V.videoSiteName('https://www.bilibili.com/video/BV1xx411c7mD') === 'Bilibili');
@@ -1856,6 +1931,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       cancelRead() { optionsToken.current++; dropLimit(); }, startRead(...args) { freshReads.push(args); },
       setPhase: p => { card.phase = p; }, setErrorText: t => { card.errorText = t; },
       setTimeout: (fn, ms) => { timers.set(fn, ms); return fn; }, videoReadErrorTitle: () => 'title', C: { close: 'Close', tryAgain: 'Try again' }, close() {}, router: {},
+      privateOpen: false, signInCopy: { openInBrowser: 'Browser' }, BROWSER_ACTION_ACCESSIBILITY_LABEL: 'Open in browser',
       React: { createElement: (type, props, ...children) => ({ type, props, children }) }, Screen: 'Screen', EmptyBlock: 'EmptyBlock',
     });
     const optionsButton = () => renderOptions().children[0].props.primary;
@@ -1989,7 +2065,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     const { empty } = await import('../constants/copy.ts');
     const { isSignInCode, privateReadMode } = await import('../utils/signIn.ts');
     const { isEngineStopped } = await import('../utils/addErrorNotice.ts');
-    const pageCallbacks = addReader.slice(addReader.indexOf('const readSite = useCallback('), addReader.indexOf('  // Update now:'));
+    const pageCallbacks = addReader.slice(addReader.indexOf('const showReadError = useCallback('), addReader.indexOf('  // Update now:'));
     const errorCards = addReader.slice(addReader.indexOf("  if (phase === 'error' && noVideo)"), addReader.indexOf('  // ---------- Ready: a video page'));
     const pageJs = ts.transpileModule(addCode.slice(0, addCode.indexOf('const updateReaderAndRetry')) + pageCallbacks +
       "function renderError() { const { phase, errorView, siteCode, noVideo, notAFile } = state; " + errorCards +
@@ -1997,6 +2073,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       compilerOptions: { target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.React },
     }).outputText;
 
+    const RSites = await import('../utils/readerSites.ts');
     const page = 'https://example.test/video-page';
     for (const probeCode of ['NOT_A_FILE', 'LINK_REFUSED']) {
       for (const readerCode of ['SITE_READER_FAILED', 'SITE_RESTORE_PENDING', 'SITE_NO_VIDEO', 'SITE_NOT_SUPPORTED', 'UNRECOGNIZED_READER_ERROR', 'timeout', null]) {
@@ -2004,21 +2081,21 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
         let backs = 0;
         const canceled = [];
         const setters = Object.fromEntries(['AddError', 'BaseName', 'ErrorView', 'Message', 'NoVideo', 'NotAFile',
-          'PageRead', 'Peek', 'Phase', 'Probe', 'ReaderOld', 'SignInLink', 'SiteCode', 'SiteDetails', 'StreamAllowLan', 'StreamItem']
+          'PageRead', 'Peek', 'Phase', 'Probe', 'ReaderOld', 'SignInLink', 'SiteCode', 'SiteDetails', 'StreamAllowLan', 'StreamItem', 'DetectedPrivate']
           .map(key => ['set' + key, value => {
             state[key[0].toLowerCase() + key.slice(1)] = value;
             if (key === 'Phase') phases.push(value);
           }]));
         const add = require('node:vm').runInNewContext(pageJs, {
-          ...V, ...setters, state, empty, isSignInCode, privateReadMode, isEngineStopped, probeErrorView: DC.probeErrorView,
-          token: { current: 0 }, urlRef: {}, readIdRef: {}, linkHeadersRef: {}, allowLanRef: {},
+          ...V, ...RSites, ...setters, state, empty, cancelRead() {}, isSignInCode, privateReadMode, isEngineStopped, probeErrorView: DC.probeErrorView,
+          token: { current: 0 }, urlRef: {}, readIdRef: {}, linkHeadersRef: {}, privateLinkRef: { current: false }, allowLanRef: {}, handed: { current: { url: '', page: '', file: false } },
           Promise, setTimeout: readerCode === 'timeout' ? fn => setTimeout(fn, 0) : setTimeout, clearTimeout, useCallback: fn => fn, resetState() {
             Object.assign(state, { noVideo: false, notAFile: false, siteCode: null, errorView: null });
           },
           normalizeIncoming: url => url, isTorrentSource: () => false, infoHashToMagnet: () => null,
           isDownloadLink: url => url === page, isCloudShareLink: () => false, isPlaylistUrl: () => false,
           getLinkHeaders: async () => ({}), streamKindOfLink: () => null, loadPlaybackSupport: async () => null,
-          privateOpen: false, router: {}, probeStream() { throw Error('unexpected stream probe'); },
+          privateOpen: false, privatePage: false, opensPage: true, router: {}, probeStream() { throw Error('unexpected stream probe'); },
           probeUrl: async url => { probes.push(url); return { ok: false, code: probeCode }; },
           maglevEngine: {
             videoSitesPeek: async () => null,
@@ -2193,6 +2270,85 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     probeStream: async (u, o) => { calls.push(['probe', u, o.headers]); return { ok: true, ...media }; },
     startDownload: async (u, o) => { calls.push(['add', u, o.stream, o.name, o]); return { ok: true, id: 'd1' }; },
   };
+  const sharedUrl = 'https://site.test/master.m3u8';
+  const readerAudio = (language, rank) => ({
+    format_id: `audio-${language}`, language, language_preference: rank, vcodec: 'none', acodec: 'mp4a.40.2',
+    url: `https://site.test/${language}.m4a`, ext: 'm4a', protocol: 'https', abr: 128,
+  });
+  const readerVideo = { url: sharedUrl, protocol: 'm3u8_native', height: 720 };
+  const originalVideo = { ...readerVideo, format_id: 'original', language: 'en', vcodec: 'avc1', acodec: 'aac', width: 1280, tbr: 2000 };
+  const dubbedVideo = { ...readerVideo, format_id: 'dubbed', language: 'de', vcodec: 'hvc1', acodec: 'mp4a.40.2', width: 960, tbr: 3000 };
+  const readerSounds = [readerAudio('en', 10), readerAudio('de', -1)];
+  const readPicture = (videos, pick, sounds = readerSounds) => V.buildVideoSiteInfo({ formats: [...sounds, ...videos] }, pick).options.find((row) => !row.audioOnly);
+  const originalRow = readPicture([originalVideo, dubbedVideo]);
+  const dubbedRow = readPicture([originalVideo, dubbedVideo], { track: 'de' });
+  check('shared HLS: default and explicit reads pick different languages', originalRow?.id === 'original' && dubbedRow?.id === 'dubbed');
+
+  const bestMuxed = { ...master.variants[1], id: 'dubbed-child', bandwidth: 3000000 };
+  const sharedMuxed = { ...master, audioTracks: [], variants: [{ ...bestMuxed, id: 'original-child', bandwidth: 2000000 }, bestMuxed] };
+  const scoped = {
+    ...sharedMuxed,
+    audioTracks: [
+      { id: 'other-de', lang: 'de' }, { id: 'scoped-de', lang: ' DE ' }, { id: 'scoped-en', lang: 'EN' },
+    ],
+    variants: [{ ...bestMuxed, audio: 'separate', audioTrackIds: ['scoped-de', 'scoped-en'] }],
+  };
+  const startFromProbe = async (row, probe) => {
+    const adds = [];
+    const result = await S.startVideoSiteStream({
+      probeStream: async () => ({ ...probe, ok: true }),
+      startDownload: async (url, { stream }) => { adds.push({ url, stream }); return { ok: true, id: 'sound-matrix' }; },
+    }, row, {});
+    return { result, adds };
+  };
+  for (const [mode, row, audioId] of [['automatic', originalRow, 'scoped-en'], ['explicit', dubbedRow, 'scoped-de']]) {
+    const refused = await startFromProbe(row, sharedMuxed);
+    check(`shared HLS: ${mode} muxed selection refuses without starting`, refused.result.code === 'STREAM_UNSUPPORTED' && refused.adds.length === 0, refused);
+    const matched = await startFromProbe(row, scoped);
+    check(`shared HLS: ${mode} chooses the uniquely matching scoped ID`, matched.result.ok && matched.adds[0]?.stream.audioId === audioId, matched);
+  }
+
+  for (const [name, ids, replacement] of [
+    ['unscoped tracks', undefined, []],
+    ['empty scope', [], []],
+    ['base-language match alone', ['scoped-en'], [{ id: 'scoped-en', lang: 'en-US' }]],
+    ['duplicate language inside scope', ['scoped-en', 'also-en'], [{ id: 'also-en', lang: 'en' }]],
+    ['one ID with two languages', ['scoped-en'], [{ id: 'scoped-en', lang: 'en' }, { id: 'scoped-en', lang: 'de' }]],
+    ['duplicate ID in the scope', ['scoped-en', 'scoped-en'], []],
+    ['empty track ID', [''], [{ id: '', lang: 'en' }]],
+  ]) {
+    const tracks = scoped.audioTracks.filter((track) => !replacement.some((next) => next.id === track.id));
+    const probe = { ...scoped, audioTracks: [...tracks, ...replacement], variants: [{ ...scoped.variants[0], audioTrackIds: ids }] };
+    const refused = await startFromProbe(originalRow, probe);
+    check(`shared HLS: ${name} refuses without starting`, refused.result.code === 'STREAM_UNSUPPORTED' && refused.adds.length === 0, refused);
+  }
+
+  const unknownVideo = { ...originalVideo, format_id: 'unknown', language: undefined };
+  const unknownRow = readPicture([originalVideo, dubbedVideo, unknownVideo], {}, [readerAudio('fr', 10)]);
+  check('shared HLS: the original-language read falls back to the unlabeled row', unknownRow?.id === 'unknown');
+  const unknownRefused = await startFromProbe(unknownRow, scoped);
+  check('shared HLS: an unlabeled row cannot bypass known conflicts', unknownRefused.result.code === 'STREAM_UNSUPPORTED' && unknownRefused.adds.length === 0, unknownRefused);
+
+  const streamAudio = (language, rank) => ({ ...readerAudio(language, rank), url: sharedUrl, protocol: 'm3u8_native' });
+  const audioRead = V.buildVideoSiteInfo({ formats: [streamAudio('en', 10), streamAudio('de', -1)] });
+  const soundRow = audioRead.options.find((row) => row.audioOnly);
+  const soundSource = audioRead.audioSources[0];
+  for (const [name, row] of [['Audio only row', soundRow], ['Audio ladder source', { ...soundRow, video: soundSource.part }]]) {
+    const refused = await startFromProbe(row, media);
+    check(`shared HLS: ${name} refuses an unmapped variant without starting`, refused.result.code === 'STREAM_UNSUPPORTED' && refused.adds.length === 0, refused);
+  }
+
+  for (const [name, row, probe] of [
+    ['unknown-only', readPicture([{ ...originalVideo, language: 'und' }, { ...dubbedVideo, language: 'unknown' }], {}, []), sharedMuxed],
+    ['one identified language', readPicture([originalVideo, { ...dubbedVideo, language: 'mul' }]), sharedMuxed],
+    ['same-language ladder', readPicture([originalVideo, { ...dubbedVideo, language: ' EN ' }]), sharedMuxed],
+    ['different target height', readPicture([originalVideo, { ...dubbedVideo, height: 1080 }]), sharedMuxed],
+    ['distinct child URLs', readPicture([originalVideo, { ...dubbedVideo, url: 'https://site.test/de.m3u8' }]), media],
+    ['DASH', readPicture([originalVideo, dubbedVideo].map((f) => ({ ...f, protocol: 'http_dash_segments', manifest_url: 'https://site.test/master.mpd' }))), { ...sharedMuxed, kind: 'dash' }],
+  ]) {
+    const started = await startFromProbe(row, probe);
+    check(`stream start keeps ordinary ${name} behavior`, started.result.ok && started.adds.length === 1 && started.adds[0].url === row.video.url, started);
+  }
   const started = await S.startVideoSiteStream(deps, sc.options[0], { name: 'Flickermood.m4a', pageUrl: 'https://soundcloud.com/forss/flickermood' });
   check('stream start: reads the playlist, then adds with the stream selection and the row\'s headers', started.ok && calls[0][0] === 'probe' && calls[1][2].variantId === 'v0' && calls[1][2].kind === 'hls' && calls[1][1] === sc.options[0].video.url, calls);
   check('stream start: Audio only asks the engine to take the sound out, so the file is an .m4a', calls[1][4].extractAudio === true);
@@ -2773,12 +2929,40 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
   check('download options: a tap during the re-check waits and then starts, and the old two-tap banner is gone', /refreshingRef\.current\) \{[^}]*startAfterReadRef\.current = true/.test(optsScreen) && optsScreen.includes('startAfterReadRef') && !optsScreen.includes("'updated'") && !/refresh === 'checking';\s*return/.test(optsScreen));
   check('download options: the stale timer and a quiet re-check never start under a running add', /!refreshingRef\.current && !addingRef\.current\) void startRead/.test(optsScreen) && /quiet && addingRef\.current\) return/.test(optsScreen));
   check('add a link: Try again with my account skips probeUrl and forwards fresh + signIn on pageGuess',
-    /isVideoLink\(input\)\s*\|\|\s*signIn === 'on'/.test(addScreen) && /pageGuess && \(await readSite\(input, mine, true, fresh, signIn\)\)/.test(addScreen));
+    /isVideoLink\(input\)\s*\|\|\s*signIn === 'on'/.test(addScreen) && /if \(pageGuess\) \{\s+read \?\?= await readSite\(input, mine, true, fresh, signIn, privateLink\);/.test(addScreen));
   check('site rate-limit copy names Instagram instead of YouTube when site is instagram.com',
     V.videoSiteErrorMessage('SITE_RATE_LIMITED', { site: 'instagram.com' }) === 'instagram.com is limiting your account or connection for now. Try again later.'
       && V.videoSiteErrorMessage('SITE_RATE_LIMITED', { site: 'youtube.com' }).startsWith('YouTube is limiting')
       && CP.signInCopy.listStoppedRateLimited('instagram.com') === 'instagram.com is limiting your account or connection for now.'
       && CP.signInCopy.listStoppedRateLimited('youtube.com').startsWith('YouTube is limiting'));
+
+  // ---- One plain address (podcasts, voice notes, short clips) and sound files no one marked as sound. The same fixtures run in Kotlin.
+  const rowLine = (o) => `${o.id} ${o.ext} ${o.audioOnly ? 'sound' : o.stream ?? `${o.height}p`}`;
+  const soundLine = (s) => `${s.id} ${s.codec} ${s.ext}`;
+  for (const [set, name] of [['one-address', 'one address'], ['unmarked-sound', 'unmarked sound']]) {
+    for (const [site, c] of Object.entries(fixture(set))) {
+      const info = V.buildVideoSiteInfo(c.read);
+      check(`${name}: ${site} gives its rows`, info.options.map(rowLine).join() === c.options.join(), info.options.map(rowLine));
+      check(`${name}: ${site} gives its sounds`, info.audioSources.map(soundLine).join() === c.sounds.join(), info.audioSources.map(soundLine));
+    }
+  }
+  const AL = await import('../utils/audioLadder.ts');
+  const podcast = V.buildVideoSiteInfo(fixture('one-address').iheart.read);
+  check('one address: an episode follows the Audio settings (kept as it is, or made an MP3)', JSON.stringify(AL.audioSaveOf(podcast.audioSources[0], 'best', 'variable')) === '{"ext":"mp3","extractAudio":false,"audioFormat":null,"mp3Bitrate":null}' && AL.audioSaveOf(podcast.audioSources[0], 'mp3', '128').mp3Bitrate === 128);
+  const wavSite = V.buildVideoSiteInfo(fixture('one-address').hypergryph.read);
+  check('one address: a fresh link finds the same file again by its name', R.pickSameOption(podcast, 'Part One.mp3')?.video.url === podcast.audioSources[0].part.url && R.pickSameOption(wavSite, 'Flame Shadow.wav')?.ext === 'wav' && R.pickSameOption(V.buildVideoSiteInfo(fixture('one-address').tmz.read), 'No Charges 315p.mp4')?.id === '0');
+  const plainHttp = JSON.parse(JSON.stringify(fixture('one-address').iheart.read));
+  Object.assign(plainHttp.formats[0], { url: plainHttp.formats[0].url.replace('https:', 'http:'), protocol: 'http' });
+  const mp3List = JSON.parse(JSON.stringify(fixture('one-address').iheart.read));
+  Object.assign(mp3List.formats[0], { url: 'https://s.test/a.m3u8', protocol: 'm3u8_native' });
+  check('one address: http only stays refused, and an unmarked playlist of sound is judged as before', V.buildVideoSiteInfo(plainHttp).options.length === 0 && V.buildVideoSiteInfo(mp3List).options.map(rowLine).join() === '0 mp4 hls');
+  check('kotlin: one address becomes a list of one before anything asks for the formats', /val list = formatsOf\(src\)/.test(kt) && !/optJSONArray\("formats"\)/.test(kt.slice(kt.indexOf('fun requestedVideoMissing'), kt.indexOf('private const val MAX_IMAGES'))));
+
+  await require('./test-video-sites-sound-refresh')();
+  for (const script of ['test-private-video-handoff.js', 'test-options-sound-refresh.js', 'test-video-format-regressions.js']) {
+    const result = spawnSync(process.execPath, [path.join(__dirname, script)], { cwd: ROOT, stdio: 'inherit' });
+    check(script, result.status === 0, result.error?.message ?? result.signal ?? result.status);
+  }
 
   if (failed) {
     console.error(`\n${failed} check(s) failed`);

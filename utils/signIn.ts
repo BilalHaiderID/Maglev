@@ -231,6 +231,22 @@ export function takeSignedInBack(site: string, link: string): boolean {
   return at !== undefined && Date.now() - at <= SIGNED_IN_BACK_MS;
 }
 
+// Try again with my account pressed on Add a link for a private link that Download options then reads. A route can't carry
+// it, since any link could name that route. One link at a time, in memory only, taken once.
+let accountPress: { link: string; at: number } | null = null;
+
+/** Add a link hands [link] to Download options after you pressed Try again with my account for it in private browsing. */
+export function noteAccountPress(link: string): void {
+  accountPress = { link, at: Date.now() };
+}
+
+/** True once after [noteAccountPress] for [link], within a minute. Any other link drops the word. */
+export function takeAccountPress(link: string): boolean {
+  const press = accountPress;
+  accountPress = null;
+  return press !== null && press.link === link && Date.now() - press.at <= 60_000;
+}
+
 /** The page the sign-in tab opens first: YouTube's own, else the video's page when it belongs to the site, else the site's home. */
 export const YOUTUBE_SIGN_IN_PAGE = 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F';
 

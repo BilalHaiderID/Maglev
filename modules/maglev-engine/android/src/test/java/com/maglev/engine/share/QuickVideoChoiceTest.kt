@@ -440,6 +440,17 @@ class QuickVideoChoiceTest {
         assertEquals(queue.getJSONArray("entries").toString(), restarted.getJSONArray("entries").toString())
     }
 
+    @Test fun undoOfAReplacedNamedFileCannotTargetTheReplacement() {
+        val receipt = VideoJobs.RecentAdd("named", "original", 0)
+        val reply = receipt.cancel(1) { id, instance ->
+            assertEquals("named", id)
+            assertEquals("original", instance)
+            mapOf("ok" to false, "code" to "STALE_TRANSFER")
+        }
+        assertEquals("STALE_TRANSFER", reply["code"])
+        assertEquals(reply, receipt.cancel(2) { _, _ -> error("must not delete the replacement") })
+    }
+
     @Test fun recentVideoUndoKeepsTheInstanceForRetryAndDoesNotRedoPartialCleanup() {
         val add = VideoJobs.RecentAdd("link", "original", 0)
         var calls = 0

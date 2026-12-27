@@ -1,6 +1,7 @@
 package com.maglev.engine.videosites.signin
 
 import android.content.Context
+import com.maglev.engine.videosites.VideoSites
 import com.maglev.engine.videosites.VideoWork
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,6 +16,12 @@ import java.io.File
  */
 object SignInGrants {
     private const val FILE = "grants.json"
+
+    // A pending post must not recreate a revoked grant. A new process also needs fresh consent.
+    @Volatile private var generation = java.util.UUID.randomUUID().toString()
+
+    /** Snapshot at the explicit account tap, before a card can hand its read to a job. */
+    internal fun postGeneration(): String = generation
     private val READING = setOf("running")
     private val LIVE = READING + "waitingNetwork"
     private val PARKED = setOf("full", "done")
@@ -37,15 +44,17 @@ object SignInGrants {
 
     /**
      * Step 0: may a read for [site] use your account? [Need.Explicit] yes; [Need.Listed] the site is on the list;
-     * [Need.Grant] the site is listed or the queue has a grant for it.
+     * [Need.Grant] the queue has a grant, or the site is listed for an ordinary queue.
      */
     fun allows(c: Context, site: String, need: Need): Boolean = synchronized(SignInFiles.lock) { allowsLocked(c, site, need) }
 
     /** [allows] for a caller that already holds [SignInFiles.lock]. */
     internal fun allowsLocked(c: Context, site: String, need: Need): Boolean = when (need) {
         Need.Explicit -> true
+        is Need.Handoff -> need.postGeneration == generation &&
+            (need.readGeneration == null || need.readGeneration == SignInFiles.readCacheGeneration())
         Need.Listed -> SignInStore.isListedLocked(c, site)
-        is Need.Grant -> SignInStore.isListedLocked(c, site) || hasGrantLocked(c, need.queueId, site)
+        is Need.Grant -> (!need.grantOnly && SignInStore.isListedLocked(c, site)) || hasGrantLocked(c, need.queueId, site)
     }
 
     private fun admitted(item: JSONObject, run: String?): Boolean {
@@ -73,9 +82,12 @@ object SignInGrants {
     }
 
     /** Prepare the entire retry in one write. Only the queue save can admit this run's grants. */
-    fun prepareQueue(c: Context, queueId: String, previousRun: String?, run: String, sites: Set<String>) {
+    fun prepareQueue(
+        c: Context, queueId: String, previousRun: String?, run: String, sites: Set<String>, postGeneration: String? = null,
+    ) {
         try {
             synchronized(SignInFiles.lock) {
+                if (postGeneration != null && postGeneration != generation) throw SignInException(SignInCodes.UNAVAILABLE)
                 val items = read(c)
                 val previous = items.filter { it.optString("queue") == queueId && admitted(it, previousRun) }
                 val next = items.filter { it.optString("queue") != queueId || admitted(it, previousRun) }
@@ -92,6 +104,7 @@ object SignInGrants {
 
     /** Park existing consent without letting an ended queue use it. Site and queue revocations still remove it. */
     fun parkQueue(c: Context, queueId: String) = synchronized(SignInFiles.lock) {
+        VideoSites.listAnswers.drop(queueId)
         val items = read(c)
         val active = items.filter { it.optString("queue") == queueId && it.optBoolean("active", true) }
         if (active.isNotEmpty()) {
@@ -118,6 +131,9 @@ object SignInGrants {
 
     /** `YouStop`: removes every grant for [site], inside the same lock section as the site's removal from the list. Call under [SignInFiles.lock]. */
     internal fun revokeLocked(c: Context, site: String) {
+        generation = java.util.UUID.randomUUID().toString()
+        SignInFiles.invalidateReadGeneration()
+        VideoSites.listAnswers.clear()
         val items = read(c)
         val kept = items.filter { it.optString("site") != site }
         if (kept.size != items.size) write(c, kept)
@@ -132,6 +148,7 @@ object SignInGrants {
      * Returns whether there was one.
      */
     fun revokeQueue(c: Context, queueId: String): Boolean = synchronized(SignInFiles.lock) {
+        VideoSites.listAnswers.drop(queueId)
         val items = read(c)
         val kept = items.filter { it.optString("queue") != queueId }
         if (kept.size != items.size) {

@@ -3,7 +3,7 @@ import { FlatList, Image, ScrollView, StyleSheet, Text, View, useWindowDimension
 import { useRouter } from 'expo-router';
 import { useLinkParams } from '../utils/useLinkParams';
 import { useLeaveScreen } from '../utils/useLeaveScreen';
-import { maglevEngine, type SignInMode, type VideoQueue } from 'maglev-engine';
+import { maglevEngine, type SignInMode, type SignInUse, type VideoQueue } from 'maglev-engine';
 import { useTheme } from '../context/ThemeContext';
 import { useEngineActions } from '../context/EngineContext';
 import { ThemeColors, radius, spacing, touch, type } from '../constants/theme';
@@ -93,6 +93,8 @@ function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string
   // The site your account was used for when reading the list, while it isn't on the list of sites: Download then offers
   // the two switches. Null when the read didn't need your account, or the site is already listed.
   const [accountSite, setAccountSite] = useState<string | null>(null);
+  // A listed site has no prompt, but private entries still need the explicit choice from this read.
+  const [privateSite, setPrivateSite] = useState<SignInUse | null>(null);
   const [useAccount, setUseAccount] = useState(true);
   const [alsoNextTime, setAlsoNextTime] = useState(false);
   const [title, setTitle] = useState('');
@@ -147,6 +149,7 @@ function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string
     setPhase('reading');
     nextStart.current = 1;
     setAccountSite(null);
+    setPrivateSite(null);
     const readId = newReadId();
     readIdRef.current = readId;
     if (!privateOpen) void maglevEngine.noteNewsUse('video');
@@ -186,6 +189,7 @@ function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string
     // The switches only make sense for a site that isn't on the list yet (a listed site already uses your account).
     // The list shows only once that is known: a Download tapped before it would leave out the account choice.
     const used = res.signIn?.used ? res.signIn.site : null;
+    setPrivateSite(privateOpen && mode === 'on' && used ? res.signIn : null);
     if (used) {
       try {
         const st = await maglevEngine.signInStatus(used);
@@ -321,6 +325,7 @@ function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string
         trackNumber: position, ...(size ? { totalTracks: size } : {}),
       }));
     const signIn = privateReadMode(modeRef.current, privateOpen);
+    const queueSite = privateOpen ? privateSite?.site : accountSite;
     const res = await maglevEngine.videoQueueStart({
       title,
       pageUrl: url,
@@ -333,7 +338,8 @@ function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string
       ...(chosen === 'audio' ? { audio: { audioFormat: prefs.audioFormat, audioQuality: prefs.audioQuality, mp3Bitrate: prefs.mp3Bitrate } } : {}),
       entries: list,
       // `useAccount` only ever travels with the site it is for.
-      ...(accountSite ? { usedSite: accountSite, useAccount } : {}),
+      ...(queueSite ? { usedSite: queueSite, useAccount } : {}),
+      ...(privateSite?.postGeneration && useAccount ? { postGeneration: privateSite.postGeneration } : {}),
     });
     if (!res.ok) {
       const why = isVideoSiteErrorCode(res.code) ? videoSiteErrorMessage(res.code, res.details, isPostLink(url), isMusicLink(url)) : C.startFailed;
@@ -375,6 +381,7 @@ function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string
           code={errorCode}
           details={errorDetails}
           pageUrl={url}
+          privateLink={privateOpen}
           onTryWithAccount={() => void read('on')}
           onRetry={() => void read('auto')}
           onClose={onClose}

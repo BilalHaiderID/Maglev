@@ -3,6 +3,7 @@ package com.maglev.engine.videosites.signin
 import android.content.Context
 import android.content.ContextWrapper
 import com.maglev.engine.videosites.VideoWork
+import com.maglev.engine.videosites.VideoJobs
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
@@ -233,4 +234,57 @@ class SignInStoreTest {
         assertTrue(SignInGrants.hasGrant(phone, "queue", site))
     }
 
+
+    @Test fun inheritedReadProofMustStillBeCurrentAtTheCookieFileCheck() {
+        val proof = Need.Handoff(SignInGrants.postGeneration(), SignInFiles.readCacheGeneration())
+        assertTrue(SignInGrants.allows(phone, site, proof))
+        SignInFiles.invalidateReadGeneration()
+        assertFalse(SignInGrants.allows(phone, site, proof))
+        assertFalse(SignInGrants.allows(phone, site, Need.Handoff("old-post")))
+        assertTrue(SignInGrants.allows(phone, site, Need.Explicit))
+    }
+
+    @Test fun privatePostGrantRequiresTheReadSiteAndSurvivesOnlyUntilRevocation() {
+        val generation = SignInGrants.postGeneration()
+        val post = mapOf("signIn" to "auto", "pageUrl" to "https://example.com/photo")
+        val j = JSONObject().put("url", post["pageUrl"]).put("explicitAccount", true).put("noSession", true)
+            .put("postGeneration", generation).put("postReadSite", site)
+        // The card may no longer show a next-time question for a listed or declined site.
+        val card = VideoJobs.postQueueSpec(post, post.getValue("pageUrl"), true, site, generation)
+        assertEquals(site, card["usedSite"])
+        assertEquals(true, card["noSite"])
+        assertEquals(generation, card["postGeneration"])
+        val implicit = VideoJobs.postQueueSpec(post, post.getValue("pageUrl"), true, null, null)
+        assertEquals("off", implicit["signIn"])
+        assertFalse(implicit.containsKey("useAccount"))
+        assertEquals(post, VideoJobs.postQueueSpec(post, post.getValue("pageUrl"), false, null, null))
+        assertEquals("off", VideoJobs.postQueueSpec(post, "https://other.example/", true, site, generation)["signIn"])
+        val spec = VideoJobs.privateJobPost(j, post)
+        assertEquals(card, spec)
+        assertEquals(site, spec["usedSite"])
+        assertEquals(true, spec["useAccount"])
+        assertEquals(true, spec["noSite"])
+        assertEquals(generation, spec["postGeneration"])
+        for (key in listOf("explicitAccount", "postReadSite", "postGeneration")) {
+            val old = JSONObject(j.toString()).also { it.remove(key) }
+            assertEquals("off", VideoJobs.privateJobPost(old, post)["signIn"])
+        }
+        assertEquals("off", VideoJobs.privateJobPost(j, post + ("pageUrl" to "https://other.example/photo"))["signIn"])
+        assertEquals("off", VideoJobs.privateJobPost(j.put("postReadSite", "other.example"), post)["signIn"])
+        SignInGrants.prepareQueue(phone, "job", null, "run", setOf(site), generation)
+        assertFalse(SignInGrants.hasGrant(phone, "job", site))
+        VideoWork.save(phone, JSONObject().put("id","job").put("kind","queue").put("state","running").put("accountGrantRun","run"))
+        assertTrue(SignInGrants.allows(phone, site, Need.Grant("job", grantOnly = true)))
+        SignInStore.addSite(phone, "other.example")
+        assertTrue(SignInGrants.allows(phone, "other.example", Need.Grant("job")))
+        assertFalse(SignInGrants.allows(phone, "other.example", Need.Grant("job", grantOnly = true)))
+        assertFalse(SignInGrants.allows(phone, site, Need.Grant("other")))
+        assertFalse(SignInGrants.allows(phone, site, Need.Listed))
+        SignInGrants.revoke(phone, site)
+        assertFalse(SignInGrants.hasGrant(phone, "job", site))
+        assertEquals("off", VideoJobs.readMode(j))
+        assertTrue(runCatching { SignInGrants.prepareQueue(phone, "card", null, "run", setOf(site), card["postGeneration"] as String) }.isFailure)
+        assertTrue(runCatching { SignInGrants.prepareQueue(phone, "job", null, "run", setOf(site), generation) }.isFailure)
+        assertFalse(SignInGrants.hasGrant(phone, "job", site))
+    }
 }

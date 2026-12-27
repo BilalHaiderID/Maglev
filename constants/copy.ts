@@ -2466,6 +2466,8 @@ export const signInCopy = {
   optionsRow: 'Your account',
   optionsDontUse: "Don't use",
   optionsUse: 'Use my account',
+  optionsExpired: 'Your account choice has expired',
+  optionsExpiredBody: 'This page was read with your account. Use it again to download from it.',
   tabBar: 'Signed in? Back to the video',
   tabNotPrivate: "This tab isn't private, so you stay signed in. Your private tabs stay private.",
   privateSignInTitle: 'Private browsing is on',

@@ -47,11 +47,10 @@ export function useSignInStatus(site: string | null | undefined): SignInStatus |
  * True when private browsing is on and this phone has no private WebView profiles. The one place the screens read the
  * setting; every read decision is the engine's own marker.
  */
-function usePrivateOnFallback(): boolean {
-  const [prefs] = useBrowserPrefs();
+function usePrivateOnFallback(privateBrowsing: boolean): boolean {
   const [noProfiles, setNoProfiles] = useState(false);
   useEffect(() => {
-    if (!prefs.privateBrowsing) return;
+    if (!privateBrowsing) return;
     let alive = true;
     void maglevEngine.browserPrivateIsolation().then((res) => {
       if (alive) setNoProfiles(res.ok && !res.profiles);
@@ -59,8 +58,8 @@ function usePrivateOnFallback(): boolean {
     return () => {
       alive = false;
     };
-  }, [prefs.privateBrowsing]);
-  return prefs.privateBrowsing && noProfiles;
+  }, [privateBrowsing]);
+  return privateBrowsing && noProfiles;
 }
 
 export interface SignInErrorBlockProps {
@@ -76,6 +75,11 @@ export interface SignInErrorBlockProps {
   onClose: () => void;
   /** More buttons under the block's own (Add a link's Paste another link). */
   below?: React.ReactNode;
+  /**
+   * The link came from private browsing. Your account's status isn't looked up, the sign-in tab (never private) opens on the
+   * site and not on the link, and Open in browser shows only while private browsing is on, since its tab is private then.
+   */
+  privateLink?: boolean;
   /** True on Download options only: after Back to the video with a recorded sign-in, that screen reads [pageUrl] again. */
   rereadsOnReturn?: boolean;
 }
@@ -85,16 +89,17 @@ export interface SignInErrorBlockProps {
  * the code (the first is filled) and the dialog of a phone where signing in can't last. One block on Add a link,
  * Download options and Choose videos.
  */
-export function SignInErrorBlock({ code, details, pageUrl, onTryWithAccount, onRetry, onClose, below, rereadsOnReturn }: SignInErrorBlockProps) {
+export function SignInErrorBlock({ code, details, pageUrl, onTryWithAccount, onRetry, onClose, below, privateLink, rereadsOnReturn }: SignInErrorBlockProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const router = useRouter();
-  const status = useSignInStatus(details?.site);
-  const privateOnFallback = usePrivateOnFallback();
+  const [{ privateBrowsing }] = useBrowserPrefs();
+  const status = useSignInStatus(privateLink ? null : details?.site);
+  const privateOnFallback = usePrivateOnFallback(privateBrowsing);
   const [privateAsk, setPrivateAsk] = useState(false);
   const model = useMemo(() => signInBlock({ code, details, status, privateOnFallback, post: isPostLink(pageUrl ?? '') }), [code, details, status, privateOnFallback, pageUrl]);
   const site = details?.site?.trim() || '';
-  const buttons = visibleAccountButtons(code, site, model.buttons, pageUrl);
+  const buttons = visibleAccountButtons(code, site, model.buttons, pageUrl).filter((b) => b.id !== 'openBrowser' || !privateLink || privateBrowsing);
   const compact = compactAccountButtons(code, pageUrl, site, buttons);
   const missingSitePair = code === 'SITE_MAY_NEED_LOGIN' && !site && !!pageUrl && buttons.length === 2 && buttons[0].id === 'tryWithAccount' && buttons[1].id === 'openBrowser';
   const displayBody = code === 'SITE_MAY_NEED_LOGIN' ? signInCopy.mayNeedAccountBody : model.body;
@@ -107,7 +112,7 @@ export function SignInErrorBlock({ code, details, pageUrl, onTryWithAccount, onR
       case 'anotherAccount':
         if (!site) return;
         if (model.askPrivateFirst) setPrivateAsk(true);
-        else openSignInTab(router, site, pageUrl, rereadsOnReturn ? pageUrl : null);
+        else openSignInTab(router, site, privateLink ? null : pageUrl, rereadsOnReturn && !privateLink ? pageUrl : null);
         return;
       case 'tryWithAccount':
         onTryWithAccount();

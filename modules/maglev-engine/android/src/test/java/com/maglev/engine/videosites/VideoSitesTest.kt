@@ -77,6 +77,90 @@ class VideoSitesTest {
         assertNull(scheduled)
     }
 
+    private val privateLink = "https://example.test/one"
+    private val completedAccount = VideoSites.Answer("{}", VideoSites.SignInUse(true, "example.test", "browser", false))
+
+    @Test fun completedPrivateOptionsTakeExactlyOneAnswerAtItsOriginalAge() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        val holder = handoffs.issue(privateLink, completedAccount, 100, 200)!!
+        val taken = handoffs.take(holder, privateLink, true, 250)!!
+        assertEquals(100L, taken.readAt)
+        assertTrue(taken.answer === completedAccount)
+        assertNull(handoffs.take(holder, privateLink, true, 250))
+    }
+
+    @Test fun aCompletedAnswerRequiresAnAccountAndTheSamePrivateOptionsLink() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        val ordinary = VideoSites.Answer("{}", VideoSites.SignInUse(false, "example.test", null, false))
+        assertNull(handoffs.issue(privateLink, ordinary, 100, 200))
+        for ((link, privateOptions) in listOf("https://example.test/two" to true, privateLink to false)) {
+            val holder = handoffs.issue(privateLink, completedAccount, 100, 200)!!
+            assertNull(handoffs.take(holder, link, privateOptions, 250))
+            assertNull(handoffs.take(holder, privateLink, true, 250))
+        }
+    }
+
+    @Test fun aCompletedAnswerExpiresAndCanBeCancelled() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        val expiry = VideoJobs.READ_LIMIT_MS
+        val timed = handoffs.issue(privateLink, completedAccount, 100, 200)!!
+        assertNull(handoffs.take(timed, privateLink, true, 200 + expiry))
+        val stale = handoffs.issue(privateLink, completedAccount, 100, VideoSites.FRESH_MS)!!
+        assertNull(handoffs.take(stale, privateLink, true, 100 + VideoSites.FRESH_MS))
+        assertNull(handoffs.issue(privateLink, completedAccount, 100, 100 + VideoSites.FRESH_MS))
+        val cancelled = handoffs.issue(privateLink, completedAccount, 100, 200)!!
+        assertTrue(handoffs.discard(cancelled))
+        assertNull(handoffs.take(cancelled, privateLink, true, 250))
+    }
+
+    @Test fun completionBeforeTheHandoffCanBePromotedOnce() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        handoffs.stageCard("card", privateLink, completedAccount, 100)
+        val holder = handoffs.promoteCard("card", privateLink, 200)!!
+        assertNull(handoffs.promoteCard("card", privateLink, 201))
+        assertNull(VideoSites.CompletedPrivateAnswers().take(holder, privateLink, true, 250))
+        assertEquals(100L, handoffs.take(holder, privateLink, true, 250)?.readAt)
+        handoffs.stageCard("cancelled", privateLink, completedAccount, 300)
+        assertTrue(handoffs.discard("cancelled"))
+        assertNull(handoffs.promoteCard("cancelled", privateLink, 301))
+    }
+
+    @Test fun optionsCanStartAnExplicitReadOnlyOnceForTheSamePrivateLink() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        val now = 100L
+        val token = handoffs.issueStartup(privateLink, now)!!
+        val taken = handoffs.take(token, privateLink, true, now + 1)!!
+        assertNull(taken.answer)
+        assertNull(handoffs.take(token, privateLink, true, now + 2))
+
+        for ((link, privateOptions) in listOf("https://example.test/two" to true, privateLink to false)) {
+            val wrong = handoffs.issueStartup(privateLink, now)!!
+            assertNull(handoffs.take(wrong, link, privateOptions, now + 1))
+            assertNull(handoffs.take(wrong, privateLink, true, now + 2))
+        }
+    }
+
+    @Test fun startupTokensExpireAndAreForgottenAfterCancelOrRestart() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        val token = handoffs.issueStartup(privateLink, 100)!!
+        assertNull(handoffs.take(token, privateLink, true, 100 + VideoJobs.READ_LIMIT_MS))
+        val cancelled = handoffs.issueStartup(privateLink, 200)!!
+        assertTrue(handoffs.discard(cancelled))
+        assertNull(handoffs.take(cancelled, privateLink, true, 201))
+        val restarted = handoffs.issueStartup(privateLink, 300)!!
+        assertNull(VideoSites.CompletedPrivateAnswers().take(restarted, privateLink, true, 301))
+    }
+
+    @Test fun onlyAFreshCompletedCardAnswerProvesAJobChoiceForTheLink() {
+        val handoffs = VideoSites.CompletedPrivateAnswers()
+        handoffs.stageCard("card", privateLink, completedAccount, 100)
+        assertTrue(handoffs.hasCard("card", privateLink, 200))
+        assertFalse(handoffs.hasCard("card", "https://example.test/two", 200))
+        assertFalse(handoffs.hasCard("card", privateLink, 100 + VideoSites.FRESH_MS))
+        handoffs.discard("card")
+        assertFalse(handoffs.hasCard("card", privateLink, 200))
+    }
+
     @Test fun onePageSpelledTwoWaysIsOnePage() {
         val watch = VideoWork.PageLink("https://www.youtube.com/watch?v=abc123")
         assertTrue(watch.matches("https://youtu.be/abc123?si=XyZ"))
@@ -212,6 +296,64 @@ class VideoSitesTest {
         val f = out.getJSONArray("formats").getJSONObject(0)
         assertEquals(720, f.getInt("height"))
         assertFalse(f.has("fragments"))
+    }
+
+    private val oneAddress = JSONObject(File("../../../scripts/fixtures/video-sites/one-address.json").readText())
+
+    /** JSON as maps and lists, so two objects compare by what they hold and not by the order of their keys. */
+    private fun plain(v: Any?): Any? = when (v) {
+        is JSONObject -> v.keys().asSequence().associateWith { plain(v.get(it)) }
+        is org.json.JSONArray -> (0 until v.length()).map { plain(v.get(it)) }
+        is Number -> v.toDouble()
+        else -> v
+    }
+
+    @Test fun oneAddressBecomesAListOfOne() {
+        for (site in oneAddress.keys()) {
+            val c = oneAddress.getJSONObject(site)
+            val out = VideoSites.trim(JSONObject(c.getJSONObject("raw").toString()))
+            assertEquals(site, plain(c.getJSONObject("read")), plain(out))
+            assertEquals(site, null, VideoSites.checkReadable(out))
+        }
+    }
+
+    @Test fun oneAddressInAListIsAVideoLikeAnyOther() {
+        val raw = oneAddress.getJSONObject("nekohacker").getJSONObject("raw")
+        assertEquals("1713", VideoSites.trim(raw, 2).getString("id"))
+        assertFalse(VideoSites.requestedVideoMissing(raw, 2))
+        assertTrue(VideoSites.requestedVideoMissing(raw, 3))
+        val single = oneAddress.getJSONObject("tmz").getJSONObject("raw")
+        assertFalse(VideoSites.requestedVideoMissing(single, 1))
+        assertTrue(VideoSites.requestedVideoMissing(single, 2))
+        // An entry with nothing to save is passed over for the first one with an address.
+        val gap = JSONObject("""{"_type":"playlist","entries":[{"id":"a","title":"A"},{"id":"b","title":"B","url":"https://a.test/b.mp3","ext":"mp3","protocol":"https"}]}""")
+        assertEquals("b", VideoSites.trim(gap).getString("id"))
+    }
+
+    @Test fun anAddressOfAnotherPageIsNoFile() {
+        for (type in listOf("url", "url_transparent")) {
+            val raw = JSONObject().put("_type", type).put("id", "1").put("title", "T").put("url", "https://other.test/watch/1")
+            assertEquals(type, 0, VideoSites.trim(raw).getJSONArray("formats").length())
+            val list = JSONObject().put("_type", "playlist").put("entries", org.json.JSONArray().put(raw))
+            assertEquals(type, 0, VideoSites.trim(list).getJSONArray("formats").length())
+        }
+        // With a formats list, even an empty one, the top address is not a file of its own.
+        assertEquals(0, VideoSites.trim(JSONObject("""{"url":"https://a.test/x.mp4","formats":[]}""")).getJSONArray("formats").length())
+        assertEquals(1, VideoSites.trim(JSONObject("""{"url":"https://a.test/x.mp4","formats":[{"format_id":"1","url":"https://a.test/1.mp4"}]}""")).getJSONArray("formats").length())
+    }
+
+    @Test fun oneAddressGetsTheSameChecksAsAList() {
+        fun one(extra: String) = JSONObject("""{"id":"1","title":"T","url":"https://a.test/1.mp3","ext":"mp3","protocol":"https"$extra}""")
+        assertEquals(VideoSites.LIVE, VideoSites.checkReadable(VideoSites.trim(one(""","is_live":true""")))?.code)
+        assertEquals(VideoSites.PROTECTED, VideoSites.checkReadable(VideoSites.trim(one(""","has_drm":true""")))?.code)
+        assertEquals(null, VideoSites.checkReadable(VideoSites.trim(one(""))))
+        val cookies = HashMap<String, String>()
+        val out = VideoSites.trim(one(""","cookies":"a=b; Domain=.a.test; Path=/","http_headers":{"Referer":"https://a.test/","Cookie":"secret=1"}"""), null, cookies)
+        assertEquals("a=b; Domain=.a.test; Path=/", cookies["https://a.test/1.mp3"])
+        val f = out.getJSONArray("formats").getJSONObject(0)
+        assertFalse(f.has("cookies") || out.has("cookies") || out.has("url"))
+        assertEquals("https://a.test/", f.getJSONObject("http_headers").getString("Referer"))
+        assertFalse(f.getJSONObject("http_headers").has("Cookie"))
     }
 
     // A TikTok format as yt-dlp lists it (yt-dlp issue 9997): the link is signed for the page's `tt_chain_token`.
