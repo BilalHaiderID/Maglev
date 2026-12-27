@@ -46,6 +46,8 @@ pub struct ExpectedHash {
 #[serde(default)]
 pub struct DownloadOptions {
     pub duplicate_action: Option<String>,
+    pub restore_from_backup: bool,
+    pub skip_waiting_link_refresh: bool,
     pub duplicate_plan: Option<String>,
     pub duplicate_tree: Option<String>,
     pub duplicate_ticket: Option<String>,

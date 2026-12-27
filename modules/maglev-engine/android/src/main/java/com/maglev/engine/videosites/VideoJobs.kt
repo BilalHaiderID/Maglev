@@ -605,8 +605,7 @@ object VideoJobs {
      * this job under the same id, so a restart before it can retry and a restart after it just sees the queue.
      */
     private fun addPhotos(c: Context, id: String, url: String, info: VideoSiteInfo.Info, withVideos: Boolean, queued: Boolean = false): Boolean {
-        // A queued post waits as the playlist queue's own paused list ("Start all" on its bar). Only `paused` goes along, not
-        // `queued`: its rows must not also show under Not started, with a second Start all.
+        // The post queue keeps the job ID and its saved hold. Each child of a queued post appears under Not started.
         val items = QuickVideoFlow.itemsSpec(info, url, withVideos, QuickSharePrefs.videoQuality(c))
         val spec = backgroundPostSpec(items, info.videoItems, queued)
         val res = try { PlaylistQueue.start(c, spec, parentJob = id) } catch (t: Throwable) { mapOf("ok" to false) }

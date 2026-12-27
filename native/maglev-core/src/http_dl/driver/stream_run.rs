@@ -761,6 +761,7 @@ impl Downloads {
             rec.allow_lan = allow_lan;
             rec.lan_pinned = pinned;
             if let Some(p) = clean_page_url(opts.page_url.as_deref()) {
+                rec.backup_page_whole = keep_page_proof(rec, &p);
                 rec.page_url = Some(p);
             }
             take_video(rec, &opts);

@@ -470,6 +470,19 @@ pub extern "system" fn Java_com_maglev_engine_NativeCore_nativePause(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_maglev_engine_NativeCore_nativePauseByHand(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: JString,
+) -> jstring {
+    let out = match read_str(&mut env, &id) {
+        Some(id) => guarded(|| with_engine(|e| result_envelope(e.pause_by_hand(&id)))),
+        None => bad_argument(),
+    };
+    reply(&mut env, &out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeResume(
     mut env: JNIEnv,
     _class: JClass,
@@ -505,6 +518,37 @@ pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeRecheck(
     let out = match read_str(&mut env, &id) {
         Some(id) => guarded(|| with_engine(|e| result_envelope(e.recheck(&id, user != 0)))),
         None => bad_argument(),
+    };
+    reply(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeResumeRestoredTorrent(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: JString,
+    instance: JString,
+    staging_freed_at_stop: jboolean,
+) -> jstring {
+    let out = match (read_str(&mut env, &id), read_str(&mut env, &instance)) {
+        (Some(id), Some(instance)) => guarded(|| {
+            with_engine(|e| result_envelope(e.resume_restored(&id, &instance, staging_freed_at_stop != 0)))
+        }),
+        _ => bad_argument(),
+    };
+    reply(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeRecheckRestoredTorrent(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: JString,
+    instance: JString,
+) -> jstring {
+    let out = match (read_str(&mut env, &id), read_str(&mut env, &instance)) {
+        (Some(id), Some(instance)) => guarded(|| with_engine(|e| result_envelope(e.recheck_restored(&id, &instance)))),
+        _ => bad_argument(),
     };
     reply(&mut env, &out)
 }
@@ -1088,6 +1132,19 @@ pub extern "system" fn Java_com_maglev_engine_NativeCore_nativePauseDownload(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_maglev_engine_NativeCore_nativePauseDownloadByHand(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: JString,
+) -> jstring {
+    let out = match read_str(&mut env, &id) {
+        Some(id) => guarded(|| with_engine(|e| result_envelope(e.pause_download_by_hand(&id)))),
+        None => bad_argument(),
+    };
+    reply(&mut env, &out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeResumeDownload(
     mut env: JNIEnv,
     _class: JClass,
@@ -1096,6 +1153,20 @@ pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeResumeDownload(
     let out = match read_str(&mut env, &id) {
         Some(id) => guarded(|| with_engine(|e| result_envelope(e.resume_download(&id)))),
         None => bad_argument(),
+    };
+    reply(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeResumeRestoredDownload(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: JString,
+    instance: JString,
+) -> jstring {
+    let out = match (read_str(&mut env, &id), read_str(&mut env, &instance)) {
+        (Some(id), Some(instance)) => guarded(|| with_engine(|e| result_envelope(e.resume_restored_download(&id, &instance)))),
+        _ => bad_argument(),
     };
     reply(&mut env, &out)
 }

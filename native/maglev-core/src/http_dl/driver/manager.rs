@@ -101,6 +101,7 @@ impl Downloads {
             counter: AtomicU64::new(1),
             max_active: AtomicU32::new(DEFAULT_MAX_ACTIVE_DOWNLOADS),
             start_lock: Mutex::new(()),
+            backup_start_lock: Mutex::new(()),
             metered: AtomicBool::new(false),
             last_save: Mutex::new(Instant::now()),
             sort_config: Mutex::new(crate::config::SortByTypeConfig::default()),
@@ -395,6 +396,27 @@ impl Downloads {
     /// `false` when the list could not be written.
     pub(super) fn save(&self) -> bool {
         self.save_record(None).0
+    }
+
+    /// Restore returns a usable ID only after its paused row and notification record are on disk.
+    /// The caller holds SAVE_LOCK then inner, so a failed write never publishes a duplicate to a retry.
+    pub(super) fn commit_restored(
+        &self, inner: &mut Inner, mut rec: DlRecord, live: Live,
+    ) -> Result<AddedDownload, EngineError> {
+        let id = rec.id.clone();
+        let transfer_instance = Some(rec.instance_candidate.clone().ok_or_else(crate::transfer_instance::not_saved)?);
+        rec.transfer_instance = transfer_instance.clone();
+        let mut news = inner.news.clone();
+        news.register(&id, false, "h");
+        let downloads = inner.records.values().chain(std::iter::once(&rec)).map(persisted).collect();
+        if !self.write_snapshot(downloads, &news) {
+            return Err(EngineError::internal("Couldn't save this download. Try again."));
+        }
+        inner.live.insert(id.clone(), live);
+        inner.records.insert(id.clone(), rec);
+        inner.news = news;
+        self.snapshot_committed(inner);
+        Ok(AddedDownload { id, transfer_instance, refresh_link: false })
     }
 
     /// Notify the phone when its encrypted link set needs refreshing.

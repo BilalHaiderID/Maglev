@@ -146,6 +146,78 @@ fn build(dir: &Path, blocked: &[&str]) -> Arc<Downloads> {
     Downloads::build(tokio::runtime::Handle::current(), None, dir, dir, None, tags)
 }
 
+#[tokio::test]
+async fn backup_restore_requires_an_instance_before_commit() {
+    let dir = tmp("restore-token");
+    let d = build(&dir, &[]);
+    let opts = r#"{"paused":true,"restore_from_backup":true}"#;
+    let added = d.add("https://files.example/seed", opts).unwrap();
+    let path = dir.join(STORE_FILE);
+    let original = std::fs::read(&path).unwrap();
+    {
+        let _save = manager::SAVE_LOCK.lock();
+        let mut rec = d.inner.lock().records.remove(&added.id).unwrap();
+        rec.instance_candidate = None;
+        rec.transfer_instance = None;
+        let mut empty = Inner::default();
+        let error = d.commit_restored(&mut empty, rec, Live::default()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(empty.records.is_empty() && empty.live.is_empty());
+        assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+    drop(d);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn backup_restore_refuses_a_failed_write_and_retries_without_a_ghost_row() {
+    let dir = tmp("restore-write");
+    let d = build(&dir, &[]);
+    let opts = r#"{"paused":true,"restore_from_backup":true}"#;
+    let old = d.add("https://files.example/old", opts).unwrap();
+    let previous = d.inner.lock().news.clone();
+    let path = dir.join(STORE_FILE);
+    let saved = dir.join("previous.json");
+    std::fs::rename(&path, &saved).unwrap();
+    // The temporary file can flush, but its rename over this directory must fail.
+    std::fs::create_dir(&path).unwrap();
+    let url = "https://files.example/new";
+    assert_eq!(d.add(url, opts).unwrap_err().code, ErrorCode::Internal);
+    {
+        let inner = d.inner.lock();
+        assert_eq!(inner.records.len(), 1);
+        assert_eq!(inner.live.len(), 1);
+        assert!(inner.records.contains_key(&old.id) && inner.live.contains_key(&old.id));
+        assert!(inner.news == previous && !inner.news_dirty);
+    }
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&saved, &path).unwrap();
+    let added = d.add(url, opts).unwrap();
+    let wire = crate::error::result_envelope(Ok(added.clone()));
+    let receipt: serde_json::Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(receipt["transferInstance"].as_str(), added.transfer_instance.as_deref());
+    assert_eq!(receipt["id"], added.id);
+    assert!(added.transfer_instance.is_some());
+    assert_eq!(d.add(url, opts).unwrap_err().code, ErrorCode::Duplicate);
+    let news = d.inner.lock().news.clone();
+    assert!(news != previous);
+    drop(d);
+
+    let restarted = build(&dir, &[]);
+    let inner = restarted.inner.lock();
+    assert_eq!(inner.records.len(), 2);
+    assert!(inner.news == news);
+    for receipt in [old, added] {
+        let row = &inner.records[&receipt.id];
+        assert_eq!(row.transfer_instance, receipt.transfer_instance);
+        assert_eq!(row.state, State::Paused(PauseReason::User));
+        assert!(inner.live[&receipt.id].task.is_none());
+    }
+    drop(inner);
+    drop(restarted);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_paused_download_takes_a_link_to_the_same_file_and_stays_paused_with_its_bytes() {
     let (dir, port) = (tmp("same"), serve().await);

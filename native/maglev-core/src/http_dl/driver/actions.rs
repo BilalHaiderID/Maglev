@@ -1,6 +1,7 @@
 //! What the app asks for: add, pause, resume, retry, remove, limits, a new link, the list.
 
 use super::sign_in::{wants_sign_in, GivenLink};
+use crate::http_dl::rules::ResumeReceipt;
 use super::*;
 
 impl Downloads {
@@ -9,6 +10,9 @@ impl Downloads {
     /// Starts a download. Returns at once; the probe runs on the runtime.
     pub fn add(self: &Arc<Self>, url: &str, options_json: &str) -> Result<AddedDownload, EngineError> {
         let mut opts = parse_options(options_json)?;
+        if opts.restore_from_backup && (!opts.paused || opts.duplicate_action.is_some()) {
+            return Err(EngineError::new(ErrorCode::InvalidArgument, "Restore needs a new paused download"));
+        }
         let convert_ext = convert_ext(opts.audio_format.as_deref());
         let (clean, auth) = parse_http_url(url)?;
         // Video and audio from a video site run as a stream of two plain files.
@@ -37,6 +41,7 @@ impl Downloads {
             .map(|n| if let Some(ext) = convert_ext { with_extension(&n, ext) } else { n });
         let page_url = clean_page_url(opts.page_url.as_deref());
         let from_read = opts.from_read && page_url.is_some();
+        let backup_page_whole = !opts.private_tab && opts.page_url == page_url && whole_page_url(page_url.as_deref());
         let should_sort = opts.sort.unwrap_or_else(|| self.sort_config.lock().enabled);
         if should_sort && opts.duplicate_action.is_some() && opts.category.is_none() {
             opts.category = requested_name.as_deref().map(|n| crate::sort::category(n, opts.duplicate_mime.as_deref()).id().to_string());
@@ -71,14 +76,13 @@ impl Downloads {
                 return Err(e);
             }
         }
-        // A checked queue add uses a local name. Even if connectivity
-        // returned since inspection, wait for Resume before the first request.
-        let defer_probe = opts.paused && opts.duplicate_action.as_deref() == Some("check");
+        // A checked queue add or a restore waits for Resume before its first request.
+        let defer_probe = opts.paused && (opts.restore_from_backup || opts.duplicate_action.as_deref() == Some("check"));
         let block = self.first_block();
         let instance_candidate = crate::transfer_instance::new();
         let id = {
             let replacing = opts.duplicate_action.as_deref() == Some("replace");
-            let _save = replacing.then(|| manager::SAVE_LOCK.lock());
+            let _save = (replacing || opts.restore_from_backup).then(|| manager::SAVE_LOCK.lock());
             let mut inner = self.inner.lock();
             let want_stream = opts.stream.as_ref().map(|s| (s.variant_id.clone(), s.audio_id.clone()));
             let same_stream = |r: &DlRecord| {
@@ -99,7 +103,19 @@ impl Downloads {
                 e.message = "This link is already in your downloads".to_string();
                 return Err(e);
             }
-            let id = self.new_id(&inner);
+            let id = if opts.restore_from_backup {
+                // Start all later uses this ID as its receipt for a single addition.
+                let instance = crate::meta::backup_instance_id().ok_or_else(|| {
+                    EngineError::new(ErrorCode::InvalidState, "Couldn't create the download")
+                })?;
+                let id = format!("dl_{instance}");
+                if inner.records.contains_key(&id) {
+                    return Err(EngineError::new(ErrorCode::InvalidState, "Couldn't create the download"));
+                }
+                id
+            } else {
+                self.new_id(&inner)
+            };
             // Governance blocks: the record is created paused and nothing touches the network until it clears.
             let (reason, tag) = match &block {
                 None if defer_probe => (Some(PauseReason::User), None),
@@ -121,6 +137,8 @@ impl Downloads {
             };
             let rec = DlRecord {
                 paused_tag,
+                // Queued posts protect existing links too, but only a restored row belongs to Start all.
+                backup_start_armed: opts.paused && !opts.queued && (opts.restore_from_backup || opts.skip_waiting_link_refresh),
                 id: id.clone(),
                 instance_candidate: instance_candidate.clone(),
                 url: url_str,
@@ -147,6 +165,7 @@ impl Downloads {
                 // Only meaningful with a page to read again; without one there is nothing to mark.
                 from_read,
                 photo_suffix: opts.photo_suffix && from_read,
+                backup_page_whole,
                 private_tab: opts.private_tab,
                 origin: Some(clip_text(opts.origin.as_deref(), 200)).filter(|o| !o.is_empty()),
                 sound: opts.sound,
@@ -199,20 +218,21 @@ impl Downloads {
             if replacing {
                 self.install_replacement(&mut inner, &rec, Path::new(&rec.folder), &opts)?;
             }
-            inner.live.insert(
-                id.clone(),
-                Live {
-                    auth,
-                    cookie: h.cookie,
-                    referer: h.referer,
-                    user_agent: h.user_agent,
-                    origin: h.origin,
-                    retry_origin: h.retry_origin,
-                    host_cookies,
-                    two_files,
-                    ..Live::default()
-                },
-            );
+            let live = Live {
+                auth,
+                cookie: h.cookie,
+                referer: h.referer,
+                user_agent: h.user_agent,
+                origin: h.origin,
+                retry_origin: h.retry_origin,
+                host_cookies,
+                two_files,
+                ..Live::default()
+            };
+            if opts.restore_from_backup {
+                return self.commit_restored(&mut inner, rec, live);
+            }
+            inner.live.insert(id.clone(), live);
             inner.news.register(&id, false, "h");
             inner.news_dirty = true;
             inner.records.insert(id.clone(), rec);
@@ -234,25 +254,43 @@ impl Downloads {
     }
 
     pub fn pause(self: &Arc<Self>, id: &str) -> Result<(), EngineError> {
+        self.pause_with(id, false)
+    }
+
+    pub fn pause_by_hand(self: &Arc<Self>, id: &str) -> Result<(), EngineError> {
+        let _action = self.backup_start_lock.lock();
+        self.pause_with(id, true)
+    }
+
+    fn pause_with(self: &Arc<Self>, id: &str, by_hand: bool) -> Result<(), EngineError> {
         self.state_of(id).ok_or_else(EngineError::not_found)?;
         let mut marked = false;
         // What it is now and what the pause does to it are decided in one lock, so a link taken meanwhile can't leave a
         // wait unmarked and the download running behind an Ok.
-        self.dispatch_if(id, None, None, |r, _| match r.state {
-            // Nothing runs while it waits for its link, so the pause is a saved mark (`resume_paused`): the link it
-            // takes next leaves it paused, as for one you paused before a restart. Pause all and Stop Maglev reach the
-            // rows waiting for their link this way, whose page the app reads again as soon as it opens.
-            State::NeedsLink => {
-                marked = !std::mem::replace(&mut r.resume_paused, true);
-                None
+        let mut revoked = false;
+        let transitioned = self.step_unsaved(id, None, None, |_| true, |r, live| {
+            if by_hand {
+                revoked = Self::revoke_group_start(r, live);
             }
-            // A probing download, and one that governance paused, can be held by the user too (Pause all). The hold
-            // ends and the pause begins in the same lock, so nothing can find it queued in between.
-            State::Downloading | State::Queued | State::Resolving => Some(Self::user_pause(r)),
-            State::Paused(p) if p != PauseReason::User => Some(Self::user_pause(r)),
-            _ => None,
+            match r.state {
+                // Nothing runs while it waits for its link, so the pause is a saved mark (`resume_paused`): the link it
+                // takes next leaves it paused, as for one you paused before a restart. Pause all and Stop Maglev reach the
+                // rows waiting for their link this way, whose page the app reads again as soon as it opens.
+                State::NeedsLink => {
+                    marked |= !std::mem::replace(&mut r.resume_paused, true);
+                    None
+                }
+                // A probing download, and one that governance paused, can be held by the user too (Pause all). The hold
+                // ends and the pause begins in the same lock, so nothing can find it queued in between.
+                State::Downloading | State::Queued | State::Resolving => Some(Self::user_pause(r)),
+                State::Paused(p) if p != PauseReason::User => Some(Self::user_pause(r)),
+                _ => None,
+            }
         });
-        if marked {
+        if revoked {
+            return self.save_revocation(id);
+        }
+        if marked || transitioned.is_some_and(|(_, _, changed, _)| changed) {
             self.save();
         }
         Ok(())
@@ -275,16 +313,61 @@ impl Downloads {
     /// "Resume anyway": exempt the download from the rule tags, then resume it.
     /// `held` when the resume admission held it as Storage full for room.
     pub fn resume_anyway(self: &Arc<Self>, id: &str) -> Result<Admitted, EngineError> {
-        self.state_of(id).ok_or_else(EngineError::not_found)?;
-        self.update(id, |r, _| r.allowed_anyway = true);
-        let held = self.resume(id)?;
+        let admission = {
+            let _action = self.backup_start_lock.lock();
+            self.disarm_backup_start(id)?;
+            self.update(id, |r, _| r.allowed_anyway = true).ok_or_else(EngineError::not_found)?;
+            self.resume_target(id)?.admission()
+        };
         // A download that is already queued or running only needs a governance pass.
         self.pump();
-        Ok(held)
+        Ok(admission)
     }
 
     /// `held` when the resume admission held it as Storage full for room, so the app can say why it didn't start.
-    pub fn resume(self: &Arc<Self>, id: &str) -> Result<Admitted, EngineError> {
+    pub fn resume(self: &Arc<Self>, id: &str) -> Result<ResumeReceipt, EngineError> {
+        let _action = self.backup_start_lock.lock();
+        self.disarm_backup_start(id)?;
+        self.resume_target(id)
+    }
+
+    pub fn resume_restored(
+        self: &Arc<Self>, id: &str, instance: &str,
+    ) -> Result<ResumeReceipt, EngineError> {
+        let _action = self.backup_start_lock.lock();
+        {
+            let inner = self.inner.lock();
+            let row = inner.records.get(id).ok_or_else(EngineError::not_found)?;
+            crate::transfer_instance::require(row.transfer_instance.as_deref(), instance)?;
+            if !row.backup_start_armed {
+                return Err(crate::transfer_instance::stale());
+            }
+        }
+        self.resume_target(id)
+    }
+
+    fn disarm_backup_start(&self, id: &str) -> Result<(), EngineError> {
+        if self.update(id, Self::revoke_group_start) == Some(true) {
+            self.save_revocation(id)?;
+        }
+        Ok(())
+    }
+
+    fn revoke_group_start(row: &mut DlRecord, live: &mut Live) -> bool {
+        live.backup_disarm_pending |= std::mem::take(&mut row.backup_start_armed);
+        live.backup_disarm_pending
+    }
+
+    /// The manual action holds backup_start_lock through the save. A failed pause stays in force.
+    fn save_revocation(&self, id: &str) -> Result<(), EngineError> {
+        if !self.save() {
+            return Err(EngineError::new(ErrorCode::StorageUnavailable, "Couldn't save the downloads list. Try again."));
+        }
+        self.update(id, |_, live| live.backup_disarm_pending = false);
+        Ok(())
+    }
+
+    fn resume_target(self: &Arc<Self>, id: &str) -> Result<ResumeReceipt, EngineError> {
         self.state_of(id).ok_or_else(EngineError::not_found)?;
         self.started_by_hand(id);
         // A wait for its link that keeps a pause (`resume_paused`, from Pause all, Stop Maglev or a pause before the
@@ -292,21 +375,27 @@ impl Downloads {
         // Nothing runs before that link. Under the lock `refresh_url` reads the mark in, so a link either finds it or not.
         if self.update(id, |r, _| r.state == State::NeedsLink && std::mem::take(&mut r.resume_paused)) == Some(true) {
             self.save();
-            return Ok(Admitted::GO);
+            return Ok(ResumeReceipt::new(Admitted::GO, false));
         }
         // A file already in the folder needs its answer first (`resolve_existing`); a resume must not skip it.
         if self.is_held(id) {
-            return Ok(Admitted::GO);
+            return Ok(ResumeReceipt::new(Admitted::GO, false));
         }
-        {
+        let released = {
             // Added with `paused: true` and its first link check not yet through: the check pauses it when it ends. The
             // check ends under this same lock, so either it already paused the download (handled below) or it finds
             // the hold gone and starts the download as any other.
             let _start = self.start_lock.lock();
-            if matches!(self.state_of(id), Some(State::Resolving | State::Queued)) {
-                self.update(id, |r, _| r.start_paused = false);
-                return Ok(Admitted::GO);
+            self.update(id, |r, _| {
+                matches!(r.state, State::Resolving | State::Queued)
+                    .then(|| r.existing.is_none() && std::mem::take(&mut r.start_paused))
+            }).ok_or_else(EngineError::not_found)?
+        };
+        if let Some(started) = released {
+            if started {
+                self.save();
             }
+            return Ok(ResumeReceipt::new(Admitted::GO, started));
         }
         // The check and the step it allows run under the admission lock: another resume or a storage clear can't take
         // the same room in between. Let go before the governance pass, which takes it itself.
@@ -317,9 +406,12 @@ impl Downloads {
             self.claim_part(id).map_err(|ev| storage_error(&ev))?;
             let room = self.resume_admission(id);
             if !room.held {
-                self.dispatch(id, Event::UserResume);
+                let started = self.dispatch_if(id, None, None, |r, _| {
+                    (matches!(r.state, State::Paused(_)) && r.existing.is_none()).then_some(Event::UserResume)
+                }).is_some();
                 drop(admission);
                 self.pump();
+                return Ok(ResumeReceipt::new(Admitted::GO, started));
             } else {
                 // No room above the storage reserve: it stays paused, now as Storage full, and writes nothing. It goes on
                 // by itself once the governance pass finds that room (`govern`), like any storage pause.
@@ -328,15 +420,17 @@ impl Downloads {
                     Event::UserResumeBlocked(PauseReason::Storage),
                     Some(crate::scheduler::TAG_STORAGE_FULL),
                 );
-                return Ok(room);
+                return Ok(ResumeReceipt::new(room, false));
             }
         }
-        Ok(Admitted::GO)
+        Ok(ResumeReceipt::new(Admitted::GO, false))
     }
 
     /// Retry from an error. After `FILE_CHANGED` it is a restart: the old bytes belong to a different file. `held` when
     /// the resume admission held it as Storage full for room, so the app can say why it didn't start.
     pub fn retry(self: &Arc<Self>, id: &str) -> Result<Admitted, EngineError> {
+        let _action = self.backup_start_lock.lock();
+        self.disarm_backup_start(id)?;
         self.retry_as(id, false)
     }
 
@@ -477,6 +571,7 @@ impl Downloads {
         }
         Self::reset_partial(&mut next).map_err(|event| storage_error(&event))?;
         next.transfer_instance = Some(token);
+        next.backup_start_armed = false;
         next.timing.reset();
         next.validator = None;
         next.size = None;
@@ -1188,15 +1283,29 @@ impl Downloads {
                         .or_else(|| super::content_disposition::filename_from_url(&r.url).map(|n| sanitize_filename(&n)))
                         .unwrap_or_else(|| "Download".to_string())
                 };
+                let url_display = if r.secret_link {
+                    origin_only(&r.url).trim_end_matches('/').to_string()
+                } else {
+                    display_url(&r.url)
+                };
+                // This is evidence about an existing display value, never the stripped query itself.
+                let backup_link_whole = !r.private_tab
+                    && !r.secret_link
+                    && !r.needs_login
+                    && !r.link_cut
+                    && !url_display.is_empty()
+                    && url_display == r.url;
                 json!({
                     "id": r.id,
                     "transferInstance": r.transfer_instance,
-                    "url_display": if r.secret_link { origin_only(&r.url).trim_end_matches('/').to_string() } else { display_url(&r.url) },
+                    "url_display": url_display,
+                    "backup_link_whole": backup_link_whole,
                     "name": name,
                     "state": state_name(r.state),
                     "paused_by": if matches!(r.state, State::Paused(_)) { r.paused_tag.clone() } else { None },
                     "allowed_anyway": r.allowed_anyway,
                     "page_url": r.page_url,
+                    "backup_page_whole": backup_page_whole(r),
                     "from_read": r.from_read,
                     "origin": r.origin,
                     "added_queued": r.queued,
@@ -1229,6 +1338,7 @@ impl Downloads {
                     "kept_existing": r.kept_existing,
                     "debrid_job_id": r.debrid_job_id,
                     "debrid_batch_id": r.debrid_batch_id,
+                    "private_tab": r.private_tab,
                     "secret_link": r.secret_link,
                     "unproven_whole": starts_over_in_place(r),
                     // The browser's session may be tried ("open"), or was tried three times ("over").

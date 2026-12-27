@@ -395,6 +395,335 @@ fn torrent_removal_cancelled_before_commit_keeps_the_handle_and_saved_row() {
 }
 
 #[test]
+fn restored_torrent_actions_reject_a_new_row_with_the_same_hash() {
+    admission_fixture("restore-instance", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let (_, hash) = MaglevEngine::parse_id(id).unwrap();
+        let source = local_pending(engine).source;
+        let first = engine.add_torrent(&source, r#"{"paused":true}"#).unwrap();
+        let old_receipt = first.backup_instance_id.unwrap();
+        let first_handle = engine.find(hash).unwrap();
+        engine.run(OP_TIMEOUT, first_handle.wait_until_initialized()).unwrap().unwrap();
+        engine.delete(id, true).unwrap();
+        let second = engine.add_torrent(&source, r#"{"paused":true}"#).unwrap();
+        let new_receipt = second.backup_instance_id.unwrap();
+        assert_eq!(&first.id, id);
+        assert_eq!(first.id, second.id);
+        assert_ne!(old_receipt, new_receipt);
+
+        let before = engine.find(hash).unwrap();
+        engine.run(OP_TIMEOUT, before.wait_until_initialized()).unwrap().unwrap();
+        for invalid in ["", old_receipt.as_str()] {
+            assert_eq!(engine.recheck_restored(id, invalid).unwrap_err().code, ErrorCode::NotFound);
+            assert_eq!(engine.resume_restored(id, invalid, false).unwrap_err().code, ErrorCode::NotFound);
+        }
+        assert!(engine.find(hash).is_some_and(|current| Arc::ptr_eq(&before, &current)));
+        assert_eq!(engine.meta.lock().get(id).unwrap().paused_by.as_deref(), Some(PAUSED_BY_USER));
+
+        engine.recheck_restored(id, &new_receipt).unwrap();
+        assert!(engine.find(hash).is_some_and(|current| !Arc::ptr_eq(&before, &current)));
+        assert_eq!(engine.resume_restored(id, &old_receipt, true).unwrap_err().code, ErrorCode::NotFound);
+        engine.resume_restored(id, &new_receipt, false).unwrap();
+        assert_eq!(engine.meta.lock().get(id).unwrap().paused_by, None);
+
+        // A durable snapshot identity can survive engine restart. Restore action authority cannot.
+        engine.pause(id).unwrap();
+        let reopened = MetaStore::load(&engine.session_dir);
+        let row = reopened.get(id).unwrap();
+        assert_eq!(row.backup_instance_id.as_deref(), Some(new_receipt.as_str()));
+        assert!(!row.backup_actions_armed);
+        engine.meta.lock().update(id, |current| *current = row.clone());
+        assert_eq!(engine.recheck_restored(id, &new_receipt).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(engine.resume_restored(id, &new_receipt, false).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(engine.meta.lock().get(id).unwrap().paused_by.as_deref(), Some(PAUSED_BY_USER));
+        engine.resume(id).unwrap();
+    });
+}
+
+#[test]
+fn fresh_backup_torrent_refuses_missing_identity_before_claiming() {
+    admission_fixture("restore-missing-identity", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let initial = TorrentMeta {
+            backup_actions_armed: true,
+            pending: Some(local_pending(engine)),
+            ..Default::default()
+        };
+        let result = engine.claim_restored(id, initial, 0);
+        assert!(matches!(result, Err(error) if error.code == ErrorCode::Internal));
+        assert!(engine.meta.lock().get(id).is_none());
+        assert!(!engine.admitting.lock().contains_key(id));
+        assert!(!engine.pending_tasks.lock().contains_key(id));
+    });
+}
+
+#[test]
+fn restored_magnet_claim_rolls_back_when_metadata_cannot_be_saved() {
+    admission_fixture("restore-magnet-save-failed", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let path = engine.session_dir.join(crate::meta::META_FILE);
+        let original = std::fs::read(&path).ok();
+        if original.is_some() {
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::create_dir(&path).unwrap();
+        let pending = local_pending(engine);
+        let initial = || TorrentMeta {
+            backup_actions_armed: true,
+            backup_instance_id: Some("a".repeat(32)),
+            host_ticket: Some("restore-magnet-save-failed".to_string()),
+            pending: Some(pending.clone()),
+            ..Default::default()
+        };
+
+        let result = engine.claim_restored(id, initial(), 17);
+        std::fs::remove_dir(&path).unwrap();
+        if let Some(bytes) = original {
+            std::fs::write(&path, bytes).unwrap();
+        }
+
+        assert!(matches!(result, Err(error) if error.code == ErrorCode::Internal));
+        assert!(engine.meta.lock().get(id).is_none());
+        assert!(!engine.admitting.lock().contains_key(id));
+        assert!(!engine.pending_tasks.lock().contains_key(id));
+        engine.meta.lock().save().unwrap(); // A tick cannot publish a rejected claim.
+        assert!(MetaStore::load(&engine.session_dir).get(id).is_none());
+
+        let (claim, receipt) = engine.claim_restored(id, initial(), 17).unwrap();
+        let recovered = engine.recover_torrent_add("restore-magnet-save-failed").unwrap();
+        assert_eq!(recovered.transfer_instance, receipt.transfer_instance);
+        assert_eq!(recovered.backup_instance_id, receipt.backup_instance_id);
+        assert_eq!(engine.meta.lock().get(id).unwrap().host_pause_epoch, Some(17));
+        let reopened = MetaStore::load(&engine.session_dir);
+        let row = reopened.get(id).expect("restored claim is already durable");
+        assert_eq!(row.backup_instance_id.as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        assert!(receipt.transfer_instance.is_some());
+        assert_eq!(row.transfer_instance, receipt.transfer_instance);
+        drop(claim);
+    });
+}
+
+#[test]
+fn pending_torrent_detail_hides_identity_while_the_host_claim_is_unpublished() {
+    admission_fixture("restore-unpublished-identity", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let token = "a".repeat(32);
+        let claim = engine.claim_fresh(id, TorrentMeta {
+            pending: Some(local_pending(engine)),
+            backup_instance_id: Some(token.clone()),
+            backup_actions_armed: true,
+            host_ticket: Some("unpublished".into()),
+            ..Default::default()
+        }).unwrap();
+        let pending = engine.detail(id).unwrap().snapshot;
+        assert!(pending.backup_instance_id.is_none());
+        assert!(pending.transfer_instance.is_none());
+
+        {
+            let mut meta = engine.meta.lock();
+            meta.update(id, |row| {
+                row.host_ticket = None;
+                row.transfer_instance = Some("b".repeat(32));
+            });
+            meta.save().unwrap();
+        }
+        let listing = engine.list().unwrap();
+        let row = listing["torrents"].as_array().unwrap().iter().find(|row| row["id"].as_str() == Some(id.as_str())).unwrap();
+        assert!(row["backup_instance_id"].as_str().is_none());
+        assert!(row["transferInstance"].as_str().is_none());
+        drop(claim);
+        let published = engine.detail(id).unwrap().snapshot;
+        assert_eq!(published.backup_instance_id.as_deref(), Some(token.as_str()));
+        assert_eq!(published.transfer_instance.as_deref(), Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"));
+    });
+}
+
+#[test]
+fn backup_torrent_restore_refuses_an_unwritable_metadata_file_without_a_ticket() {
+    admission_fixture("restore-unsaved-identity", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let path = engine.session_dir.join(crate::meta::META_FILE);
+        let saved = path.with_extension("before-restore");
+        if path.exists() {
+            std::fs::rename(&path, &saved).unwrap();
+        }
+        std::fs::create_dir(&path).unwrap();
+
+        let source = format!("magnet:?xt=urn:btih:{id}");
+        let options = r#"{"paused":true,"restore_from_backup":true}"#;
+        let result = engine.add_torrent(&source, options);
+        std::fs::remove_dir(&path).unwrap();
+        if saved.exists() {
+            std::fs::rename(saved, path).unwrap();
+        }
+        assert!(matches!(result, Err(error) if error.code == ErrorCode::Internal));
+        assert!(engine.meta.lock().get(id).is_none());
+        assert!(!engine.pending_tasks.lock().contains_key(id));
+        let added = engine.add_torrent(&source, options).unwrap();
+        let receipt = added.backup_instance_id.unwrap();
+        let reopened = MetaStore::load(&engine.session_dir);
+        assert_eq!(reopened.get(id).unwrap().backup_instance_id.as_deref(), Some(receipt.as_str()));
+    });
+}
+
+#[test]
+fn manual_torrent_pause_retires_group_authority_but_bulk_pause_keeps_untouched_receipt() {
+    admission_fixture("backup-manual-pause", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let source = format!("magnet:?xt=urn:btih:{id}");
+        let added = engine.add_torrent(&source, r#"{"paused":true,"restore_from_backup":true}"#).unwrap();
+        let token = added.backup_instance_id.unwrap();
+        engine.pause(id).unwrap();
+        assert!(engine.meta.lock().get(id).unwrap().backup_actions_armed);
+        engine.resume(id).unwrap();
+        engine.pause_by_hand(id).unwrap();
+        assert!(engine.resume_restored(id, &token, false).is_err());
+        assert_eq!(engine.meta.lock().get(id).unwrap().paused_by.as_deref(), Some(PAUSED_BY_USER));
+        engine.resume(id).unwrap();
+    });
+}
+
+#[test]
+fn restored_pending_magnet_reports_only_a_new_admission() {
+    admission_fixture("restore-pending-receipt", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let source = format!("magnet:?xt=urn:btih:{id}");
+        let added = engine.add_torrent(&source, r#"{"paused":true,"restore_from_backup":true}"#).unwrap();
+        let receipt = added.backup_instance_id.unwrap();
+        assert!(engine.meta.lock().get(id).unwrap().pending.is_some());
+        let resume = || {
+            let wire = crate::error::result_envelope(engine.resume_restored(id, &receipt, false));
+            serde_json::from_str::<serde_json::Value>(&wire).unwrap()
+        };
+        engine.meta.lock().update(id, |m| m.health = Some(HEALTH_STORAGE_FULL.to_string()));
+        assert_eq!(resume(), serde_json::json!({"ok":true,"held":true}));
+        engine.meta.lock().update(id, |m| m.health = None);
+        assert_eq!(resume(), serde_json::json!({"ok":true,"started":true}));
+        assert_eq!(resume(), serde_json::json!({"ok":true}));
+    });
+}
+
+#[test]
+fn restored_magnet_admission_waits_for_the_published_handle() {
+    admission_fixture("restore-magnet-handoff", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let source = format!("magnet:?xt=urn:btih:{id}");
+        let added = engine.add_torrent(&source, r#"{"paused":true,"restore_from_backup":true}"#).unwrap();
+        let receipt = added.backup_instance_id.unwrap();
+        // Reproduce the admission snapshot during handoff: the resume did not see the new
+        // handle, and by the time it reads metadata there is no pending magnet to release.
+        engine.meta.lock().update(id, |m| m.pending = None);
+        let refused = engine.resume_restored(id, &receipt, false).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        assert_eq!(engine.meta.lock().get(id).unwrap().paused_by.as_deref(), Some(PAUSED_BY_USER));
+    });
+}
+
+#[test]
+fn restored_magnet_detail_retries_after_the_handle_is_published() {
+    admission_fixture("restore-magnet-detail", |engine, resolved| {
+        let id = resolved.info_hash;
+        let (_, hash) = MaglevEngine::parse_id(&id).unwrap();
+        let source = format!("magnet:?xt=urn:btih:{id}");
+        let added = engine.add_torrent(&source, r#"{"paused":true,"restore_from_backup":true}"#).unwrap();
+        let receipt = added.backup_instance_id.unwrap();
+        if let Some(lookup) = engine.pending_tasks.lock().remove(&id) {
+            lookup.abort();
+        }
+
+        // Supply the resolved metadata locally. Pause detail at the first session lookup,
+        // then allow the real pending install to publish and clear the pending row.
+        let pending = local_pending(engine);
+        engine.meta.lock().update(&id, |m| m.pending = Some(pending.clone()));
+        let before_publication = engine.find(hash);
+        assert!(before_publication.is_none());
+        let (start, registered) = tokio::sync::oneshot::channel();
+        let (done, published) = tokio::sync::oneshot::channel();
+        let owner = engine.clone();
+        let key = id.clone();
+        let task = engine.handle.spawn(async move {
+            registered.await.unwrap();
+            owner.run_pending(key, pending).await;
+            done.send(()).unwrap();
+        });
+        engine.pending_tasks.lock().insert(id.clone(), task);
+        start.send(()).unwrap();
+        engine.run(OP_TIMEOUT, published).unwrap().unwrap();
+        assert!(engine.find(hash).is_some());
+        assert!(engine.meta.lock().get(&id).unwrap().pending.is_none());
+
+        let refusal = engine.detail_from_lookup(id.clone(), hash, before_publication).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::Unsupported);
+        assert_eq!(engine.detail(&id).unwrap().snapshot.backup_instance_id.as_deref(), Some(receipt.as_str()));
+        let resume = || {
+            let wire = crate::error::result_envelope(engine.resume_restored(&id, &receipt, false));
+            serde_json::from_str::<serde_json::Value>(&wire).unwrap()
+        };
+        assert_eq!(resume(), serde_json::json!({"ok":true,"started":true}));
+        assert_eq!(resume(), serde_json::json!({"ok":true}));
+        engine.delete(&id, false).unwrap();
+        assert_eq!(engine.detail(&id).unwrap_err().code, ErrorCode::NotFound);
+    });
+}
+
+#[test]
+fn restored_torrent_start_retries_during_a_user_recheck() {
+    admission_fixture("restore-recheck-handoff", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let (_, hash) = MaglevEngine::parse_id(id).unwrap();
+        let added = engine.add_torrent(&local_pending(engine).source, r#"{"paused":true}"#).unwrap();
+        let receipt = added.backup_instance_id.unwrap();
+        let old = engine.find(hash).unwrap();
+        engine.run(OP_TIMEOUT, old.wait_until_initialized()).unwrap().unwrap();
+
+        let (reached, detached) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let checking = engine.clone();
+        let check_id = id.clone();
+        let before = old.clone();
+        let recheck = engine.handle.spawn(RECHECK_PAUSE.scope(
+            std::cell::RefCell::new(Some((reached, wait))),
+            async move { checking.recheck_async(&check_id, hash, &before, None, None, true).await },
+        ));
+        engine.run(OP_TIMEOUT, detached).unwrap().unwrap();
+        assert!(engine.find(hash).is_none());
+        assert_eq!(engine.detail(id).unwrap().snapshot.backup_instance_id.as_deref(), Some(receipt.as_str()));
+
+        let busy = engine.resume_restored(id, &receipt, false).unwrap_err();
+        let replacement = "0".repeat(32);
+        assert_ne!(receipt, replacement);
+        assert_eq!(engine.resume_restored(id, &replacement, false).unwrap_err().code, ErrorCode::NotFound);
+        engine.meta.lock().update(id, |m| m.backup_actions_armed = false);
+        assert_eq!(engine.resume_restored(id, &receipt, false).unwrap_err().code, ErrorCode::NotFound);
+        engine.meta.lock().update(id, |m| m.backup_actions_armed = true);
+
+        release.send(()).unwrap();
+        engine.run(OP_TIMEOUT, recheck).unwrap().unwrap().unwrap();
+        assert_eq!(busy.code, ErrorCode::Unsupported);
+        assert!(engine.find(hash).is_some_and(|current| !Arc::ptr_eq(&old, &current)));
+        let resume = || {
+            let wire = crate::error::result_envelope(engine.resume_restored(id, &receipt, false));
+            serde_json::from_str::<serde_json::Value>(&wire).unwrap()
+        };
+        assert_eq!(resume(), serde_json::json!({"ok":true,"started":true}));
+        assert_eq!(resume(), serde_json::json!({"ok":true}));
+    });
+}
+
+#[test]
+fn restored_finished_torrent_reports_a_no_op() {
+    let (engine, base, id, h) = finished_torrent("restore-finished-receipt");
+    engine.apply_config(&stop_when_done_config(true)).unwrap();
+    let receipt = engine.meta.lock().get(&id).unwrap().backup_instance_id.clone().unwrap();
+    let wire = crate::error::result_envelope(engine.resume_restored(&id, &receipt, false));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&wire).unwrap(), serde_json::json!({"ok":true}));
+    assert_eq!(engine.meta.lock().get(&id).unwrap().paused_by.as_deref(), Some(PAUSED_BY_SEED_LIMIT));
+    assert!(!is_running(rq_state(&h.stats())));
+    let _ = engine.shutdown();
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn torrent_removal_retries_while_recheck_has_detached_the_handle() {
     admission_fixture("recheck-remove", |engine, resolved| {
         let id = &resolved.info_hash;
@@ -1033,6 +1362,40 @@ fn rules_apply_promptly_to_other_torrents_while_a_move_runs() {
     engine.moves.lock().clear();
     let _ = engine.shutdown();
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn backup_magnet_duplicate_does_not_merge_trackers() {
+    admission_fixture("backup-magnet-duplicate", |engine, resolved| {
+        engine.add_torrent(&local_pending(engine).source, r#"{"paused":true}"#).unwrap();
+        let magnet = format!("magnet:?xt=urn:btih:{}&tr=http%3A%2F%2F127.0.0.1%3A9%2Fannounce", resolved.info_hash);
+        let error = engine.add_torrent(&magnet, r#"{"paused":true,"restore_from_backup":true}"#).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Duplicate);
+        assert_eq!(error.merged_trackers, None);
+        let ordinary = engine.add_torrent(&magnet, r#"{"paused":true}"#).unwrap_err();
+        assert_eq!(ordinary.merged_trackers, Some(1));
+    });
+}
+
+#[test]
+fn backup_magnet_saves_exact_folder_only_for_the_saved_destination() {
+    admission_fixture("backup-magnet-folder", |engine, _| {
+        for (hash, exact) in [("1".repeat(40), true), ("2".repeat(40), false)] {
+            let magnet = format!("magnet:?xt=urn:btih:{hash}");
+            let folder = engine.default_dir.join("Album");
+            let options = serde_json::json!({
+                "paused": true,
+                "restore_from_backup": true,
+                "restore_folder_exact": exact,
+                "output_folder": folder,
+            });
+            let added = engine.add_torrent(&magnet, &options.to_string()).unwrap();
+            let store = MetaStore::load(&engine.session_dir);
+            let saved = store.get(&added.id).unwrap().pending.as_ref().unwrap();
+            assert_eq!(saved.folder_exact, exact);
+            assert_eq!(saved.output_folder.as_deref(), folder.to_str());
+        }
+    });
 }
 
 #[test]
@@ -4652,7 +5015,13 @@ fn a_waiting_magnet_removed_while_the_list_cant_be_saved_stays_removed() {
     admission_fixture("full-remove-magnet", |engine, _| {
         let (id, other) = ("11".repeat(20), "22".repeat(20));
         for id in [&id, &other] {
-            engine.meta.lock().insert(id, TorrentMeta { pending: Some(local_pending(engine)), added_at: 7, ..Default::default() });
+            // Model current rows so loading them cannot save a legacy identity and settle the removal note.
+            engine.meta.lock().insert(id, TorrentMeta {
+                pending: Some(local_pending(engine)),
+                added_at: 7,
+                backup_instance_id: Some(crate::meta::backup_instance_id().unwrap()),
+                ..Default::default()
+            });
         }
         engine.save_meta();
         let path = engine.session_dir.join(crate::meta::META_FILE);
@@ -4681,6 +5050,59 @@ fn a_waiting_magnet_removed_while_the_list_cant_be_saved_stays_removed() {
         assert!(MetaStore::load(&engine.session_dir).contains(&id));
         assert!(!note.exists());
     });
+}
+
+#[test]
+fn backup_download_admission_never_refreshes_a_waiting_link() {
+    let base = std::env::temp_dir().join(format!("maglev-backup-link-{}-{}", std::process::id(), now_ms()));
+    let sess = base.join("session");
+    let dl = base.join("dl");
+    std::fs::create_dir_all(&sess).unwrap();
+    std::fs::create_dir_all(&dl).unwrap();
+    let previous = "dl_0123456789ab";
+    let waiting = serde_json::json!({"version":1, "downloads":[{
+        "id":previous, "url":"https://files.example/file", "folder":dl,
+        "state":"NeedsLink", "needs_login":true, "resume_paused":true
+    }]});
+    std::fs::write(sess.join("maglev-downloads.json"), waiting.to_string()).unwrap();
+    let cfg = r#"{"listen_port":0,"enable_upnp":false,"enable_dht":false,"enable_lsd":false}"#;
+    let engine = MaglevEngine::new(cfg, sess.to_str().unwrap(), dl.to_str().unwrap()).unwrap();
+    engine.tick_task.lock().take().unwrap().abort();
+    engine.set_transfers_allowed(true, STARTUP_HOLD).unwrap();
+    let incoming = "https://files.example/file?id=2";
+    assert!(engine.add_download(incoming, r#"{"paused":true}"#).unwrap().refresh_link);
+    let options = r#"{"paused":true,"restore_from_backup":true}"#;
+    match engine.add_download(incoming, options) {
+        Err(e) => {
+            assert_eq!(e.code, ErrorCode::Duplicate);
+            assert_eq!(e.id.as_deref(), Some(previous));
+        }
+        Ok(_) => panic!("restore admitted a link for an existing download"),
+    }
+    for paused in [true, false] {
+        let options = serde_json::json!({"paused": paused, "skip_waiting_link_refresh": true});
+        let error = engine.add_download(incoming, &options.to_string()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Duplicate);
+        assert_eq!(error.id.as_deref(), Some(previous));
+    }
+    assert!(engine.downloads.is_needs_link(previous));
+
+    let incoming = "https://files.example/another";
+    let added = engine.add_download(incoming, options).unwrap();
+    assert!(!added.refresh_link);
+    let token = added.id.strip_prefix("dl_").unwrap();
+    assert_eq!(token.len(), 32);
+    assert!(token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    engine.remove_download_instance(&added.id, false, added.transfer_instance.as_deref().unwrap(), false, false).unwrap();
+    let readded = engine.add_download(incoming, options).unwrap();
+    assert_ne!(added.id, readded.id);
+    assert_eq!(engine.resume_download(&added.id).unwrap_err().code, ErrorCode::NotFound);
+    assert!(engine.downloads.snapshots().iter().any(|row| {
+        row["id"].as_str() == Some(readded.id.as_str()) && row["state"] == "paused"
+    }));
+
+    engine.shutdown().unwrap();
+    let _ = std::fs::remove_dir_all(base);
 }
 
 #[test]
@@ -5106,4 +5528,59 @@ fn selected_file_unlink_failure_commits_only_the_removed_prefix() {
     assert_eq!(h.stats().file_progress, [0, 16_384, 16_384]);
     engine.shutdown().unwrap();
     std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn persisted_torrent_identity_is_not_restore_authority() {
+    let path = std::env::temp_dir().join(format!("maglev-authority-{}-{}", std::process::id(), now_ms()));
+    let mut meta = MetaStore::load(&path);
+    meta.insert("synthetic", TorrentMeta { backup_actions_armed: true, ..Default::default() });
+    meta.save().unwrap();
+    let row = meta.get("synthetic").unwrap();
+    assert!(row.backup_actions_armed);
+    assert!(row.backup_instance_id.is_some());
+    let reopened = MetaStore::load(&path);
+    let saved = reopened.get("synthetic").unwrap();
+    assert_eq!(saved.backup_instance_id, row.backup_instance_id);
+    assert!(!saved.backup_actions_armed);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn failed_manual_pause_checkpoint_cannot_restore_torrent_authority() {
+    admission_fixture("pause-receipt-checkpoint", |engine, resolved| {
+        let id = &resolved.info_hash;
+        let (_, hash) = MaglevEngine::parse_id(id).unwrap();
+        let added = engine.add_torrent(&local_pending(engine).source, r#"{"paused":true}"#).unwrap();
+        let token = added.backup_instance_id.unwrap();
+        let handle = engine.find(hash).unwrap();
+        engine.run(OP_TIMEOUT, handle.wait_until_initialized()).unwrap().unwrap();
+        assert!(engine.meta.lock().get(id).unwrap().backup_actions_armed);
+
+        // Leave the prior snapshot intact while forcing the metadata rename to fail.
+        let path = engine.session_dir.join(crate::meta::META_FILE);
+        let previous = path.with_extension("armed");
+        std::fs::rename(&path, &previous).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let _ = engine.pause_by_hand(id);
+        assert!(engine.meta.lock().is_dirty());
+        assert!(handle.is_paused());
+        assert!(!engine.meta.lock().get(id).unwrap().backup_actions_armed);
+        assert_eq!(engine.resume_restored(id, &token, false).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(engine.recheck_restored(id, &token).unwrap_err().code, ErrorCode::NotFound);
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(previous, path).unwrap();
+
+        let reopened = MetaStore::load(&engine.session_dir);
+        let row = reopened.get(id).unwrap();
+        assert_eq!(row.backup_instance_id.as_deref(), Some(token.as_str()));
+        assert!(!row.backup_actions_armed);
+        engine.meta.lock().update(id, |current| *current = row.clone());
+        assert_eq!(engine.resume_restored(id, &token, false).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(engine.recheck_restored(id, &token).unwrap_err().code, ErrorCode::NotFound);
+        engine.pause_by_hand(id).unwrap();
+        let saved = MetaStore::load(&engine.session_dir);
+        assert_eq!(saved.get(id).unwrap().paused_by.as_deref(), Some(PAUSED_BY_USER));
+        assert!(!saved.get(id).unwrap().backup_actions_armed);
+    });
 }

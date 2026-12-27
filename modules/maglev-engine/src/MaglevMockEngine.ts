@@ -20,6 +20,7 @@ import type {
   Detail,
   DownloadConflict,
   DownloadOptions,
+  DownloadResumeResult,
   StreamProbe,
   EngineErrorCode,
   EngineResult,
@@ -74,6 +75,7 @@ import type {
   UpdateResultEvent,
   UrlProbe,
   VideoQueueRequest,
+  VideoQueueStartAllResult,
   LinkQueueRequest,
   LinkQueueCounts,
   VideoQueueEntry,
@@ -1253,7 +1255,7 @@ export class MaglevMockEngine implements MaglevEngineApi {
   public linkShareTake(_id: string): Promise<EngineResult<{ text: string }>> {
     return Promise.resolve({ ok: false, code: 'NOT_FOUND', debugMessage: 'No shared text.' });
   }
-  public videoQueueStartAll(_id: string): Promise<EngineResult<{ started: number }>> {
+  public videoQueueStartAll(_id: string): Promise<VideoQueueStartAllResult> {
     return Promise.resolve({ ok: true, started: 0 });
   }
   public signInStatus(_siteOrUrl: string): Promise<EngineResult<SignInStatus>> {
@@ -1337,7 +1339,7 @@ export class MaglevMockEngine implements MaglevEngineApi {
   public async pauseDownload(id: string): Promise<EngineResult> {
     return this.downloads.pause(id);
   }
-  public async resumeDownload(id: string): Promise<EngineResult> {
+  public async resumeDownload(id: string): Promise<DownloadResumeResult> {
     return this.downloads.resume(id);
   }
   public async startQueued(rows: readonly StartQueuedRow[]): Promise<StartQueuedResult> {
@@ -1373,7 +1375,7 @@ export class MaglevMockEngine implements MaglevEngineApi {
     // The mock never finds a file already in a folder.
     return { ok: true };
   }
-  public async resumeDownloadAnyway(id: string): Promise<EngineResult> {
+  public async resumeDownloadAnyway(id: string): Promise<DownloadResumeResult> {
     return this.downloads.resumeAnyway(id);
   }
   public async retryDownload(id: string): Promise<EngineResult> {
