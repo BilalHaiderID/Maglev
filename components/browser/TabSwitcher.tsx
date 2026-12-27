@@ -441,6 +441,7 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
       </View>
       <View style={[styles.tools, covered]} {...underGroup}>
         <SegmentedControl<Section>
+          quiet
           accessibilityLabel={S.view}
           options={[
             { value: 'tabs', label: S.openCount(openCount), icon: 'browser' },

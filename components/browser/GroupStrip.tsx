@@ -140,7 +140,7 @@ export function GroupStrip({
             <View style={s.up}>
               <PixelIcon name="chevron-down" size={20} color={groupColor} />
             </View>
-            <Text style={[s.count, { color: contrast(groupColor, colors.surface) >= 4.5 ? groupColor : colors.text }]}
+            <Text style={[s.count, { color: contrast(groupColor, colors.bg) >= 4.5 ? groupColor : colors.text }]}
               numberOfLines={1} adjustsFontSizeToFit>
               {tabs.length}
             </Text>
@@ -260,7 +260,7 @@ export function GroupStrip({
               <Defs>
                 <LinearGradient id={id} x1={left ? '0' : '1'} x2={left ? '1' : '0'} y1="0" y2="0">
                   {FADE_STOPS.map((opacity, i) => (
-                    <Stop key={i} offset={i / (FADE_STOPS.length - 1)} stopColor={colors.surface} stopOpacity={opacity} />
+                    <Stop key={i} offset={i / (FADE_STOPS.length - 1)} stopColor={colors.bg} stopOpacity={opacity} />
                   ))}
                 </LinearGradient>
               </Defs>
@@ -280,7 +280,8 @@ const makeStyles = (c: ThemeColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       height: 48,
-      backgroundColor: c.surface,
+      // The tab bar's colour: the strip sits right above it.
+      backgroundColor: c.bg,
       borderTopWidth: 1,
       borderTopColor: c.border,
       paddingLeft: spacing.xs,
@@ -300,7 +301,7 @@ const makeStyles = (c: ThemeColors) =>
     end: { end: touch.min + spacing.xs },
     tile: {
       width: spacing.huge, height: spacing.huge, alignItems: 'center', justifyContent: 'center',
-      borderWidth: 1, borderRadius: radius.md, borderColor: c.border, backgroundColor: c.bg,
+      borderWidth: 1, borderRadius: radius.md, borderColor: c.border, backgroundColor: c.surface,
     },
     selected: { borderWidth: 2, borderColor: c.accent },
     close: {
