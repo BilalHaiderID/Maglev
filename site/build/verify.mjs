@@ -690,6 +690,22 @@ async function phoneChecks(outDir) {
       if (metrics.width > width || metrics.header > 76 || metrics.actions !== 1) fail(tag + ': compact header and single primary action');
       if (metrics.download > (zoom === 1 ? 600 : 800) || (zoom === 1 && metrics.height > 3000)) fail(tag + ': too much initial scrolling');
       if (!metrics.tap || !metrics.hamburger || !metrics.languageFirst) fail(tag + ': header controls too small or in wrong order');
+      // A tap directly on either icon belongs to the whole summary, even over the gallery.
+      await page.locator('.screen-nav').evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+      for (const menu of ['.menu', '.lang-menu']) {
+        const icon = await page.locator(menu + ' summary svg').boundingBox();
+        const x = icon.x + icon.width / 2, y = icon.y + icon.height / 2;
+        if (!await page.locator(menu + ' summary').evaluate((el, [x, y]) => document.elementFromPoint(x, y) === el, [x, y]))
+          fail(tag + ': icon intercepts taps on ' + menu);
+        await page.touchscreen.tap(x, y);
+        const first = page.locator(menu + ' nav a').first();
+        if (!await first.isVisible() || await page.locator('.top details[open]').count() !== 1)
+          fail(tag + ': tap did not open just ' + menu);
+        await first.click({ trial: true, timeout: 2000 });
+      }
+      await page.locator('.lang-menu summary').tap();
+      if (await page.locator('.top details[open]').count()) fail(tag + ': second tap did not close language menu');
+      await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }));
       const source = readLocale(locale.slice(1) || 'en');
       const strings = source.strings || source;
       await checkHeroProof(page, tag, strings, downloads);
