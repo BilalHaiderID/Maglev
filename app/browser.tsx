@@ -8,7 +8,7 @@ import { withDebugPress } from '../components/ui/DebugPressable';
 import { useFocusRing } from '../components/ui/useFocusRing';
 import { useMotion } from '../components/ui/useMotion';
 import { PRESS_SINK } from '../components/motion';
-import { notePressed } from '../utils/lastPressed';
+import { notePressed, returnFocusTo } from '../utils/lastPressed';
 import * as Clipboard from 'expo-clipboard';
 import {
   clearCookies,
@@ -70,7 +70,7 @@ import { addWithNotice } from '../components/browser/bookmarkActions';
 import { BookmarkSheet } from '../components/browser/BookmarkSheet';
 import { findBookmark, useBookmarks } from '../utils/browser/bookmarks';
 import { savePageNotice, savePageRow } from '../utils/browser/savePage';
-import { useSiteIcons } from '../utils/browser/siteIcons';
+import { usePageIcons, useSiteIcons } from '../utils/browser/siteIcons';
 import { randomUUID } from 'expo-crypto';
 import { earlyCandidate, scheduleEarlyRead, videoPick } from '../utils/browser/earlyRead';
 import { StreamSheet } from '../components/browser/StreamSheet';
@@ -103,7 +103,7 @@ import { clearNormalSite, clearPrivateSite } from '../utils/browser/privateHosts
 import { buildMediaMenu, hasMenu, parseMediaHit, type MediaHit } from '../utils/browser/mediaHit';
 import { flushTabs, recordVisit } from '../utils/history';
 import { isEmbeddedVideoPage, isReadableSiteUrl, isVideoPageUrl, videoSiteName } from '../utils/videoSites';
-import { activeGroup, activeTab, backTarget, getGroup, getTab, groupTabs, isBlank, liveTabs, nextGroupColor, swipeStrip, switcherEntries, type GroupMeta } from '../utils/browser/tabs';
+import { activeGroup, activeTab, backTarget, getGroup, getTab, isBlank, liveTabs, nextGroupColor, swipeStrip, switcherEntries, type GroupMeta } from '../utils/browser/tabs';
 import * as popupsApi from '../utils/browser/popups';
 import { cookieSiteCovers, redirectSiteKey, setRedirectBlock, siteBlocking } from '../utils/browser/siteRules';
 import { clearSignedInBack, noteSignedInBack } from '../utils/signIn';
@@ -139,15 +139,17 @@ import { passwordCopy } from '../constants/passwordCopy';
  * gestures the press then never fires. The activate action runs the same onPress.
  */
 function BarPressable({
+  buttonRef,
   onPress,
   disabled,
   style,
   onFocus,
   onBlur,
   ...rest
-}: Omit<React.ComponentProps<typeof GesturePressable>, 'onPress' | 'style'> & { onPress: () => void; style?: StyleProp<ViewStyle> }) {
+}: Omit<React.ComponentProps<typeof GesturePressable>, 'onPress' | 'style'> & { buttonRef?: React.RefObject<React.ComponentRef<typeof View> | null>; onPress: () => void; style?: StyleProp<ViewStyle> }) {
   const reduce = useMotion().disabled;
-  const ownRef = useRef<any>(null);
+  const defaultRef = useRef<React.ComponentRef<typeof View>>(null);
+  const ownRef = buttonRef ?? defaultRef;
   // Inside the button: the address field is as tall as its buttons and would cut the top and bottom of an outer ring off.
   const ring = useFocusRing({ disabled, onFocus: onFocus ?? undefined, onBlur: onBlur ?? undefined, offset: -2 });
   // The sheet this press opens hands screen reader focus back here when it closes.
@@ -478,6 +480,11 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   // Saving or removing a bookmark says at once which icons to keep.
   useSiteIcons(null);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const stripHosts = useMemo(() => {
+    if (!prefs.groupTabIcons || !group || group.private || prefs.privateBrowsing || !showPages || !isOwner || switcherOpen) return [];
+    return strip.filter((t) => !t.private && !isBlank(t) && !signInForTab(t.id)).map((t) => hostOf(t.url));
+  }, [prefs.groupTabIcons, group, prefs.privateBrowsing, showPages, isOwner, switcherOpen, strip]);
+  const stripIcons = usePageIcons(stripHosts);
   /** The group page to open the switcher on (the strip's group button), or null for the Tabs list. */
   const [switcherGroup, setSwitcherGroup] = useState<string | null>(null);
   useEffect(() => {
@@ -1717,6 +1724,8 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const popupsBlockedAtSite = hostAllowed(pageHost, prefs.popupBlockHosts);
   const popupsBlockedHere = popupsApi.blockedOnPage(popups, activeId);
   const loading = !!page?.loading;
+  const tabButtonRef = useRef<React.ComponentRef<typeof View>>(null);
+  const stripButtonRef = useRef<React.ComponentRef<typeof View>>(null);
   const tabCount = tabsState?.tabs.length ?? 1;
 
   // The page menu's Reload row, which shows Stop while the page loads.
@@ -1987,6 +1996,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
                 haptic('select');
                 setSwitcherOpen(true);
               }}
+              buttonRef={tabButtonRef}
               onLongPress={newTab}
               accessibilityRole="button"
               accessibilityLabel={browserTabs.tabButtonLabel(tabCount)}
@@ -2242,7 +2252,16 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
       {isOwner && group && tabsState ? (
         <GroupStrip
           group={group}
-          tabs={groupTabs(tabsState, group.id)}
+          tabs={strip}
+          experimental={prefs.groupTabIcons}
+          icons={stripIcons}
+          activeButtonRef={stripButtonRef}
+          onClose={(id) => {
+            const current = tabs.ref.current;
+            if (!current || current.activeId !== id || activeGroup(current)?.id !== group.id) return;
+            closeWithUndo([id]);
+            returnFocusTo({ get current() { return stripButtonRef.current ?? tabButtonRef.current; } });
+          }}
           activeId={activeId}
           onSelect={selectTab}
           onOpenGroup={() => {

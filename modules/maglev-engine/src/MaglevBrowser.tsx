@@ -760,6 +760,25 @@ export async function syncSiteIcons(bookmarkHosts: string[], frequentHosts: stri
   }
 }
 
+/** Reads only the requested icons without changing which hosts can keep a file. */
+export async function getPageIcons(hosts: string[]): Promise<Record<string, string>> {
+  try {
+    return (await Native?.getPageIcons?.(hosts)) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+/** Refresh visible icons on arrival, or forget them when browsing data is cleared. */
+export function addSiteIconsListener(listener: (cleared: boolean) => void): () => void {
+  try {
+    const sub = Native?.addListener?.('onSiteIconsChanged', (p: { cleared: boolean }) => listener(p.cleared));
+    return () => sub?.remove?.();
+  } catch {
+    return () => {};
+  }
+}
+
 /** Deletes every saved site icon. Never rejects. */
 export async function clearSiteIcons(): Promise<void> {
   try {

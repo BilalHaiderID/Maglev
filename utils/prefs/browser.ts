@@ -158,6 +158,8 @@ export interface BrowserPrefs {
    * own new window) joins that group. Off by default, as in Brave. UI only; read by app/browser.tsx.
    */
   openLinksInGroup: boolean;
+  /** Use site icons and a close button in the group strip. */
+  groupTabIcons: boolean;
 }
 
 /** Quality a stream starts on. 'ask' preselects nothing, so the user picks in the stream sheet. */
@@ -241,6 +243,7 @@ export function defaultBrowserPrefs(): BrowserPrefs {
     globalPrivacyControl: true,
     openLinksFromApps: true,
     openLinksInGroup: false,
+    groupTabIcons: false,
   };
 }
 
@@ -343,6 +346,7 @@ export function normalizeBrowserPrefs(raw: unknown): BrowserPrefs {
     globalPrivacyControl: o.globalPrivacyControl !== false,
     openLinksFromApps: o.openLinksFromApps !== false,
     openLinksInGroup: o.openLinksInGroup === true,
+    groupTabIcons: o.groupTabIcons === true,
   };
 }
 

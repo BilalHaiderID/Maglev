@@ -392,6 +392,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     @Volatile private var titleStale = false
     /** Width of the best icon the page being shown has offered so far. */
     private var iconWidth = 0
+    private var iconGeneration = SiteIcons.generation
     @Volatile private var nonce: String = ""
     // Sniffers can run in the page world. Never give them the scanner bridge nonce.
     private var documentId = java.util.UUID.randomUUID().toString()
@@ -3651,6 +3652,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             queuedTraversal = null
             val pageHost = url?.let { Uri.parse(it).host?.lowercase() }
             iconWidth = 0
+            iconGeneration = SiteIcons.generation
             if (url != null) mainRequestUrl = url
             // The address WebView itself reports for the typed load (after its own rewriting and any redirects) is the typed
             // file's too; older WebViews report this page start even for a load that turns into a download.
@@ -3871,11 +3873,15 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
         override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
             // Nothing from a private tab is kept, not even in memory.
-            if (destroyed || privateMode || icon == null) return
+            if (destroyed || privateMode || privateDocument || icon == null) return
+            // The browser enables inspection only on ordinary pages. Sign-in tabs can use a normal profile.
+            if (!mediaInspection || view !== webView || pageForgotten || loadFailed) return
             // A page can offer several icons, in any order: the largest one wins.
             if (icon.width < iconWidth) return
+            val page = view.copyBackForwardList().currentItem?.url ?: return
+            if (Uri.parse(page).host?.lowercase() != pageHost) return
             iconWidth = icon.width
-            SiteIcons.offer(context, view.copyBackForwardList().currentItem?.url, icon)
+            SiteIcons.offer(context, page, icon, iconGeneration)
         }
 
         override fun onShowCustomView(view: View, callback: CustomViewCallback) {

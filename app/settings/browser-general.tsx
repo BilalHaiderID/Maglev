@@ -177,6 +177,11 @@ export default function BrowserGeneralSettings() {
       <Section title={browserTabs.groups.settingsSection}>
         <Card>
           <ListRow
+            title={browserTabs.groups.stripSetting}
+            subtitle={browserTabs.groups.stripSubtitle}
+            accessory={<Toggle value={prefs.groupTabIcons} onValueChange={(groupTabIcons) => setPrefs({ groupTabIcons })} accessibilityLabel={browserTabs.groups.stripSetting} />}
+          />
+          <ListRow
             title={browserTabs.groups.setting}
             subtitle={browserTabs.groups.settingSubtitle}
             accessory={<Toggle value={prefs.openLinksInGroup} onValueChange={(openLinksInGroup) => setPrefs({ openLinksInGroup })} accessibilityLabel={browserTabs.groups.setting} />}

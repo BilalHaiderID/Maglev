@@ -476,6 +476,10 @@ async function main() {
     const a3 = T.groupTabs(s1, ng.groupId)[2].id;
     s1 = T.moveInGroup(s1, a3, 0);
     check('moveInGroup reorders inside the group only', eq(T.groupTabs(s1, ng.groupId).map((t) => t.id), [a3, a1, a2]) && s1.tabs[0].group === null);
+    const closed = T.closeTab(s1, a2, env(6));
+    const reopened = T.undoClose(closed.state, closed.undo, env(7));
+    check('closing the selected group tab and undoing restores the same strip and selection',
+      !T.getTab(closed.state, a2) && reopened.activeId === a2 && eq(T.swipeStrip(reopened).map((t) => t.id), [a3, a1, a2]));
     const rw = T.toRows(s1);
     check('save returns true with groups', (await stg.saveTabs(rw.rows, rw.activeId, rw.groups)) === true);
     const ld = await stg.loadTabs();
@@ -528,6 +532,10 @@ async function main() {
 
   console.log('Prefs');
   const dp = defaultBrowserPrefs();
+  check('group icons are opt-in on new installs and upgrades', dp.groupTabIcons === false &&
+    [undefined, false, 'true', 1, null].every((groupTabIcons) => normalizeBrowserPrefs({ groupTabIcons }).groupTabIcons === false));
+  const enabled = normalizeBrowserPrefs(JSON.parse(JSON.stringify({ ...dp, groupTabIcons: true })));
+  check('group icons survive a settings round trip without changing link behavior', enabled.groupTabIcons === true && !enabled.openLinksInGroup);
   check('defaults', dp.popupPolicy === 'ask' && eq(dp.popupAllowHosts, []));
   check('normalize empty', normalizeBrowserPrefs(null).popupPolicy === 'ask' && eq(normalizeBrowserPrefs({}).popupAllowHosts, []));
   check('valid policies kept', ['ask', 'block', 'allow'].every((p) => normalizeBrowserPrefs({ popupPolicy: p }).popupPolicy === p));
