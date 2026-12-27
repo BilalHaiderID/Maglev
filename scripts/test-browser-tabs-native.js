@@ -144,6 +144,8 @@ console.log('tab pictures');
   check('only the tab in front is asked', view.includes('active && TabThumbnailView.wanted(previewDocument)'));
   check('a tab is drawn before it is paused', /thumbnail\.leave\(webView, previewDocument\)\s*webView\.onPause\(\)/.test(pn));
   check('a frame that comes late is ignored', capture.includes('if (requestId == generation) draw('));
+  check('a copy that comes late is ignored', capture.includes('if (asked == discards && eligible(view, document))'));
+  check('only the page itself is copied from the screen', /\.contains\(area\)\) return/.test(capture) && body('picturePage').includes('active && customView == null'));
   check('an unloaded tab keeps its picture', /thumbnail\.cancel\(\)/.test(body('tearDown')) && !/discard/.test(body('tearDown')));
   check('a new page drops it', /override fun onPageStarted[\s\S]{1,160}thumbnail\.discard\(\)/.test(view));
   check('closing the tab or clearing history drops it', mod.includes('TabPictures.retain(ids)') && /AsyncFunction\("clearTabStates"\)[\s\S]{1,120}hideThumbnails\(\)/.test(mod));

@@ -432,7 +432,7 @@ The open tab switcher reads normal tabs in one batch for the list and its group 
 
 ### Browser tab thumbnails
 
-`MaglevBrowserView.previewDocument` names the document of a normal tab that may be drawn. It is empty for private and sign-in tabs, for a page that failed, and while history is off. Native draws the tab in front when the overview opens, and again just before the tab is paused.
+`MaglevBrowserView.previewDocument` names the document of a normal tab that may be drawn. It is empty for private and sign-in tabs, for a page that failed, and while history is off. `picturePage()` copies the page from the screen just before the overview or another tab covers it, because drawing a WebView leaves a playing video black. When that can't be done, native draws the tab in front when the overview opens, and just before the tab is paused.
 
 `TabThumbnailView` takes `tabId` with `documentId` for a loaded tab, or with `address` for one that is no longer loaded. It shows the picture kept for that tab only when the document or the address is the one that was drawn, and is transparent otherwise. Site icons is independent.
 

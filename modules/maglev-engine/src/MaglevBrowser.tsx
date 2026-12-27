@@ -306,6 +306,8 @@ export type MaglevBrowserRef = {
   clearFind(): Promise<void>;
   /** Save as PDF: opens Android's print screen for this page. Never rejects. */
   savePage(): Promise<SavePageAnswer>;
+  /** Takes the tab's picture from the screen. Call it just before the tab list or another tab covers the page. */
+  picturePage(): void;
   /** Clears this page's localStorage and sessionStorage (main frame only). Reload afterwards. Rejects with VIEW_GONE once the view is destroyed. */
   clearSiteStorage(): Promise<void>;
   /** "Reload without blocking" (true) or "Reload with blocking" (false) for this tab's visit, then reloads. */
@@ -594,6 +596,8 @@ export const MaglevBrowser = React.forwardRef<MaglevBrowserRef, MaglevBrowserPro
           return 'failed';
         }
       },
+      // Without it the page is drawn as its tab is left, so a failure costs nothing.
+      picturePage: () => void nativeRef.current?.picturePage?.().catch(() => {}),
       clearSiteStorage: () => nativeRef.current?.clearSiteStorage() ?? Promise.resolve(),
       setVisitExempt: (on: boolean) => nativeRef.current?.setVisitExempt(on),
       openAnyway: (url: string) => nativeRef.current?.openAnyway(url) ?? Promise.resolve(false),

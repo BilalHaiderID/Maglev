@@ -582,9 +582,15 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         if (active && TabThumbnailView.wanted(previewDocument)) thumbnail.request(webView, previewDocument) else thumbnail.cancel()
     }
 
+    /** The screen calls this just before something covers the page, or another tab takes its place. */
+    fun picturePage() {
+        val window = appContext.currentActivity?.window ?: return
+        if (!destroyed && active && customView == null) thumbnail.copy(webView, window, previewDocument)
+    }
+
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (!hasWindowFocus) thumbnail.cancel() else requestThumbnail()
+        if (hasWindowFocus) requestThumbnail()
     }
 
     override fun onDetachedFromWindow() {
@@ -3823,7 +3829,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             }
             emitPage()
             // An open tab list may hold the page as it was halfway through loading.
-            thumbnail.cancel()
+            thumbnail.loaded()
             requestThumbnail()
             askAgain(retry)
         }

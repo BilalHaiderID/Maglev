@@ -896,6 +896,11 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const newTab = useCallback(() => newTabIn(null), [newTabIn]);
 
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
+  /** The page is still on the screen here, so its picture is taken before the list covers it. */
+  const openSwitcher = () => {
+    view()?.picturePage();
+    setSwitcherOpen(true);
+  };
   const selectTab = useCallback(
     (id: string) => {
       setSwitcherOpen(false);
@@ -2005,13 +2010,13 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
         onSelect={selectFromSwipe}
         offset={swipeX}
         pageWidth={pageWidth}
-        onOpenSwitcher={() => setSwitcherOpen(true)}
+        onOpenSwitcher={openSwitcher}
         trailing={
           <>
             <Pressable
               onPress={() => {
                 haptic('select');
-                setSwitcherOpen(true);
+                openSwitcher();
               }}
               buttonRef={tabButtonRef}
               onLongPress={newTab}
@@ -2282,10 +2287,13 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
             returnFocusTo({ get current() { return stripButtonRef.current ?? tabButtonRef.current; } });
           }}
           activeId={activeId}
-          onSelect={selectTab}
+          onSelect={(id) => {
+            view()?.picturePage();
+            selectTab(id);
+          }}
           onOpenGroup={() => {
             setSwitcherGroup(group.id);
-            setSwitcherOpen(true);
+            openSwitcher();
           }}
           onNewTab={() => newTabIn(group.id)}
         />

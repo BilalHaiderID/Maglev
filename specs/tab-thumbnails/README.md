@@ -6,8 +6,8 @@ Android pauses a hidden WebView, so it can't be drawn later. Maglev draws a tab 
 
 | Action | Code | Rule |
 |---|---|---|
-| Ask, Frame | MaglevBrowserView.requestThumbnail, PageThumbnail.request | The overview asks only the tab in front, and waits for WebView's next frame. A frame that comes after the page changed is ignored. |
-| Leave | MaglevBrowserView.pauseNow, PageThumbnail.leave | A tab is drawn, then paused, in one step on the UI thread. |
+| Ask, Frame | MaglevBrowserView.requestThumbnail, PageThumbnail.request | The overview asks only the tab in front. `picturePage` copies it from the screen as the overview opens, which includes a playing video. Otherwise it waits for WebView's next frame. A frame that comes after the page changed is ignored. |
+| Leave | MaglevBrowserView.pauseNow, PageThumbnail.leave | A tab is drawn, then paused, in one step on the UI thread. A picture the open overview already has stays, because the page was covered since. |
 | Navigate | PageThumbnail.discard | A new page drops the picture of the last one. It can be drawn as soon as it shows, also while it still loads. |
 | Sleep, Wake | TabPictures.find | An unloaded tab keeps its picture and finds it by its address. It loads its page again when it wakes. |
 | Close | TabPictures.retain | A closed tab's picture goes. |
