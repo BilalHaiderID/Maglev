@@ -225,6 +225,8 @@ export default function TransfersScreen() {
   const [stopOpen, setStopOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const sharePending = useRef(false);
+  const [sharing, setSharing] = useState(false);
   const [clearOpen, setClearOpen] = useState(false);
 
   const all = telemetry.torrents;
@@ -635,6 +637,46 @@ export default function TransfersScreen() {
     },
     [selectedIds, exitSelection, showNotice, debridRows],
   );
+  const { shareFiles, shareHint } = useMemo(() => {
+    const { torrents, downloads, debrid } = splitSelection(selectedIds);
+    if (!downloads.length) return { shareFiles: null, shareHint: null };
+    if (torrents.length || debrid.length) {
+      return { shareFiles: null, shareHint: 'Select only individual downloads to share.' };
+    }
+
+    const byId = new Map(plainDownloads.map((download) => [download.id, download]));
+    const files: { id: string; name: string }[] = [];
+    for (const id of downloads) {
+      const download = byId.get(id);
+      if (!download || download.fileMissing) {
+        return { shareFiles: null, shareHint: 'Deselect missing files to share the rest.' };
+      }
+      if (download.copyPending) {
+        return { shareFiles: null, shareHint: 'Wait for the files to finish moving.' };
+      }
+      if (download.state !== 'finished') {
+        return { shareFiles: null, shareHint: 'Deselect unfinished files to share the rest.' };
+      }
+      files.push({ id, name: download.name });
+    }
+    return { shareFiles: files, shareHint: null };
+  }, [selectedIds, plainDownloads]);
+
+  const shareSelected = useCallback(async () => {
+    if (!shareFiles || sharePending.current) return;
+    sharePending.current = true;
+    setSharing(true);
+    try {
+      const result = await maglevEngine.shareDownloads(shareFiles);
+      if (!result.ok) showNotice({ message: notices.inline.shareFailed });
+    } catch {
+      showNotice({ message: notices.inline.shareFailed });
+    } finally {
+      sharePending.current = false;
+      setSharing(false);
+    }
+  }, [shareFiles, showNotice]);
+
   const selectedBytes = useMemo(
     () =>
       all.reduce((sum, t) => (selectedIds.has(selectionKey('t', t.id)) ? sum + (t.heldBytes ?? t.downloadedBytes) : sum), 0) +
@@ -651,7 +693,7 @@ export default function TransfersScreen() {
       return d != null && (d.state === 'error' || d.state === 'needs_link') && d.downloaded <= 0;
     });
   }, [selectedIds, plainDownloads]);
-  // With exactly one card selected, the bar above Pause, Resume and Delete shows its whole name.
+  // With exactly one card selected, the bar above the actions shows its whole name.
   const selectedName = useMemo(() => {
     if (selectedIds.size !== 1) return null;
     const { torrents: [tId], downloads: [dId], debrid: [bId] } = splitSelection(selectedIds);
@@ -994,6 +1036,9 @@ export default function TransfersScreen() {
         visible={selectionMode}
         disabled={false}
         name={selectedName}
+        onShare={() => void shareSelected()}
+        shareDisabled={!shareFiles || sharing}
+        shareHint={shareHint}
         onHeight={setBulkBarHeight}
         onPause={() => void bulk('Paused', pauseTorrent, pauseDownload, undefined, (r) => debrid.setPaused(r, true))}
         onResume={() =>
