@@ -885,12 +885,14 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const newTabIn = useCallback((groupId: string | null, replacement?: Tab) => {
     const current = tabs.ref.current;
     const reuse = !groupId && replacement && current?.tabs.length === 1 && current.tabs[0] === replacement;
-    if (!reuse && openTabChecked({ group: groupId }).result !== 'ok') return;
+    // Claim the blank before editing so Close all's Undo cannot remove it as untouched.
+    if (reuse) tabs.select(replacement.id);
+    else if (openTabChecked({ group: groupId }).result !== 'ok') return;
     setSwitcherOpen(false);
     haptic('select');
     keepEditingOnSwitch.current = !reuse;
     startEditing('');
-  }, [openTabChecked, startEditing, tabs.ref]);
+  }, [openTabChecked, startEditing, tabs.ref, tabs.select]);
   const newTab = useCallback(() => newTabIn(null), [newTabIn]);
 
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);

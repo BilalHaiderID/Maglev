@@ -291,6 +291,49 @@ test('Using and then clearing a blank replacement makes it an ordinary tab for b
   }
 });
 
+test('Using New tab after a bulk close claims the blank before Undo or Reopen.', async () => {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const ts = require('typescript');
+  const filename = require.resolve('../app/browser.tsx');
+  const file = ts.createSourceFile(filename, fs.readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true);
+  let reuseCallback;
+  function visit(node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(file) === 'newTabIn') {
+      reuseCallback = node.initializer.arguments[0].getText(file);
+    } else {
+      ts.forEachChild(node, visit);
+    }
+  }
+  visit(file);
+  assert.ok(reuseCallback, 'browser has a New tab handler');
+  const callback = ts.transpileModule('(' + reuseCallback + ')', {}).outputText;
+
+  for (const action of ['undo', 'reopen']) {
+    const { store, group } = await setup();
+    const g = group();
+    const undo = store.closeAll();
+    const blank = undo.replacement;
+    const keepEditingOnSwitch = { current: false };
+    let draft;
+    const newTabIn = vm.runInNewContext(callback, {
+      tabs: { ...store, ref: { get current() { return store.getState(); } } },
+      openTabChecked() { assert.fail('New tab should use the existing blank'); },
+      keepEditingOnSwitch,
+      setSwitcherOpen() {},
+      haptic() {},
+      startEditing(value) { draft = value; },
+    });
+    newTabIn(null, blank);
+    assert.equal(draft, '');
+    if (action === 'reopen') assert.equal(store.reopenGroup(g), 'ok');
+    else assert.ok(store.undo(undo));
+    assert.ok(ids(store).includes(blank.id), 'the blank now belongs to the user');
+    assert.equal(store.getState().activeId, blank.id, 'restoration keeps the new tab selected');
+    assert.equal(members(store, g).length, 2);
+  }
+});
+
 test('Ungroup after a single close leaves that tab restorable outside the dissolved group.', async () => {
   const { store, group } = await setup();
   const g = group();

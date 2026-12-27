@@ -315,7 +315,9 @@ export function undoClose(s: TabsState, undo: UndoClose, env: TabsEnv): TabsStat
     tabs.splice(Math.min(index, tabs.length), 0, { ...tab, state: 'asleep', group: g && kindsMatch(tab, g) ? g.id : null });
   }
   if (tabs.length === 0) return createTabsState(env);
-  const restoredActive = tabs.some((t) => t.id === undo.previousActiveId) && undo.closed.some((c) => c.tab.id === undo.previousActiveId);
+  // A replacement the user has claimed must remain active while its closed tabs return.
+  const claimedActive = undo.replacement && s.activeId === undo.replacement.id && getTab(s, s.activeId) !== undo.replacement;
+  const restoredActive = !claimedActive && tabs.some((t) => t.id === undo.previousActiveId) && undo.closed.some((c) => c.tab.id === undo.previousActiveId);
   const activeId = restoredActive ? undo.previousActiveId : tabs.some((t) => t.id === s.activeId) ? s.activeId : tabs[tabs.length - 1].id;
   // A group whose tabs could not come back (the tab cap) is not made again empty.
   const settled = settleGroups({ tabs, activeId, groups }).state;
