@@ -200,11 +200,19 @@ export default function TorrentDetailScreen() {
   const revealBar = useCallback((y: number) => listRef.current?.scrollToOffset({ offset: filterBlockY.current + y, animated: false }), []);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // An old button can fire after replacement or twice before React commits the change.
+  const liveNotice = useRef<Notice | null>(null);
   const dismissDetailNotice = useCallback((expected: Notice) => {
-    setNotice((current) => current === expected ? null : current);
+    if (liveNotice.current !== expected) return false;
+    liveNotice.current = null;
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = null;
+    setNotice(null);
+    return true;
   }, []);
   const showNotice = useCallback((n: Notice) => {
     const next = { ...n };
+    liveNotice.current = next;
     setNotice(next);
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
     // A notice with a button stays long enough to read it and reach the button.
@@ -1514,14 +1522,14 @@ export default function TorrentDetailScreen() {
       {notice ? (
         <View style={[styles.noticeDock, { paddingBottom: selection ? spacing.sm : barPadding }]}>
           <SwipeNotice identity={notice} onDismiss={() => dismissDetailNotice(notice)}>
-            {(guard) => (
+            {(guard, dismissNow) => (
               <Banner
                 tone={notice.tone}
                 title={notice.text}
                 actionLabel={notice.actionLabel}
-                onAction={notice.onAction && guard(() => { dismissDetailNotice(notice); notice.onAction?.(); })}
-                onDismiss={() => dismissDetailNotice(notice)}
-                titleAccessibility={noticeDismissAccessibility(() => dismissDetailNotice(notice))}
+                onAction={notice.onAction && guard(() => { if (dismissDetailNotice(notice)) notice.onAction?.(); })}
+                onDismiss={dismissNow}
+                titleAccessibility={noticeDismissAccessibility(dismissNow)}
               />
             )}
           </SwipeNotice>

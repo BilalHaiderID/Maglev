@@ -14,9 +14,10 @@ let sequence = 0;
 interface SwipeNoticeProps {
   identity: object;
   onDismiss: () => void;
+  onAccessibilityDismiss?: () => void;
   onAccept?: () => void;
   style?: StyleProp<ViewStyle>;
-  children: (guard: (action: () => void) => () => void) => React.ReactNode;
+  children: (guard: (action: () => void) => () => void, dismissNow: () => void) => React.ReactNode;
 }
 
 /** A new occurrence gets its own native gesture, even if it has the same words and action. */
@@ -41,7 +42,7 @@ export function noticeDismissAccessibility(onDismiss?: () => void): NoticeTitleA
   };
 }
 
-function SwipeNoticeGesture({ identity, onDismiss, onAccept, style, children }: SwipeNoticeProps) {
+function SwipeNoticeGesture({ identity, onDismiss, onAccessibilityDismiss, onAccept, style, children }: SwipeNoticeProps) {
   const { width } = useWindowDimensions();
   const { disabled, base, easing } = useMotion();
   const x = useSharedValue(0);
@@ -58,6 +59,11 @@ function SwipeNoticeGesture({ identity, onDismiss, onAccept, style, children }: 
   const guard = (action: () => void) => () => {
     if (mounted.current && !accepted.has(identity)) action();
   };
+  // Dismiss and a queued button press can arrive before React removes the old button.
+  const dismissNow = guard(() => {
+    accepted.add(identity);
+    (onAccessibilityDismiss ?? onDismiss)();
+  });
   const pan = usePanGesture({
     runOnJS: true,
     activeOffsetX: [-12, 12],
@@ -93,7 +99,7 @@ function SwipeNoticeGesture({ identity, onDismiss, onAccept, style, children }: 
         pointerEvents={exiting ? 'none' : 'auto'}
         importantForAccessibility={exiting ? 'no-hide-descendants' : 'auto'}
       >
-        {children(guard)}
+        {children(guard, dismissNow)}
       </Animated.View>
     </GestureDetector>
   );

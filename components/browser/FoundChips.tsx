@@ -66,7 +66,7 @@ export function FoundLine({ text, onText, start, end, more, whole = false, live 
       <Text style={styles.action}>{a.label}</Text>
     </PressableScale>
   );
-  const row = (guard = (action: () => void) => action) => (
+  const row = (guard = (action: () => void) => action, dismissNow?: () => void) => (
     <View
       style={[styles.line, start ? styles.wrap : null, { minHeight: tallest }]}
       accessibilityLiveRegion={live ? 'polite' : 'none'}
@@ -83,13 +83,13 @@ export function FoundLine({ text, onText, start, end, more, whole = false, live 
           <Text style={styles.text} numberOfLines={2}>{text}</Text>
         </PressableScale>
       ) : (
-        <Text style={[styles.text, start ? styles.gap : styles.words, whole ? styles.message : null]} numberOfLines={whole ? undefined : 2} {...noticeDismissAccessibility(dismiss?.onAccessibilityDismiss)}>{text ?? ''}</Text>
+        <Text style={[styles.text, start ? styles.gap : styles.words, whole ? styles.message : null]} numberOfLines={whole ? undefined : 2} {...noticeDismissAccessibility(dismissNow)}>{text ?? ''}</Text>
       )}
       {end ? button({ ...end, onPress: guard(end.onPress) }) : null}
       {more ? button(more) : null}
     </View>
   );
-  return dismiss ? <SwipeNotice identity={dismiss.identity} onDismiss={dismiss.onDismiss}>{row}</SwipeNotice> : row();
+  return dismiss ? <SwipeNotice {...dismiss}>{row}</SwipeNotice> : row();
 }
 
 const styles = StyleSheet.create({

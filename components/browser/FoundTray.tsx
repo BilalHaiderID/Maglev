@@ -80,6 +80,7 @@ export interface FoundTrayProps {
   /** A message of the browser screen, for the line under the chips. `onNoteEnd` takes it away. */
   note?: TrayNote | null;
   onNoteEnd: (note: TrayNote) => void;
+  onNoteAction: (note: TrayNote) => void;
   /** The note is on screen. One that never was is told when the list closes. */
   onNoteSeen?: (note: TrayNote) => void;
   /** A row tagged "In Transfers" was tapped. */
@@ -105,7 +106,7 @@ function useKeyboardUp(): boolean {
 }
 
 /** The files the page loaded or links to: search, filter and sort them, tap one to download it, or select several. */
-export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refused, onClose, onPick, onPickStream, onRemove, onRemoveMany, onClear, onScanAgain, allImages = false, onAllImages, onDownloadSelected, onQueueSelected, note = null, onNoteEnd, onNoteSeen, undo = null, onUndo, onUndoDismiss, onNoteDismiss, onOpenTransfer, userAgent = '' }: FoundTrayProps) {
+export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refused, onClose, onPick, onPickStream, onRemove, onRemoveMany, onClear, onScanAgain, allImages = false, onAllImages, onDownloadSelected, onQueueSelected, note = null, onNoteEnd, onNoteAction, onNoteSeen, undo = null, onUndo, onUndoDismiss, onNoteDismiss, onOpenTransfer, userAgent = '' }: FoundTrayProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const { height, fontScale } = useWindowDimensions();
@@ -427,7 +428,7 @@ export function FoundTray({ visible, tab, items, playingIds = NONE_PLAYING, refu
               onAccessibilityDismiss: () => { dismissMessage(inView); focusAfterNotice(); },
             } : undefined,
             end: message === said && found > 0 && !said.cleared ? { label: foundTray.show, onPress: showNew }
-              : message.actionLabel ? { label: message.actionLabel, onPress: () => { endMessage(message); message.onAction?.(); } }
+              : message.actionLabel ? { label: message.actionLabel, onPress: () => onNoteAction(message) }
               : message.busy && some ? usualEnd : null,
           }
       : some && scanning

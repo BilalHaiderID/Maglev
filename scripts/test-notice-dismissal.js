@@ -172,7 +172,11 @@ async function runRoot(reduced) {
     await app.run(() => show('Accessible notice'));
     const message = app.find('Text', (p) => p.children === 'Accessible notice');
     assert.ok(message?.accessibilityActions?.some((a) => a.name === 'dismiss'), 'message exposes TalkBack dismiss');
-    await app.run(() => message.onAccessibilityAction({ nativeEvent: { actionName: 'dismiss' } }));
+    const queued = app.find('Pressable', (p) => p.accessibilityLabel === 'Undo').onPress;
+    await app.run(() => {
+      message.onAccessibilityAction({ nativeEvent: { actionName: 'dismiss' } });
+      queued();
+    });
     assert.doesNotMatch(app.text, /Accessible notice/);
     assert.equal(calls, 0, 'TalkBack dismiss never invokes Undo');
 
@@ -222,10 +226,11 @@ async function runFound() {
   const { FoundTray } = app.use('components/browser/FoundTray');
   const { useTrayNotes } = app.use('components/browser/useTrayNotes');
   app.use('utils/browser/tabData').getTabData('t');
-  const { useEngineNotice } = app.use('context/EngineContext');
+  const { useEngineActions, useEngineNotice } = app.use('context/EngineContext');
   const noop = () => {};
   let say;
   let rootNotice;
+  let rootActions;
   let actions = 0;
   const undo = { message: 'Removed from list', ids: ['id'] };
   const sameUndo = { ...undo };
@@ -234,17 +239,24 @@ async function runFound() {
     const [current, setCurrent] = React.useState(offer);
     const tray = useTrayNotes(open);
     say = tray.say;
-    rootNotice = useEngineNotice().notice;
     React.useEffect(() => setCurrent(offer), [offer]);
     return React.createElement(FoundTray, {
       tab: 't', visible: open, items: [item, { ...item, id: 'second', url: 'https://example.org/b.pdf', name: 'B.pdf' }], onClose: noop, onPick: noop, onPickStream: noop, onRemove: noop,
       onRemoveMany: noop, onClear: noop, onScanAgain: noop, onAllImages: noop, onDownloadSelected: noop,
-      onQueueSelected: noop, note: tray.note, onNoteEnd: tray.end, onNoteDismiss: tray.dismiss, onNoteSeen: tray.noteSeen,
+      onQueueSelected: noop, note: tray.note, onNoteEnd: tray.end, onNoteAction: tray.act, onNoteDismiss: tray.dismiss, onNoteSeen: tray.noteSeen,
       undo: current, onUndo: () => { actions++; setCurrent(null); },
       onUndoDismiss: (expected) => setCurrent((prev) => prev === expected ? null : prev),
     });
   };
-  const draw = (open, offer) => React.createElement(Screen, { open, offer });
+  let leaveFiles;
+  const Browser = (props) => {
+    const [mounted, setMounted] = React.useState(true);
+    leaveFiles = () => setMounted(false);
+    rootNotice = useEngineNotice().notice;
+    rootActions = useEngineActions();
+    return mounted ? React.createElement(Screen, props) : null;
+  };
+  const draw = (open, offer) => React.createElement(Browser, { open, offer });
   const checkCoveredAction = async (label) => {
     const before = actions;
     await app.run(app.find('IconButton', (p) => p.icon === 'filter').onPress);
@@ -310,9 +322,14 @@ async function runFound() {
     assert.ok(close?.pressableRef, 'Files Close is a stable focus target');
     close.pressableRef.current = { nativeHandle: 42 };
     const dismissByTalkBack = async () => {
-      await app.run(() => say({ message: 'Accessible Files notice' }, 4000));
-      const message = app.find('Text', (p) => p.children === 'Accessible Files notice');
-      await app.run(() => message.onAccessibilityAction({ nativeEvent: { actionName: 'dismiss' } }));
+      await app.run(() => say({ ...first }, 8000));
+      const message = app.find('Text', (p) => p.children === first.message);
+      const queued = app.find('PressableScale', (p) => p.accessibilityLabel === 'Retry').onPress;
+      await app.run(() => {
+        message.onAccessibilityAction({ nativeEvent: { actionName: 'dismiss' } });
+        queued();
+      });
+      assert.equal(actions, 1, 'a queued Files Retry is inert before React commits Dismiss');
     };
     const focused = () => app.asides.filter(([name]) => name === 'focus');
     await dismissByTalkBack();
@@ -331,6 +348,62 @@ async function runFound() {
     await app.show(draw(false, null));
     await pause(app);
     assert.deepEqual(focused(), [['focus', 42], ['focus', 43]], 'a closing sheet does not reclaim focus');
+    await app.show(draw(true, null));
+    await app.run(() => say({ ...first }, 8000));
+    await app.show(draw(false, null));
+    await pause(app, 500);
+    assert.equal(rootNotice?.actionLabel, 'Retry', 'untouched Files Retry transfers to the root');
+    const rootRetry = rootNotice.onAction;
+    await app.run(() => { rootRetry(); rootRetry(); });
+    assert.equal(actions, 2, 'the handed-over Retry runs once');
+    await app.run(() => rootActions.showNotice({ message: 'Another error', error: true }, 8000));
+    await app.run(() => rootActions.dismissNotice(rootNotice.id));
+    assert.equal(rootNotice, null, 'the used Retry cannot return from the root queue');
+
+    await app.show(draw(true, null));
+    await app.run(() => say({ ...first, onAction: () => { actions++; leaveFiles(); } }, 8000));
+    const retry = app.find('PressableScale', (p) => p.accessibilityLabel === 'Retry').onPress;
+    await app.run(() => { retry(); retry(); });
+    assert.equal(actions, 3, 'tapping Retry twice before Files closes runs it only once');
+    await pause(app, 500);
+    assert.equal(rootNotice, null, 'an acted-on Files note cannot come back after closing');
+  } finally {
+    await app.unmount();
+  }
+}
+
+async function runBrowserUndo() {
+  const app = mountHarness(false, { stubs: {
+    'components/browser/AddressSwipe': { AddressSwipe: ({ children }) => children },
+
+    'components/browser/FoundTray': { FoundTray: (props) => app.React.createElement(app.primitive('FilesTray'), props) },
+  } });
+  const Browser = app.use('app/browser').default;
+  const { getTabData, notifyTabData } = app.use('utils/browser/tabData');
+  const tray = () => app.find('FilesTray');
+  await app.mount(app.React.createElement(Browser));
+  try {
+    const tab = getTabData(tray().tab);
+    await app.run(() => {
+      tab.found = ['a', 'b', 'c'].map((id) => ({
+        id, url: 'https://example.org/' + id + '.pdf', name: id + '.pdf',
+        ext: 'pdf', kind: 'document', size: 100, source: 'page',
+      }));
+      notifyTabData();
+    });
+    await app.run(() => tray().onRemove(tab.found[0]));
+    const oldUndo = tray().onUndo;
+    assert.deepEqual(tray().undo.ids, ['a']);
+    await app.run(() => {
+      tray().onRemove(tab.found[1]);
+      oldUndo();
+    });
+    assert.deepEqual([...tab.dismissed], ['a', 'b'], 'a queued Undo cannot restore an older file after replacement');
+    assert.deepEqual(tray().undo.ids, ['b']);
+    const currentUndo = tray().onUndo;
+    await app.run(() => { currentUndo(); currentUndo(); });
+    assert.deepEqual([...tab.dismissed], ['a'], 'the current Undo restores only its own file');
+    assert.equal(tray().undo, null);
   } finally {
     await app.unmount();
   }
@@ -344,6 +417,10 @@ async function runDetail() {
   const app = mountHarness(false, { params: { id }, engine: {
     getDetail: async () => ({ ok: true, snapshot: snap, files, peers: [], trackers: [], pieceCount: 1, pieceLength: 1000 }),
   }, stubs: {
+    'components/detail/DoneActions': {
+      OpenFolderButton: (props) => app.React.createElement(app.primitive('OpenFolderButton'), props),
+      DoneActions: () => null,
+    },
     'components/detail/sheets': {
       FileActionsSheet: (props) => app.React.createElement(app.primitive('FileActionsSheet'), props),
       RemoveFilesSheet: () => null,
@@ -367,6 +444,35 @@ async function runDetail() {
     await end(app, gesture(app), event(90));
     await pause(app);
     assert.doesNotMatch(app.text, /Local notice/);
+
+    const folderAction = app.find('OpenFolderButton');
+    let opened = 0;
+    const offer = () => folderAction.onNotice({ tone: 'info', text: 'Saved here', actionLabel: 'Open', onAction: () => opened++ });
+    const open = () => app.find('Pressable', (p) => p.accessibilityLabel === 'Open').onPress;
+    for (const kind of ['accessibility', 'button']) {
+      await app.run(offer);
+      const message = app.find('Text', (p) => p.children === 'Saved here');
+      const close = app.find('Pressable', (p) => p.accessibilityLabel === 'Dismiss');
+      const queued = open();
+      await app.run(() => {
+        if (kind === 'button') close.onPress();
+        else message.onAccessibilityAction({ nativeEvent: { actionName: 'dismiss' } });
+        queued();
+      });
+      assert.equal(opened, 0, kind + ' Dismiss rejects a queued action in detail');
+      assert.doesNotMatch(app.text, /Saved here/);
+    }
+    for (const replace of [show, offer]) {
+      await app.run(offer);
+      const stale = open();
+      await app.run(() => { replace(); stale(); });
+      assert.equal(opened, 0, 'replacing an offer immediately invalidates its action');
+      assert.match(app.text, replace === show ? /Local notice/ : /Saved here/);
+    }
+    const fresh = open();
+    await app.run(() => { fresh(); fresh(); });
+    assert.equal(opened, 1, 'a replacement action can run only once');
+    assert.doesNotMatch(app.text, /Saved here/);
   } finally {
     await app.unmount();
   }
@@ -379,5 +485,6 @@ async function runDetail() {
   await runRoot(true);
   await runFound();
   await runDetail();
+  await runBrowserUndo();
   console.log('PASS mounted root, detail and Files notice dismissal');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

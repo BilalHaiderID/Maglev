@@ -90,6 +90,8 @@ export interface EngineNotice {
    * `viewNoticeMs` whatever time the caller passed.
    */
   brief?: boolean;
+  /** Retire this notice before its action starts so it cannot return from the queue. */
+  dismissOnAction?: boolean;
   /** Something failed: while notices wait in line, an error shows before any other, and none is ever dropped. */
   error?: boolean;
   /**
@@ -638,11 +640,11 @@ export const EngineProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const id = ++noticeSeq.current;
     noticeId.current = id;
     // A replacement is live before React unmounts the previous button. Check here,
-    // then dismiss a View pill before its callback can raise the next notice.
+    // then retire one-shot notices before their callback can raise the next notice.
     const act = next.onAction;
     const onAction = act && (() => {
       if (noticeId.current !== id || noticeShown.current?.dismissing || noticeAction.current?.dismissing) return;
-      if (next.brief) dismissNotice(id);
+      if (next.brief || next.dismissOnAction) dismissNotice(id);
       act();
     });
     setNotice({ ...next, id, onAction });

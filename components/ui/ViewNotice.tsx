@@ -27,14 +27,14 @@ export function ViewNotice({ identity, message, actionLabel, onAction, onDismiss
 
   return (
     <SwipeNotice identity={identity} onDismiss={onDismiss} onAccept={onAccept} style={styles.wrap}>
-      {(guard) => (
+      {(guard, dismissNow) => (
         <View accessibilityLiveRegion="polite">
           <PressableScale
             style={styles.pill}
             onPress={guard(onAction)}
             accessibilityRole="button"
             accessibilityLabel={`${message} ${actionLabel}`}
-            {...noticeDismissAccessibility(onDismiss)}
+            {...noticeDismissAccessibility(dismissNow)}
           >
             <Text style={styles.message}>{message}</Text>
             <Text style={styles.action}>{actionLabel}</Text>
