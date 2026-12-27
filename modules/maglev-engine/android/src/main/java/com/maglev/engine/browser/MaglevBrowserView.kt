@@ -576,10 +576,13 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             privateSession == null && documentSession == null && !privateRefused && !pageForgotten &&
             pageCommitted && !loadFailed && sslRefusedUrl == null && sameDocument(view.url, docUrl)
 
-    /** Only the tab in front can be drawn. The others keep the picture from when they were. */
+    /** The tab in front is drawn for an open tab list. The others keep the picture from when they were. */
     private fun requestThumbnail() {
         if (destroyed) return
-        if (active && TabThumbnailView.wanted(previewDocument)) thumbnail.request(webView, previewDocument) else thumbnail.cancel()
+        if (active && TabThumbnailView.wanted(previewDocument)) return thumbnail.request(webView, previewDocument)
+        thumbnail.cancel()
+        // A page that came after its tab was hidden, such as a link opened in the background, has none yet.
+        if (!active && TabPictures.find(tabId, previewDocument, "") == null) thumbnail.leave(webView, previewDocument)
     }
 
     /** The screen calls this just before something covers the page, or another tab takes its place. */

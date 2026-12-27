@@ -15,6 +15,9 @@ Frame == /\ asked # 0 /\ asked' = 0 /\ kept' = asked /\ UNCHANGED <<tab, page, p
 Leave == /\ tab = "front" /\ tab' = "hidden" /\ asked' = 0
          /\ kept' = IF Drawable THEN page ELSE kept
          /\ UNCHANGED <<page, private>>
+\* A page that came after its tab was hidden is drawn there.
+Settle == /\ tab = "hidden" /\ Drawable /\ kept = 0 /\ kept' = page
+          /\ UNCHANGED <<tab, page, private, asked>>
 Return == /\ tab = "hidden" /\ tab' = "front" /\ UNCHANGED <<page, private, asked, kept>>
 Navigate == /\ tab \in {"front", "hidden"} /\ page < 3 /\ page' = page + 1
             /\ asked' = IF DESIGN = "late" THEN asked ELSE 0
@@ -28,7 +31,7 @@ Close == /\ tab # "closed" /\ tab' = "closed" /\ asked' = 0
          /\ UNCHANGED <<page, private>>
 \* History or site data is cleared, or memory runs short.
 Clear == /\ kept' = 0 /\ asked' = 0 /\ UNCHANGED <<tab, page, private>>
-Next == Ask \/ Frame \/ Leave \/ Return \/ Navigate \/ Sleep \/ Wake \/ Close \/ Clear
+Next == Ask \/ Frame \/ Leave \/ Settle \/ Return \/ Navigate \/ Sleep \/ Wake \/ Close \/ Clear
 Spec == Init /\ [][Next]_vars
 
 NeverPrivate == private => kept = 0

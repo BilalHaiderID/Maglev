@@ -142,6 +142,7 @@ console.log('tab pictures');
   check('clearing cookies or cache drops them', /AsyncFunction\("clearBrowserData"\)[\s\S]{1,500}hideThumbnails\(\)/.test(mod));
   // A hidden WebView is paused and draws nothing, so asking it leaves an empty card.
   check('only the tab in front is asked', view.includes('active && TabThumbnailView.wanted(previewDocument)'));
+  check('a page that came while its tab was hidden is drawn', view.includes('if (!active && TabPictures.find(tabId, previewDocument, "") == null) thumbnail.leave('));
   check('a tab is drawn before it is paused', /thumbnail\.leave\(webView, previewDocument\)\s*webView\.onPause\(\)/.test(pn));
   check('a frame that comes late is ignored', capture.includes('if (requestId == generation) draw('));
   check('a copy that comes late is ignored', capture.includes('if (asked == discards && eligible(view, document))'));
