@@ -68,6 +68,9 @@ object VideoWork {
     /** Returns an independent copy of item [id] from the in-memory cache (loading from disk once lazily). */
     fun load(c: Context, id: String): JSONObject? = store.load(dirOf(c), id)
 
+    /** Tests the cached queue state without copying its children. */
+    internal fun canResumeRestoredQueue(c: Context, id: String) = store.canResumeRestoredQueue(dirOf(c), id)
+
     /** A recovered queue can name downloads whose user choices have since changed. */
     internal fun requiresIndividualResume(c: Context, id: String) = store.requiresIndividualResume(dirOf(c), id)
 
@@ -327,7 +330,7 @@ internal class WorkStore(
                     // A power cut after an unsynced write can leave the file empty or cut: the last synced copy is used.
                     val primary = read(f)
                     val obj = primary ?: File(d, "$stem.json.bak").takeIf { it.isFile }?.let { read(it) } ?: continue
-                    if (primary == null && obj.optString("kind") == "queue") {
+                    if (primary == null && hasRestoreChildren(obj)) {
                         uncertain.add(File(d, "$stem.json.recovered"))
                     }
                     loaded[stem] = obj
@@ -445,6 +448,15 @@ internal class WorkStore(
         return synchronized(stateLock) { cache[id]?.let { copyJson(it) } }
     }
 
+    fun canResumeRestoredQueue(d: File, id: String): Boolean {
+        if (!VideoWork.safeId(id)) return false
+        ensureLoaded(d)
+        return synchronized(stateLock) {
+            val q = cache[id]
+            q != null && q.optString("kind") == "queue" && q.optString("state") != "stopped"
+        }
+    }
+
     /** Recovery belongs to the stored queue, never to caller-supplied JSON. */
     fun requiresIndividualResume(d: File, id: String): Boolean {
         ensureLoaded(d)
@@ -552,5 +564,15 @@ internal class WorkStore(
             is JSONArray -> copyArray(v)
             else -> v
         }
+    }
+}
+
+/** A released list on an older build may retain only its restore entry IDs. */
+internal fun hasRestoreChildren(q: JSONObject): Boolean {
+    if (q.optString("kind") != "queue" || q.optBoolean("batch")) return false
+    if (q.optBoolean("paused") || q.optBoolean("backupReleased")) return true
+    val entries = q.optJSONArray("entries") ?: return false
+    return (0 until entries.length()).any { index ->
+        entries.optJSONObject(index)?.optString("id")?.startsWith("restore-") == true
     }
 }

@@ -302,7 +302,7 @@ function screen({ storedStats = false, restore } = {}) {
     }}});
     await scheduleOnly.press(scheduleOnly.find('ListRow', (p) => p.title === copy.restore.title));
     assert.match(scheduleOnly.find('ListRow', (p) => p.title === copy.parts.schedule).props.subtitle ?? '', /replaces.*schedule/i);
-    assert.match(statsNote(s), /even (?:when|if) .*downloads.*off/i);
+    assert.match(statsNote(s), /selected public transfers/i);
   }
   {
     const root = '/storage/emulated/0/Android/data/com.maglev/files/Download/Staging';
@@ -432,11 +432,13 @@ function screen({ storedStats = false, restore } = {}) {
     {
       const ui = await setup();
       const pending = { ...emptyPending, addedDownloadIds: ['held'], addedQueueIds: ['failed'] };
-      ui.setStart({ started: 1, torrentsNotStarted: 0, pending, downloadsHeld: 1, queuesMissing: 1, torrentsMissing: 1 });
+      ui.setStart({ started: 1, torrentsNotStarted: 0, pending, downloadsHeld: 1, queuesMissing: 1, torrentsMissing: 1, individualResume: true });
+      const manual = () => ui.find('Caption', (p) => p.children.includes('Check restored downloads in Transfers. Resume them individually if needed.'));
       const old = ui.button(copy.startAll).props.onPress;
       await ui.press(ui.button(copy.startAll));
       assert(ui.find('Caption', (p) => p.children.includes('Downloads still waiting to start: 1.')));
       assert(ui.find('Caption', (p) => p.children.includes('Queues that couldn’t start: 1.')));
+      assert(manual(), 'mixed outcomes explain individual resume alongside retry');
       await old();
       assert.equal(ui.calls.starts.length, 1, 'old start callback cannot replay a successful action');
       ui.setStart({ started: 2, torrentsNotStarted: 0, pending: emptyPending, queuesMissing: 0 });
@@ -447,6 +449,12 @@ function screen({ storedStats = false, restore } = {}) {
       assert(ui.find('Caption', (p) => p.children.includes(copy.restoredTorrentsNotStarted(1))),
         'a retired torrent is still reported after retrying other targets');
       assert(!ui.find('Button', (p) => p.label === 'Try again'));
+      assert(manual(), 'retrying other items preserves the individual resume hint');
+      await ui.press(ui.button(copy.done));
+      await ui.press(ui.find('ListRow', (p) => p.title === copy.restore.title));
+      await ui.press(ui.button(copy.restoreAction));
+      await ui.press(ui.button(copy.startAll));
+      assert(!manual(), 'a new restore does not inherit the hint');
     }
     {
       const ui = await setup();
@@ -595,7 +603,8 @@ function screen({ storedStats = false, restore } = {}) {
   assert.equal(s.toggle(copy.parts.bookmarks).props.value, true);
   assert.equal(s.toggle(copy.parts.history).props.value, false, 'restore history starts off');
   assert.equal(s.toggle(copy.includeStats.restore).props.value, false, 'restore stats starts off');
-  assert.equal(statsNote(s), copy.includeStats.note, 'restore renders the stats disclosure');
+  assert.equal(statsNote(s), copy.includeStats.restoreNote, 'restore renders the stats disclosure');
+  assert.match(statsNote(s), /even (?:when|if) .*downloads.*off/i);
   assert(!s.find('Toggle', (p) => p.accessibilityLabel === copy.parts.browser), 'missing parts are not offered');
   s.change(copy.parts.history, true);
   await s.press(s.button('Cancel'));

@@ -306,6 +306,9 @@ object PlaylistQueue {
     }
 
     private val startAllLock = Any()
+    private val resumeRefused = setOf(
+        "BUSY", "INVALID_STATE", "ENGINE_UNAVAILABLE", "NOT_INITIALIZED", "PERMISSION", "STORAGE_UNAVAILABLE",
+    )
 
     /**
      * Releases the hold and records the children added under it in the same queue write. Only those children can
@@ -323,6 +326,7 @@ object PlaylistQueue {
                 save = ::save,
                 recover = ::recoverBeforeRelease,
                 recovered = { VideoWork.requiresIndividualResume(c, id) },
+                canResume = { VideoWork.canResumeRestoredQueue(c, id) },
                 saveProgress = { q ->
                     try {
                         save(q)
@@ -356,15 +360,19 @@ object PlaylistQueue {
         saveProgress: (JSONObject) -> Boolean = { save(it); true },
         recover: (JSONObject) -> Boolean = { true },
         recovered: () -> Boolean = { false },
+        canResume: () -> Boolean,
         resume: (ResumeTarget) -> Map<String, Any?>,
     ): Map<String, Any?> {
         val (backup, targets) = synchronized(lock) {
             val q = load()?.takeIf { it.optString("kind") == "queue" }
                 ?: return Json.failure("NOT_FOUND", "That list is gone.")
-            if (recovered()) {
+            if (recovered() && hasRestoreChildren(q)) {
                 return Json.failure("INVALID_STATE", "This list was recovered. Resume each download separately.") + ("started" to 0)
             }
             val restored = backupRestore(q)
+            if (restored && q.optString("state") == "stopped") {
+                return Json.failure("INVALID_STATE", "This list was stopped. Resume each download separately.") + ("started" to 0)
+            }
             val paused = q.optBoolean("paused")
             if (paused && restored && !recover(q)) {
                 return Json.failure("BUSY", "Maglev couldn't read its downloads. Try again.")
@@ -388,7 +396,7 @@ object PlaylistQueue {
                 } else {
                     for (entry in list) entry.remove("backupStartPending")
                     save(q)
-                    return mapOf("ok" to true, "started" to 0)
+                    return mapOf("ok" to true, "started" to 0, "individualResume" to true)
                 }
             }
             val ids = list.filter { !restored || it.optBoolean("backupStartPending") }.mapNotNull { resumeTarget(q, it) }
@@ -397,19 +405,39 @@ object PlaylistQueue {
         if (!backup) return mapOf("ok" to true, "started" to targets.count { resume(it)["ok"] == true })
 
         var started = 0
-        val settled = targets.filterTo(HashSet()) { target ->
-            try {
-                val result = resume(target)
-                val released = result["ok"] == true && result["held"] != true
-                if (released && result["started"] == true) started++
-                released || result["code"] == "NOT_FOUND"
-            } catch (_: Exception) {
-                false
+        var individualResume = false
+        val settled = HashSet<ResumeTarget>()
+        for (target in targets) {
+            // Stop writes under the same queue lock. Never hold it while calling the engine.
+            if (!synchronized(lock) { canResume() }) {
+                individualResume = true
+                break
             }
+            // An exception or lost reply can follow a real start. Only a confirmed refusal permits another attempt.
+            val reply = try { resume(target) } catch (_: Exception) { null }
+            val code = reply?.get("code")
+            val complete = when {
+                reply?.get("started") == true -> {
+                    if (reply["ok"] == true && reply["held"] != true) started++ else individualResume = true
+                    true
+                }
+                reply?.get("ok") == true -> reply["held"] != true
+                reply?.get("ok") == false && code == "NOT_FOUND" -> true
+                reply?.get("ok") == false && code in resumeRefused -> false
+                else -> {
+                    individualResume = true
+                    true
+                }
+            }
+            if (complete) settled.add(target)
         }
 
         val pending = synchronized(lock) {
-            val q = load() ?: return@synchronized false
+            val q = load()
+            if (q == null || q.optString("state") == "stopped") {
+                individualResume = true
+                return@synchronized false
+            }
             val list = entries(q)
             for (entry in list) {
                 val target = resumeTarget(q, entry)
@@ -422,6 +450,7 @@ object PlaylistQueue {
         return buildMap {
             put("ok", true)
             put("started", started)
+            if (individualResume) put("individualResume", true)
             if (pending) put("pending", true)
         }
     }

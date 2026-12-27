@@ -415,7 +415,7 @@ export type ResumeResult = EngineResult<{ held?: boolean; forOthers?: boolean }>
 export type RestoredTorrentResumeResult = EngineResult<{ held?: boolean; forOthers?: boolean; started?: true }>;
 
 /** The number admitted and whether a restored queue still has retryable work. */
-export type VideoQueueStartAllResult = EngineResult<{ started: number; pending?: boolean }>;
+export type VideoQueueStartAllResult = EngineResult<{ started: number; pending?: boolean; individualResume?: boolean }>;
 
 /** A link resume reports `started` only when it admits the download or releases its initial pause. */
 export type DownloadResumeResult = EngineResult<{ held?: boolean; forOthers?: boolean; started?: true }>;
@@ -1938,8 +1938,8 @@ export interface MaglevEngineApi {
   /** Stop adding: the entry being read is killed and every entry left ends as `stopped`. */
   videoQueueStop(id: string): Promise<EngineResult<{}>>;
   /**
-   * "Start all" for a queue that was started with `paused`: later adds are no longer held, and every download the queue
-   * already added is resumed. `started` counts the resumes that took. Harmless on a queue that wasn't held or is gone.
+   * Releases a restored queue. Only `pending` authorizes retry after success. Other children can still need
+   * `individualResume` in Transfers. A recovered queue returns INVALID_STATE and must be resumed individually.
    */
   videoQueueStartAll(id: string): Promise<VideoQueueStartAllResult>;
   /** Every playlist queue and background video job that still has something to show. */

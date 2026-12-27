@@ -590,6 +590,22 @@ async function main() {
       retry.started === 1 && retry.pending.addedQueueIds.length === 0 && releases.join() === 'partial,done,missing,partial');
   }
 
+  {
+    const input = { torrentsAdded: 0, addedTorrents: [], addedDownloadIds: [], addedQueueIds: ['q'] };
+    const release = (reply) => I.startAdded(input, { videoQueueStartAll: async () => reply });
+    const recovered = await release({ ok: false, code: 'INVALID_STATE' });
+    check('a recovered queue needs individual resume and no further queue retry',
+      recovered.individualResume && !I.hasStartTargets(recovered.pending) && !recovered.queuesMissing && !recovered.started);
+    const mixed = await release({ ok: true, started: 2, individualResume: true, pending: true });
+    check('a queue can need both individual resume and a retry for held siblings',
+      mixed.individualResume && mixed.started === 2 && mixed.pending.addedQueueIds.join() === 'q');
+    const uncertain = await release({ ok: true, started: 0, individualResume: true });
+    check('uncertain starts alone do not keep a queue retry alive',
+      uncertain.individualResume && !I.hasStartTargets(uncertain.pending) && !uncertain.started);
+    const busy = await release({ ok: false, code: 'BUSY' });
+    check('a temporary refusal only needs retry', !busy.individualResume && busy.pending.addedQueueIds.join() === 'q');
+  }
+
   const restoredInstance = '1'.repeat(32);
   const replacementInstance = '2'.repeat(32);
   for (const missing of [false, true]) {

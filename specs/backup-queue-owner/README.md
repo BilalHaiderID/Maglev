@@ -28,11 +28,20 @@ the child. A child still paused can be resumed directly in Transfers.
 pause. `KnownHoldCanRetry` keeps a confirmed refusal retryable.
 `UnknownCannotRelease` rejects an unconfirmed disk intent. The replay
 configuration uses that intent as permission and violates `PauseWins`.
-This model assumes the last successful queue write survives and that the
-engine reports its outcome accurately. It excludes file corruption and
+A timeout, exception or missing reply can follow a successful start.
+QueueSettlementLost incorrectly grants a retry on such a reply and violates
+`PauseWins`. Only a known refusal or hold permits retry. This model assumes
+the last successful queue write survives. It excludes file corruption and
 independent engine transitions after a confirmed refusal.
 
 Recovery.tla covers a failed backup refresh followed by a broken primary.
 Recovered queue bytes can predate a manual pause. Start all cannot rely
 on them, even if another save has made the primary readable again.
 RecoveryReplay forgets recovery on save and violates Safe after restart.
+
+The recovery refusal applies to held or released restores, including
+older queues with restore-numbered entries. Ordinary lists and batches
+retain their existing behavior.
+
+RestoreQueueStop checks that stopping a restored list blocks the next
+child's admission. A child already admitted may finish its call.

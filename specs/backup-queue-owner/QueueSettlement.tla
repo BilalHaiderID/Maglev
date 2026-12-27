@@ -1,5 +1,5 @@
 ------------------------ MODULE QueueSettlement ------------------------
-CONSTANT Broken
+CONSTANT Broken, RetryLostReply
 VARIABLES row, disk, memory, phase, resumedAgain
 vars == <<row, disk, memory, phase, resumedAgain>>
 
@@ -26,6 +26,15 @@ Release ==
     /\ memory' = "settled"
     /\ UNCHANGED disk
 
+\* The engine may have started the row before the reply was lost.
+LostReply ==
+    /\ phase = "attempt"
+    /\ phase' = "save"
+    /\ resumedAgain' = (resumedAgain \/ row = "newPause")
+    /\ row' = "running"
+    /\ memory' = IF RetryLostReply THEN "retry" ELSE "settled"
+    /\ UNCHANGED disk
+
 Hold ==
     /\ phase = "attempt"
     /\ phase' = "save"
@@ -48,7 +57,7 @@ Pause ==
     /\ row' = "newPause"
     /\ UNCHANGED <<disk, memory, phase, resumedAgain>>
 
-Next == Request \/ Release \/ Hold \/ Checkpoint \/ Restart \/ Pause
+Next == Request \/ Release \/ LostReply \/ Hold \/ Checkpoint \/ Restart \/ Pause
 Spec == Init /\ [][Next]_vars
 PauseWins == ~resumedAgain
 KnownHoldCanRetry == (phase = "idle" /\ memory = "retry") => ENABLED Request

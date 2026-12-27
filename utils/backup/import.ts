@@ -572,6 +572,7 @@ export interface StartAddedResult {
   pending: StartTargets;
   downloadsHeld: number;
   queuesMissing: number;
+  individualResume: boolean;
 }
 
 export function hasStartTargets(targets: StartTargets): boolean {
@@ -587,6 +588,7 @@ export async function startAdded(
   let torrentsMissing = 0;
   let downloadsHeld = 0;
   let queuesMissing = 0;
+  let individualResume = false;
   const pending: StartTargets = { torrentsAdded: result.torrentsAdded, addedTorrents: [], addedDownloadIds: [], addedQueueIds: [] };
   for (const target of result.addedTorrents) {
     try {
@@ -630,7 +632,11 @@ export async function startAdded(
       const r = await engine.videoQueueStartAll?.(id);
       if (r?.ok) {
         started += r.started;
+        if (r.individualResume) individualResume = true;
         if (r.pending !== true) continue;
+      } else if (r?.code === 'INVALID_STATE') {
+        individualResume = true;
+        continue;
       } else if (r?.code === 'NOT_FOUND') {
         queuesMissing++;
         continue;
@@ -640,5 +646,5 @@ export async function startAdded(
     }
     pending.addedQueueIds.push(id);
   }
-  return { started, torrentsNotStarted: pending.torrentsAdded, torrentsMissing, pending, downloadsHeld, queuesMissing };
+  return { started, torrentsNotStarted: pending.torrentsAdded, torrentsMissing, pending, downloadsHeld, queuesMissing, individualResume };
 }

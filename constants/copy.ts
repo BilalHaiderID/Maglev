@@ -1292,7 +1292,11 @@ export const backupCopy = {
   restoredQueueTitle: 'Restored downloads',
   export: { title: 'Export backup', subtitle: 'Save your settings, bookmarks and lists to one file.' },
   restore: { title: 'Restore from backup', subtitle: 'Pick a backup file from this phone.' },
-  includeStats: { title: 'Include stats', restore: 'Stats', note: 'Daily and monthly totals include private activity. Statistics can include public transfer names and sites even when Downloads is off.' },
+  includeStats: {
+    title: 'Include stats', restore: 'Stats',
+    note: 'Daily and monthly totals include private activity. Statistics for selected public transfers can include names and sites.',
+    restoreNote: 'Totals include private activity. Statistics can restore names and sites even when Downloads is off.',
+  },
   exportPartsHeader: 'What to back up',
   selectNone: 'Select none',
   selectStandard: 'Select standard',

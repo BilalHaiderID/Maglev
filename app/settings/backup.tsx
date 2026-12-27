@@ -218,6 +218,7 @@ export default function BackupSettings() {
         started: (last?.started ?? 0) + attempt.started,
         torrentsMissing: (last?.torrentsMissing ?? 0) + (attempt.torrentsMissing ?? 0),
         queuesMissing: (last?.queuesMissing ?? 0) + attempt.queuesMissing,
+        individualResume: last?.individualResume || attempt.individualResume,
       };
       if (st.generation !== restoreGeneration.current) return;
       startCompleted.current = { generation: st.generation, startResult };
@@ -300,7 +301,7 @@ export default function BackupSettings() {
             {hasStats(step.backup) ? (
               <ListRow
                 title={copy.includeStats.restore}
-                subtitle={copy.includeStats.note}
+                subtitle={copy.includeStats.restoreNote}
                 accessory={
                   <Toggle
                     value={step.stats}
@@ -382,6 +383,7 @@ function Done({ st, starting, onStart, onClose }: { st: Extract<Step, { kind: 'd
         ? <Caption>{copy.restoredTorrentsNotStarted(st.startResult.torrentsNotStarted + st.startResult.torrentsMissing)}</Caption> : null}
       {held > 0 ? <Caption>{`Downloads still waiting to start: ${held}.`}</Caption> : null}
       {linkFailures > 0 ? <Caption>{`Downloads that couldn’t start: ${linkFailures}.`}</Caption> : null}
+      {st.startResult?.individualResume ? <Caption>Check restored downloads in Transfers. Resume them individually if needed.</Caption> : null}
       {!!st.startResult?.queuesMissing ? <Caption>{`Queues no longer available: ${st.startResult.queuesMissing}.`}</Caption> : null}
       {retry && retry.addedQueueIds.length > 0 ? <Caption>{`Queues that couldn’t start: ${retry.addedQueueIds.length}.`}</Caption> : null}
       {st.startResult === null && !addedAny && r.torrentsAdded > 0 ? <Caption>{copy.restoredTorrentsNotStarted(r.torrentsAdded)}</Caption> : null}

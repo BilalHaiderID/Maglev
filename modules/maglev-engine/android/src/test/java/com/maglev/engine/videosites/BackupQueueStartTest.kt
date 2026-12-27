@@ -28,7 +28,7 @@ class BackupQueueStartTest {
             val restart = WorkStore()
             val result = PlaylistQueue.startAllWith(
                 Any(), { restart.load(dir, "q") }, { error("Must preserve the hold") },
-                recovered = { restart.requiresIndividualResume(dir, "q") },
+                recovered = { restart.requiresIndividualResume(dir, "q") }, canResume = { false },
             ) { error("Must preserve a later pause") }
             assertEquals("INVALID_STATE", result["code"])
             assertEquals(0, result["started"])
@@ -39,7 +39,10 @@ class BackupQueueStartTest {
 
     private class Queue(var saved: JSONObject?) {
         fun start(resume: (String) -> Map<String, Any?>): Map<String, Any?> =
-            PlaylistQueue.startAllWith(Any(), { saved?.let { JSONObject(it.toString()) } }, { saved = JSONObject(it.toString()) }) {
+            PlaylistQueue.startAllWith(
+                Any(), { saved?.let { JSONObject(it.toString()) } }, { saved = JSONObject(it.toString()) },
+                canResume = { saved?.optString("state")?.let { it != "stopped" } == true },
+            ) {
                 target -> resume(target.id)
             }
     }
@@ -55,7 +58,40 @@ class BackupQueueStartTest {
         assertEquals("NOT_FOUND", Queue(queue(true).put("kind", "job")).start { error("resume") }["code"])
     }
 
-    @Test fun partialReceiptRetainsOnlyFailedAndHeldChildren() {
+    @Test fun cachedQueueStateControlsRestorePreflight() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            val store = WorkStore()
+            val q = queue(true, "child").put("id", "q").put("state", "running")
+            assertFalse(store.canResumeRestoredQueue(dir, "q"))
+            assertFalse(store.canResumeRestoredQueue(dir, "../q"))
+            store.save(dir, q)
+            assertEquals(true, store.canResumeRestoredQueue(dir, "q"))
+            store.save(dir, q.put("kind", "job"))
+            assertFalse(store.canResumeRestoredQueue(dir, "q"))
+            store.save(dir, q.put("kind", "queue").put("state", "stopped"))
+            assertFalse(store.canResumeRestoredQueue(dir, "q"))
+            assertFalse(WorkStore().canResumeRestoredQueue(dir, "q"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun stoppedRestoredQueuePreservesOnlyTheConfirmedStart() {
+        val queue = Queue(queue(true, "first", "second").put("state", "running"))
+        val seen = mutableListOf<String>()
+        val result = queue.start {
+            seen += it
+            queue.saved!!.put("state", "stopped")
+            mapOf("ok" to true, "started" to true)
+        }
+        assertEquals(listOf("first"), seen)
+        assertEquals(mapOf("ok" to true, "started" to 1, "individualResume" to true), result)
+        assertEquals("stopped", queue.saved!!.optString("state"))
+        assertEquals("INVALID_STATE", queue.start { error("stopped queue resumed") }["code"])
+    }
+
+    @Test fun partialReceiptRetainsOnlyRefusedAndHeldChildren() {
         val queue = Queue(queue(true, "first", "held", "refused", "threw"))
         val seen = mutableListOf<String>()
         val first = queue.start {
@@ -69,14 +105,77 @@ class BackupQueueStartTest {
             }
         }
         assertEquals(listOf("first", "held", "refused", "threw"), seen)
-        assertEquals(mapOf("ok" to true, "started" to 1, "pending" to true), first)
+        assertEquals(mapOf("ok" to true, "started" to 1, "pending" to true, "individualResume" to true), first)
         queue.saved!!.getJSONArray("entries").put(entry("added-after-release"))
         seen.clear()
         val retry = queue.start { seen += it; mapOf("ok" to true, "started" to true) }
-        assertEquals(listOf("held", "refused", "threw"), seen)
-        assertEquals(3, retry["started"])
+        assertEquals(listOf("held", "refused"), seen)
+        assertEquals(2, retry["started"])
+        assertNull(retry["individualResume"])
         assertNull(retry["pending"])
         assertEquals(0, queue.start { error("already started") }["started"])
+    }
+
+    @Test fun anAppliedResumeWithALostReplyCannotOverrideALaterPause() {
+        for (code in listOf("INTERNAL", "THROW", "TIMEOUT", "", "MALFORMED")) {
+            var disk = queue(true, "one").toString()
+            var calls = 0
+            var paused = true
+            fun start() = PlaylistQueue.startAllWith(Any(), { JSONObject(disk) }, { disk = it.toString() }, canResume = { true }) {
+                calls++
+                paused = false
+                when (code) {
+                    "THROW" -> throw IOException("Lost reply")
+                    "MALFORMED" -> emptyMap()
+                    else -> mapOf("ok" to false, "code" to code)
+                }
+            }
+            val first = start()
+            assertFalse(paused)
+            paused = true
+            val second = start()
+            assertEquals(code, 1, calls)
+            assertEquals(true, paused)
+            assertEquals(mapOf("ok" to true, "started" to 0, "individualResume" to true), first)
+            assertNull(second["pending"])
+        }
+    }
+
+    @Test fun confirmedRefusalsKeepTheChildAvailableForRetry() {
+        for (code in listOf("STORAGE_UNAVAILABLE", "PERMISSION", "INVALID_STATE", "ENGINE_UNAVAILABLE", "NOT_INITIALIZED", "BUSY")) {
+            val queue = Queue(queue(true, "child"))
+            val result = queue.start { mapOf("ok" to false, "code" to code) }
+            assertEquals(code, true, result["pending"])
+            assertNull(result["individualResume"])
+            assertEquals(1, queue.start { mapOf("ok" to true, "started" to true) }["started"])
+        }
+    }
+
+    @Test fun recoveryRefusesOnlyRestoresIncludingLegacyEntries() {
+        for (kind in listOf("plain", "batch", "held", "released", "legacy")) {
+            val q = queue(kind in setOf("batch", "held"), "a").put("id", "q")
+            if (kind == "batch") q.put("batch", true)
+            if (kind == "released") q.put("backupReleased", true)
+            if (kind == "legacy") q.getJSONArray("entries").getJSONObject(0).put("id", "restore-0")
+            val dir = kotlin.io.path.createTempDirectory().toFile()
+            try {
+                WorkStore().save(dir, q)
+                File(dir, "q.json").writeText("{")
+                val store = WorkStore()
+                store.save(dir, store.load(dir, "q")!!)
+                val fresh = WorkStore()
+                val guarded = kind !in setOf("plain", "batch")
+                assertEquals(kind, guarded, fresh.requiresIndividualResume(dir, "q"))
+                var calls = 0
+                val result = PlaylistQueue.startAllWith(
+                    Any(), { fresh.load(dir, "q") }, { fresh.save(dir, it) }, recovered = { true }, canResume = { fresh.canResumeRestoredQueue(dir, "q") },
+                ) { calls++; mapOf("ok" to true) }
+                assertEquals(kind, if (guarded) 0 else 1, calls)
+                assertEquals(kind, !guarded, result["ok"])
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
     }
 
     @Test fun retryReservesItsChildrenBeforeResumeAndNeverReplaysAnUnconfirmedAttempt() {
@@ -84,7 +183,7 @@ class BackupQueueStartTest {
         var fail = false
         fun start(resume: () -> Map<String, Any?>) = PlaylistQueue.startAllWith(
             Any(), { JSONObject(disk) }, { disk = it.toString() },
-            saveProgress = { if (!fail) disk = it.toString(); !fail },
+            saveProgress = { if (!fail) disk = it.toString(); !fail }, canResume = { true },
         ) { resume() }
 
         assertEquals(true, start { mapOf("ok" to true, "held" to true) }["pending"])
@@ -92,14 +191,14 @@ class BackupQueueStartTest {
         assertEquals(1, start { mapOf("ok" to true, "started" to true) }["started"])
         // Only the pre-resume write survived. A subsequent pause must win.
         fail = false
-        assertEquals(mapOf("ok" to true, "started" to 0), start { error("stale retry") })
+        assertEquals(mapOf("ok" to true, "started" to 0, "individualResume" to true), start { error("stale retry") })
         assertFalse(JSONObject(disk).getJSONArray("entries").getJSONObject(0).optBoolean("backupStartPending"))
     }
 
     @Test fun oldPendingEntryWithoutAConfirmedOutcomeNeverAuthorizesResume() {
         val saved = queue(false, "old").put("backupReleased", true)
         saved.getJSONArray("entries").getJSONObject(0).put("backupStartPending", true)
-        assertEquals(mapOf("ok" to true, "started" to 0), Queue(saved).start { error("unknown outcome") })
+        assertEquals(mapOf("ok" to true, "started" to 0, "individualResume" to true), Queue(saved).start { error("unknown outcome") })
     }
 
     @Test fun noOpAndMissingChildrenSettleWithoutStartCredit() {
@@ -149,7 +248,7 @@ class BackupQueueStartTest {
             getJSONArray("entries").getJSONObject(0).put("result", "adding").remove("downloadId")
         }
         fun start(recover: (JSONObject) -> Boolean, resume: (PlaylistQueue.ResumeTarget) -> Map<String, Any?>) =
-            PlaylistQueue.startAllWith(Any(), { JSONObject(saved.toString()) }, { saved = it }, recover = recover, resume = resume)
+            PlaylistQueue.startAllWith(Any(), { JSONObject(saved.toString()) }, { saved = it }, recover = recover, canResume = { true }, resume = resume)
         assertEquals("BUSY", start({ false }) { error("can't verify ownership") }["code"])
         assertEquals(true, saved.optBoolean("paused"))
         val result = start(recover = {
