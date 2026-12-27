@@ -418,6 +418,15 @@ export interface TakeOverStart {
  */
 export type ResumeResult = EngineResult<{ held?: boolean; forOthers?: boolean }>;
 
+/** A restored torrent reports `started` when this call admits its restored instance. */
+export type RestoredTorrentResumeResult = EngineResult<{ held?: boolean; forOthers?: boolean; started?: true }>;
+
+/** The number admitted and whether a restored queue still has retryable work. */
+export type VideoQueueStartAllResult = EngineResult<{ started: number; downloadsHeld?: number; pending?: boolean; individualResume?: boolean }>;
+
+/** A link resume reports `started` only when it admits the download or releases its initial pause. */
+export type DownloadResumeResult = EngineResult<{ held?: boolean; forOthers?: boolean; started?: true }>;
+
 /**
  * Resume all: `count` started, `held` were kept paused as Storage full for room (not in `count`), `heldForOthers` of
  * those only because of the transfers already writing.
@@ -610,6 +619,10 @@ export interface Snapshot {
   heldBytes?: number;
   /** Protected sources cannot export tracker addresses or reuse external recovery links. */
   privateDiscovery?: boolean;
+  /** True when the live handle can determine privacy, including a known restriction. Absent on older engines. */
+  metadataKnown?: boolean;
+  /** Internal per-addition identity, unavailable when its provenance is unknown. Never export it. */
+  backupInstanceId?: string | null;
   /** Seconds a magnet has been looking for its metadata; null once it has it. */
   resolvingSecs: number | null;
   /** Seconds a torrent with metadata has waited with no peer and no byte; null otherwise. */
@@ -765,6 +778,8 @@ export interface Detail {
 }
 
 export interface AddTorrentOptions {
+  /** Claim a new paused magnet without changing an existing torrent. A supplied folder is the actual torrent directory. */
+  restoreFromBackup?: true;
   /** Restore only this deferred row. A changed file or missing row must fail. */
   repairInfoHash?: string;
   onlyFiles?: number[] | null;
@@ -953,6 +968,8 @@ export interface ExistingFile {
 export type ExistingAnswer = 'keep' | 'again' | 'continue' | 'start_over';
 
 export interface DownloadSnapshot {
+  /** Private-origin downloads stay out of backups even when stats are off. */
+  privateTab?: boolean;
   id: string;
   /** Opaque identity of this lifetime of the transfer, carried through a removal confirmation. */
   transferInstance?: string;
@@ -960,6 +977,8 @@ export interface DownloadSnapshot {
   existing?: ExistingFile | null;
   /** Scheme, host and path only. Never a user name, password or query. A secret link shows its host only. */
   urlDisplay: string;
+  /** True when the display address is the whole public link and can be checked for backup. */
+  backupLinkWhole?: boolean;
   /** The link is private to the user's debrid account: never copy, show or save it. Absent means false. */
   secretLink?: boolean;
   /** The debrid job that owns this download. Absent or null for an ordinary download. */
@@ -978,6 +997,8 @@ export interface DownloadSnapshot {
   allowedAnyway?: boolean;
   /** The page a browser download was found on, or null. Saved without the query keys that look like a secret. */
   pageUrl?: string | null;
+  /** True when the page address is still whole. Older download records do not have this proof. */
+  backupPageWhole?: boolean;
   /** The mark the add carried (`DownloadOptions.origin`), or null. */
   origin?: string | null;
   /** Started from a video-site read (see handbook/engine-boundary.md). Absent or false on downloads from before the field. */
@@ -1264,6 +1285,8 @@ export interface StreamVariant {
   audio: 'muxed' | 'separate' | 'none';
   /** Original HLS track IDs for this quality. Omitted when all tracks are shared. */
   audioTrackIds?: string[];
+  /** Present only when embedded and external audio share a group. */
+  mixedAudio?: { defaultId: string | null };
 }
 
 export interface StreamAudioTrack {
@@ -1306,6 +1329,8 @@ export interface DownloadConflict {
 }
 
 export interface DownloadOptions {
+  /** Add a fresh paused download without refreshing an existing row. */
+  restoreFromBackup?: true;
   /** Only the interactive quality sheet requests alternate HLS playlist probes. */
   listStreamQualities?: boolean;
   /** Only for stream probes from an ordinary browser tab. Kotlin consumes this before JNI. */
@@ -1393,6 +1418,8 @@ export interface DownloadOptions {
   stats?: StatsTag;
   /** Save an HLS or DASH stream. The link is the playlist. */
   stream?: StreamSelection;
+  /** Refresh only. Confirm the waiting HLS selection without replacing its saved IDs. */
+  confirmedStream?: StreamSelection;
   /**
    * A video file and an audio file from a video site, joined at the end. The link passed to
    * `addDownload` is the video file's. `size` is set only when the site states it exactly. Not with `stream`.
@@ -1595,6 +1622,17 @@ export interface NewsState {
   channelBlocked: boolean;
 }
 
+export interface TorrentAddResult {
+  id: string;
+  infoHash: string;
+  /** Opaque identity captured from the fresh row before publication. */
+  backupInstanceId?: string;
+  repaired?: true;
+  needsChoice?: 'files_foreign';
+  holdReason?: 'longer';
+  existing?: ExistingFiles;
+}
+
 /** The native engine API. Every method resolves a Result envelope. */
 export interface MaglevEngineApi {
   // Engine
@@ -1611,7 +1649,7 @@ export interface MaglevEngineApi {
    * `needsChoice: 'files_foreign'` when the torrent's folder holds its files from an earlier install: nothing was opened
    * or created, and the torrent waits in Needs your choice.
    */
-  addTorrent(source: string, options: AddTorrentOptions): Promise<EngineResult<{ id: string; infoHash: string; repaired?: true; needsChoice?: 'files_foreign'; holdReason?: 'longer'; existing?: ExistingFiles }>>;
+  addTorrent(source: string, options: AddTorrentOptions): Promise<EngineResult<TorrentAddResult>>;
   listTorrents(): Promise<
     EngineResult<{ torrents: Snapshot[]; downloads?: DownloadSnapshot[]; debridJobs?: DebridJob[]; debridAccounts?: DebridAccountState[] }>
   >;
@@ -1621,6 +1659,10 @@ export interface MaglevEngineApi {
   /** Resume and exempt this torrent from the rule pauses until it finishes, is removed or is paused. */
   resumeAnyway(id: string): Promise<ResumeResult>;
   recheck(id: string): Promise<EngineResult>;
+  /** Available only with a native engine that issues matching fresh-add receipts. */
+  backupStartPauseEpoch?(): number | undefined;
+  resumeRestoredTorrent?(id: string, backupInstanceId: string, pausesBefore?: number): Promise<RestoredTorrentResumeResult>;
+  recheckRestoredTorrent?(id: string, backupInstanceId: string): Promise<EngineResult>;
   pauseAll(): Promise<EngineResult>;
   resumeAll(): Promise<ResumeAllResult>;
   /**
@@ -1840,7 +1882,7 @@ export interface MaglevEngineApi {
   probeUrl(url: string, options: DownloadOptions, timeoutMs: number): Promise<EngineResult<UrlProbe>>;
   /** Errors: STREAM_PROTECTED, STREAM_LIVE, STREAM_UNSUPPORTED, plus the probeUrl ones. */
   probeStream(url: string, options: DownloadOptions, timeoutMs: number): Promise<EngineResult<StreamProbe>>;
-  addDownload(url: string, options: DownloadOptions): Promise<EngineResult<{ id: string }>>;
+  addDownload(url: string, options: DownloadOptions): Promise<EngineResult<{ id: string; transferInstance?: string }>>;
   /**
    * Reads the player page of a found stream once, with the one `userAgent` given (at least a 10 s read), and returns a
    * link whose path equals `foundUrl`'s from the page or a script it packs. `url` is the fresh link; `userAgent`
@@ -1921,10 +1963,10 @@ export interface MaglevEngineApi {
   /** Stop adding: the entry being read is killed and every entry left ends as `stopped`. */
   videoQueueStop(id: string): Promise<EngineResult<{}>>;
   /**
-   * "Start all" for a queue that was started with `paused`: later adds are no longer held, and every download the queue
-   * already added is resumed. `started` counts the resumes that took. Harmless on a queue that wasn't held or is gone.
+   * Releases a restored queue. Only `pending` authorizes retry after success. Other children can still need
+   * `individualResume` in Transfers. A recovered queue returns INVALID_STATE and must be resumed individually.
    */
-  videoQueueStartAll(id: string): Promise<EngineResult<{ started: number }>>;
+  videoQueueStartAll(id: string, pausesBefore?: number): Promise<VideoQueueStartAllResult>;
   /** Every playlist queue and background video job that still has something to show. */
   videoWorkList(): Promise<EngineResult<{ queues: VideoQueue[]; jobs: VideoJob[]; held?: boolean }>>;
   /** Forgets a finished queue or a failed job. A running queue or a waiting job answers `INVALID_STATE`. */
@@ -1984,9 +2026,11 @@ export interface MaglevEngineApi {
   /** Downloads the newest yt-dlp. `failed` is a normal answer (no network), not an error. */
   videoSitesUpdate(): Promise<EngineResult<{ status: 'updated' | 'current' | 'failed'; version: string | null; failure?: 'error' | 'timeout' | 'blocked' | null }>>;
   pauseDownload(id: string): Promise<EngineResult>;
-  resumeDownload(id: string): Promise<ResumeResult>;
+  resumeDownload(id: string): Promise<DownloadResumeResult>;
+  /** A retry belongs to the download originally added by restore. */
+  resumeRestoredDownload?(id: string, transferInstance: string, pausesBefore?: number): Promise<DownloadResumeResult>;
   /** The same for a link download. */
-  resumeDownloadAnyway(id: string): Promise<ResumeResult>;
+  resumeDownloadAnyway(id: string): Promise<DownloadResumeResult>;
   /** Answers a download that waits on a file already in its folder (`DownloadSnapshot.existing`). */
   resolveExistingDownload(id: string, action: ExistingAnswer): Promise<EngineResult>;
   /** After FILE_CHANGED this restarts from zero. `held` (and `forOthers`) as for `resumeDownload`: no room, kept as Storage full. */
@@ -2109,6 +2153,8 @@ export interface UpdateCheck {
 }
 export interface UpdateNetwork {
   connected: boolean;
+  /** True for Wi-Fi or Ethernet, independent of whether the link is metered. */
+  wifiOrEthernet: boolean;
   metered: boolean;
   vpn: boolean;
 }

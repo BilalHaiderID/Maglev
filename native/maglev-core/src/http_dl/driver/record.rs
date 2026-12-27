@@ -29,6 +29,9 @@ pub(super) struct LegacyRecovery {
 pub struct DlRecord {
     pub id: String,
     pub transfer_instance: Option<String>,
+    /// Only a paused backup addition can authorize a group release.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub backup_start_armed: bool,
     /// Identifies the newly inserted record even before its first durable save.
     #[serde(skip)]
     pub instance_candidate: Option<String>,
@@ -107,6 +110,8 @@ pub struct DlRecord {
     /// whole; on disk a secret-looking query is cut off (`persisted`). Records from before this field load as None.
     #[serde(default)]
     pub page_url: Option<String>,
+    /// Evidence that the page supplied at add is still whole. Older records cannot establish this.
+    pub backup_page_whole: bool,
     /// Started from a video-site read, so the app may read `page_url` again for a fresh link on any site, not only a
     /// listed one. Downloads the browser found, plain links and records from before this field are false.
     #[serde(default)]
@@ -125,6 +130,10 @@ pub struct DlRecord {
     pub stats: Option<StatsTag>,
     /// Set for an HLS or DASH download: ids and counts, nothing secret.
     pub stream: Option<StreamRec>,
+    /// Old HLS order numbers do not bind the bytes to a rendition. Recheck
+    /// recovered parts whenever a new playlist is resolved, even after restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verify_stream_prefix: bool,
     /// All bytes of a stream with separate video and audio parts (or a single file waiting for audio extraction or an
     /// MP4 rewrap) are in.
     pub mux_needed: bool,
@@ -257,6 +266,7 @@ impl Default for DlRecord {
         DlRecord {
             id: String::new(),
             transfer_instance: None,
+            backup_start_armed: false,
             instance_candidate: None,
             url: String::new(),
             final_url: None,
@@ -295,12 +305,14 @@ impl Default for DlRecord {
             allow_lan: false,
             lan_pinned: Vec::new(),
             page_url: None,
+            backup_page_whole: false,
             from_read: false,
             photo_suffix: false,
             origin: None,
             sound: None,
             stats: None,
             stream: None,
+            verify_stream_prefix: false,
             mux_needed: false,
             remux_to_mp4: false,
             ts_fallback: None,

@@ -437,6 +437,9 @@ pub struct AddResult {
     pub repaired: bool,
     pub id: String,
     pub info_hash: String,
+    /// Identity captured under the fresh add's claim, never read back by hash after publication.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_instance_id: Option<String>,
     /// `files_foreign` when the torrent's folder holds its files from an earlier install: it waits for the
     /// user's folder choice and nothing was added to the session. Missing otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1415,8 +1418,14 @@ impl MaglevEngine {
     }
 
     pub fn add_download(&self, url: &str, options_json: &str) -> Result<AddedDownload, EngineError> {
-        // Interactive adds must surface even a waiting link for an explicit decision.
-        if serde_json::from_str::<serde_json::Value>(options_json).is_ok_and(|o| o["duplicate_action"].is_string()) {
+        // Checked adds surface a decision. Backup adds and restored queues leave the existing link alone.
+        if serde_json::from_str::<serde_json::Value>(options_json)
+            .is_ok_and(|o| {
+                o["duplicate_action"].is_string()
+                    || o["restore_from_backup"] == true
+                    || o["skip_waiting_link_refresh"] == true
+            })
+        {
             return self.downloads.add(url, options_json);
         }
         match self.downloads.add(url, options_json) {
@@ -1435,11 +1444,21 @@ impl MaglevEngine {
         self.run(Duration::from_secs(15), self.downloads.allow_lan_host(id))?
     }
 
+    pub fn pause_download_by_hand(&self, id: &str) -> Result<(), EngineError> {
+        self.downloads.pause_by_hand(id)
+    }
+
+    pub fn resume_restored_download(
+        &self, id: &str, instance: &str,
+    ) -> Result<crate::http_dl::rules::ResumeReceipt, EngineError> {
+        self.downloads.resume_restored(id, instance)
+    }
+
     pub fn pause_download(&self, id: &str) -> Result<(), EngineError> {
         self.downloads.pause(id)
     }
 
-    pub fn resume_download(&self, id: &str) -> Result<control::Admitted, EngineError> {
+    pub fn resume_download(&self, id: &str) -> Result<crate::http_dl::rules::ResumeReceipt, EngineError> {
         self.downloads.resume(id)
     }
 

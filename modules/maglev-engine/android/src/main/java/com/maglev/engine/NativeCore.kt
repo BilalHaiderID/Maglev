@@ -100,6 +100,7 @@ object NativeCore {
     @JvmStatic external fun nativeNewsAck(keysJson: String): String
     @JvmStatic external fun nativeGetDetail(id: String): String
     @JvmStatic external fun nativePause(id: String): String
+    @JvmStatic external fun nativePauseByHand(id: String): String
     @JvmStatic external fun nativeResume(id: String): String
     @JvmStatic external fun nativeResumeAnyway(id: String): String
     /** Default SAF free bytes (-3 retains the last reading) and all measured one-off staging roots. */
@@ -108,6 +109,8 @@ object NativeCore {
     @JvmStatic external fun nativeSetRetrying(idsJson: String): String
     /** [user]: the Recheck the user tapped (it answers missing files); false for Maglev's own check. */
     @JvmStatic external fun nativeRecheck(id: String, user: Boolean): String
+    @JvmStatic external fun nativeResumeRestoredTorrent(id: String, instance: String, stagingFreedAtStop: Boolean): String
+    @JvmStatic external fun nativeRecheckRestoredTorrent(id: String, instance: String): String
     @JvmStatic external fun nativeDeleteInstance(id: String, deleteFiles: Boolean, transferInstance: String, onlyUnfinished: Boolean): String
     @JvmStatic external fun nativeSetIncludedFiles(id: String, indicesJson: String): String
     @JvmStatic external fun nativeSetFilePriorities(id: String, json: String): String
@@ -146,6 +149,8 @@ object NativeCore {
     @JvmStatic external fun nativeDownloadConflict(url: String, optionsJson: String): String
     @JvmStatic external fun nativeAddDownload(url: String, optionsJson: String): String
     @JvmStatic external fun nativePauseDownload(id: String): String
+    @JvmStatic external fun nativePauseDownloadByHand(id: String): String
+    @JvmStatic external fun nativeResumeRestoredDownload(id: String, instance: String): String
     @JvmStatic external fun nativeResumeDownload(id: String): String
     @JvmStatic external fun nativeResumeDownloadAnyway(id: String): String
     @JvmStatic external fun nativeResolveExistingDownload(id: String, action: String): String

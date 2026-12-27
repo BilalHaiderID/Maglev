@@ -36,6 +36,33 @@ fn membership_busy() -> EngineError {
     EngineError::new(ErrorCode::Unsupported, "This torrent is changing. Try again in a moment.")
 }
 
+fn matches_restore_instance(row: Option<&TorrentMeta>, expected: &str) -> bool {
+    expected.len() == 32
+        && expected.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && row.filter(|row| row.backup_actions_armed).and_then(|row| row.backup_instance_id.as_deref()) == Some(expected)
+}
+
+/// The restored resume reports only changes made for the matching row.
+#[derive(Debug, serde::Serialize)]
+pub struct TorrentResumeReceipt {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    for_others: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    started: bool,
+}
+
+impl TorrentResumeReceipt {
+    fn new(admission: Admitted, started: bool) -> Self {
+        Self { held: admission.held, for_others: admission.for_others, started }
+    }
+
+    fn admission(self) -> Admitted {
+        Admitted { held: self.held, for_others: self.for_others }
+    }
+}
+
 impl MaglevEngine {
     // ---- user actions ---------------------------------------------------------------------------
 
@@ -58,7 +85,15 @@ impl MaglevEngine {
         self.run(OP_TIMEOUT, self.pause_async(id))?
     }
 
+    pub fn pause_by_hand(&self, id: &str) -> Result<(), EngineError> {
+        self.run(OP_TIMEOUT, self.pause_with(id, true))?
+    }
+
     pub(super) async fn pause_async(&self, id: &str) -> Result<(), EngineError> {
+        self.pause_with(id, false).await
+    }
+
+    async fn pause_with(&self, id: &str, by_hand: bool) -> Result<(), EngineError> {
         let (id, hash) = Self::parse_id(id)?;
         // A detached Recheck still has a metadata row where Pause all can
         // record the user's decision for the replacement (or its next retry).
@@ -71,7 +106,12 @@ impl MaglevEngine {
                     meta.insert(&id, default_meta(hh, now_secs()));
                 }
             }
-            let found = meta.update(&id, Self::mark_user_paused).is_some();
+            let found = meta.update(&id, |row| {
+                if by_hand {
+                    row.backup_actions_armed = false;
+                }
+                Self::mark_user_paused(row);
+            }).is_some();
             if !found {
                 return Err(EngineError::not_found());
             }
@@ -87,13 +127,23 @@ impl MaglevEngine {
     }
 
     pub fn resume(self: &Arc<Self>, id: &str) -> Result<Admitted, EngineError> {
-        self.resume_with(id, false)
+        self.resume_with(id, false, None, false).map(TorrentResumeReceipt::admission)
+    }
+
+    /// Admit the exact torrent added by this backup restore.
+    pub fn resume_restored(
+        self: &Arc<Self>,
+        id: &str,
+        instance: &str,
+        staging_freed_at_stop: bool,
+    ) -> Result<TorrentResumeReceipt, EngineError> {
+        self.resume_with(id, false, Some(instance), staging_freed_at_stop)
     }
 
     /// "Resume anyway": resume, and exempt the torrent from the rule tags until it finishes,
     /// is removed or the user pauses it.
     pub fn resume_anyway(self: &Arc<Self>, id: &str) -> Result<Admitted, EngineError> {
-        self.resume_with(id, true)
+        self.resume_with(id, true, None, false).map(TorrentResumeReceipt::admission)
     }
 
     // Serialize deferred actions with each other and runtime shutdown. The peer lookup
@@ -193,9 +243,28 @@ impl MaglevEngine {
         Ok(())
     }
 
-    fn resume_with(self: &Arc<Self>, id: &str, allow: bool) -> Result<Admitted, EngineError> {
+    fn resume_with(
+        self: &Arc<Self>,
+        id: &str,
+        allow: bool,
+        instance: Option<&str>,
+        staging_freed_at_stop: bool,
+    ) -> Result<TorrentResumeReceipt, EngineError> {
         let (id, hash) = Self::parse_id(id)?;
-        if self.session.is_restore_deferred(&id) {
+        if let Some((rechecking, _)) = self.session.deferred_status(&id) {
+            if let Some(instance) = instance {
+                // Recheck detaches the handle before replacing it. The same armed
+                // receipt can try again once the replacement is ready.
+                if rechecking {
+                    let meta = self.meta.lock();
+                    if matches_restore_instance(meta.get(&id), instance)
+                        && !super::add::AdmissionGuard::is_removing(self, &id)
+                    {
+                        return Err(membership_busy());
+                    }
+                }
+                return Err(EngineError::not_found());
+            }
             self.retry_saved(&id, hash, None)?;
         }
         self.reject_if_moving(&id)?;
@@ -204,8 +273,29 @@ impl MaglevEngine {
         // so the planner cannot put the old disk error back between those steps.
         let resume_lock = self.run(OP_TIMEOUT, self.tick_lock.lock())?;
         self.reject_if_moving(&id)?;
-        if self.meta.lock().get(&id).is_some_and(|row| row.host_ticket.is_some()) {
-            return Err(membership_busy());
+        let restored = {
+            let meta = self.meta.lock();
+            let row = meta.get(&id);
+            if instance.is_some_and(|instance| {
+                !matches_restore_instance(row, instance)
+                    || super::add::AdmissionGuard::is_removing(self, &id)
+            }) {
+                return Err(EngineError::not_found());
+            }
+            if row.is_some_and(|row| row.host_ticket.is_some()) {
+                return Err(membership_busy());
+            }
+            if instance.is_some() {
+                // Removal reserves the same hash while holding the metadata lock.
+                Some(super::add::AdmissionGuard::new(self, &id))
+            } else {
+                None
+            }
+        };
+        // Only Kotlin can verify that a finished torrent's staged files were moved to its
+        // destination. Even then, the exact-instance check must happen before settling it.
+        if staging_freed_at_stop {
+            return Ok(TorrentResumeReceipt::new(Admitted::GO, false));
         }
         let h = self.find(hash);
         // A health tag keeps a torrent stopped. Resume does not override it, except a
@@ -279,12 +369,12 @@ impl MaglevEngine {
             // A failed re-add gives us no way to measure the remaining bytes.
             // Keep the refusal intact, including on Resume anyway.
             None if self.meta.lock().get(&id).is_some_and(|m| m.health.as_deref() == Some(HEALTH_STORAGE_FULL)) => {
-                return Ok(Admitted { held: true, for_others: false });
+                return Ok(TorrentResumeReceipt::new(Admitted { held: true, for_others: false }, false));
             }
             // A pending magnet can be queued before its metadata arrives.
             None => Admitted::GO,
         };
-        {
+        let (outcome, stopped_when_done) = {
             let mut meta = self.meta.lock();
             if let Some(hh) = &h {
                 if !meta.contains(&id) {
@@ -296,57 +386,89 @@ impl MaglevEngine {
                 (Some(hh), Some(s)) => real_finished(hh, s),
                 _ => false,
             };
-            let found = meta
-                .update(&id, |m| {
+            meta.update(&id, |m| {
+                if let Some(expected) = instance {
+                    if !matches_restore_instance(Some(m), expected) {
+                        return Err(EngineError::not_found());
+                    }
+                } else {
+                    m.backup_actions_armed = false;
+                }
+                // The lookup can publish its handle and clear pending after this resume took
+                // its handle snapshot. Retry with the published handle and its storage check.
+                if instance.is_some() && h.is_none() && m.pending.is_none() {
+                    return Err(membership_busy());
+                }
+                // "Stop when done" on a finished torrent: Resume has nothing left to download, and sharing is
+                // what the user turned off. It stays the finished stop (COMPLETED), and nothing is waived, so
+                // turning the switch off later still lets a Resume share.
+                if finished_now && stops_when_done(m.stop_when_done, stop_globally) {
                     m.last_error = None;
                     m.user_gen = m.user_gen.wrapping_add(1);
-                    // "Stop when done" on a finished torrent: Resume has nothing left to download, and sharing is
-                    // what the user turned off. It stays the finished stop (COMPLETED), and nothing is waived, so
-                    // turning the switch off later still lets a Resume share.
-                    if finished_now && stops_when_done(m.stop_when_done, stop_globally) {
-                        m.paused_by = Some(PAUSED_BY_SEED_LIMIT.to_string());
-                        m.queued = false;
-                        return;
+                    m.paused_by = Some(PAUSED_BY_SEED_LIMIT.to_string());
+                    m.queued = false;
+                    return Ok((TorrentResumeReceipt::new(Admitted::GO, false), true));
+                }
+                // Rule pauses and slot waits already belong to the planner. Credit a new start only
+                // when this action releases a manual or storage hold, or restarts a failed transfer.
+                if instance.is_some() {
+                    let can_start = h.as_ref().map_or(m.pending.is_some(), |hh| !nothing_selected(hh));
+                    let needs_start = matches!(m.paused_by.as_deref(), Some(PAUSED_BY_USER | PAUSED_BY_SEED_LIMIT))
+                        || m.health.as_deref() == Some(HEALTH_STORAGE_FULL)
+                        || m.last_error.is_some()
+                        || stats.as_ref().is_some_and(|s| rq_state(s) == RqState::Error);
+                    if !can_start || !needs_start {
+                        return Ok((TorrentResumeReceipt::new(Admitted::GO, false), false));
                     }
-                    if allow {
-                        m.allowed_anyway = true;
-                        m.allowed_anyway_seeding = finished_now;
+                }
+                m.last_error = None;
+                m.user_gen = m.user_gen.wrapping_add(1);
+                if allow {
+                    m.allowed_anyway = true;
+                    m.allowed_anyway_seeding = finished_now;
+                }
+                if room.held {
+                    hold_for_room(m);
+                    return Ok((TorrentResumeReceipt::new(room, false), false));
+                }
+                if m.health.as_deref() == Some(HEALTH_STORAGE_FULL) {
+                    m.health = None;
+                }
+                // The waiver is for sharing past a limit; a torrent with something left to download has not
+                // reached one, so its limits stay in force for when it finishes. The same `seed_limit` tag is
+                // also "Stop when done", which stops a torrent at its finish whatever it has shared, and the code
+                // cannot tell the two stops apart: the waiver applies only if the ratio or time limit in
+                // Settings is reached at the moment of Resume.
+                if m.paused_by.as_deref() == Some(PAUSED_BY_SEED_LIMIT) && finished_now {
+                    let (progress, up_now) = stats.as_ref().map(|s| (s.progress_bytes, s.uploaded_bytes)).unwrap_or((0, 0));
+                    let (uploaded, _, _) = uploaded_total(m.uploaded_base, m.last_uploaded_seen, up_now);
+                    let ratio = if progress == 0 { 0.0 } else { uploaded as f64 / progress as f64 };
+                    if ratio_or_time_limit_reached(ratio, (m.seeding_ms / 1000) as i64, &sched) {
+                        m.limits_waived = true;
                     }
-                    if room.held {
-                        hold_for_room(m);
-                        return;
-                    }
-                    if m.health.as_deref() == Some(HEALTH_STORAGE_FULL) {
-                        m.health = None;
-                    }
-                    // The waiver is for sharing past a limit; a torrent with something left to download has not
-                    // reached one, so its limits stay in force for when it finishes. The same `seed_limit` tag is
-                    // also "Stop when done", which stops a torrent at its finish whatever it has shared, and the code
-                    // cannot tell the two stops apart: the waiver applies only if the ratio or time limit in
-                    // Settings is reached at the moment of Resume.
-                    if m.paused_by.as_deref() == Some(PAUSED_BY_SEED_LIMIT) && finished_now {
-                        let (progress, up_now) = stats.as_ref().map(|s| (s.progress_bytes, s.uploaded_bytes)).unwrap_or((0, 0));
-                        let (uploaded, _, _) = uploaded_total(m.uploaded_base, m.last_uploaded_seen, up_now);
-                        let ratio = if progress == 0 { 0.0 } else { uploaded as f64 / progress as f64 };
-                        if ratio_or_time_limit_reached(ratio, (m.seeding_ms / 1000) as i64, &sched) {
-                            m.limits_waived = true;
-                        }
-                    }
-                    m.paused_by = None;
-                    // A magnet still waiting for its info gets its ten minutes again, here and not below: a tick in
-                    // between would find the old clock run out.
-                    if m.pending.is_some() {
-                        m.resolving_since_ms = Some(now_ms());
-                    }
-                    // Released into the queue; the planner decides whether it starts now.
-                    m.queued = true;
-                })
-                .is_some();
-            if !found {
-                return Err(EngineError::not_found());
-            }
-        }
+                }
+                m.paused_by = None;
+                // A magnet still waiting for its info gets its ten minutes again, here and not below: a tick in
+                // between would find the old clock run out.
+                if m.pending.is_some() {
+                    m.resolving_since_ms = Some(now_ms());
+                }
+                // Released into the queue; the planner decides whether it starts now.
+                m.queued = true;
+                Ok((TorrentResumeReceipt::new(Admitted::GO, instance.is_some()), false))
+            })
+            .ok_or_else(EngineError::not_found)??
+        };
         drop(admission);
+        if instance.is_some() && !outcome.started && !outcome.held {
+            if stopped_when_done {
+                self.save_meta();
+                drop(restored);
+                drop(resume_lock);
+                let _ = self.run(OP_TIMEOUT, self.tick_soon());
+            }
+            return Ok(outcome);
+        }
         self.save_meta();
         if room.held {
             // Held, not started: no restart, nothing written. Kotlin's free-space poll clears the tag once the room is
@@ -355,8 +477,9 @@ impl MaglevEngine {
             if let Some(hh) = &h {
                 self.run(OP_TIMEOUT, self.ensure_paused(hh))?;
             }
+            drop(restored);
             let _ = self.run(OP_TIMEOUT, self.tick_soon());
-            return Ok(room);
+            return Ok(TorrentResumeReceipt::new(room, false));
         }
         if let Some(h) = h {
             self.run(OP_TIMEOUT, async {
@@ -371,16 +494,22 @@ impl MaglevEngine {
                 }
                 Ok(())
             })??;
+            drop(restored);
             // tick_soon takes the tick lock itself.
             drop(resume_lock);
-            self.run(OP_TIMEOUT, self.tick_soon())?;
+            let tick = self.run(OP_TIMEOUT, self.tick_soon());
+            // Once a restored row is in the queue, a delayed pass cannot undo its admission.
+            // The periodic pass can pick it up if this pass timed out.
+            if instance.is_none() {
+                tick?;
+            }
         } else {
             // A magnet whose lookup stopped while the user had it paused, or failed, starts it now. One that still runs
             // goes on.
             self.restart_lookup(&id);
             self.save_meta();
         }
-        Ok(Admitted::GO)
+        Ok(outcome)
     }
 
     /// Resume admission for a torrent (`rules::resume_room`): the bytes its included files still need, plus what the
@@ -582,6 +711,16 @@ impl MaglevEngine {
         Ok(())
     }
 
+    /// Recheck only the torrent identified by the add receipt, with no deferred repair fallback.
+    pub fn recheck_restored(&self, id: &str, instance: &str) -> Result<(), EngineError> {
+        let (id, hash) = Self::parse_id(id)?;
+        self.reject_if_moving(&id)?;
+        let h = self.find(hash).ok_or_else(EngineError::not_found)?;
+        self.run(DELETE_TIMEOUT, self.recheck_owned(&id, hash, &h, None, None, true, Some(instance)))??;
+        let _ = self.run(OP_TIMEOUT, self.tick_soon());
+        Ok(())
+    }
+
     /// Replace the handle (paused, reusing the files on disk), so librqbit checks every
     /// piece again. `folder` re-points the torrent at another output folder (the "Pick folder" fix);
     /// `None` keeps the current one. The file snapshot is dropped: a new one is taken when
@@ -596,6 +735,19 @@ impl MaglevEngine {
         folder: Option<String>,
         only_files_override: Option<Vec<usize>>,
         asked: bool,
+    ) -> Result<(), EngineError> {
+        self.recheck_owned(id, hash, h, folder, only_files_override, asked, None).await
+    }
+
+    async fn recheck_owned(
+        &self,
+        id: &str,
+        hash: Id20,
+        h: &Handle20,
+        folder: Option<String>,
+        only_files_override: Option<Vec<usize>>,
+        asked: bool,
+        instance: Option<&str>,
     ) -> Result<(), EngineError> {
         self.reject_if_moving(id)?;
         let bytes = h
@@ -637,6 +789,9 @@ impl MaglevEngine {
                 let mut meta = self.meta.lock();
                 if self.admitting.lock().contains_key(id) {
                     return Err(membership_busy());
+                }
+                if instance.is_some_and(|instance| !matches_restore_instance(meta.get(id), instance)) {
+                    return Err(EngineError::not_found());
                 }
                 if !self.owns_handle(h) {
                     return Err(EngineError::not_found());

@@ -64,6 +64,12 @@ pub struct PendingAdd {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct TorrentMeta {
+    /// Opaque per-addition identity for backup; missing when randomness or persistence is unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_instance_id: Option<String>,
+    /// Only a row added by this live engine can authorize a restored torrent action.
+    #[serde(skip)]
+    pub backup_actions_armed: bool,
     pub transfer_instance: Option<String>,
     /// No sharing, export or backup. Set for an unclassified result only until its metadata is known. Once it is, true
     /// means the torrent may use only its own tracker, and a recheck, a move or a folder choice carries that on.
@@ -189,6 +195,11 @@ pub struct MetaFile {
     pub config: Option<NativeConfig>,
 }
 
+/// Do not guess an identity if the operating system cannot supply one.
+pub(crate) fn backup_instance_id() -> Option<String> {
+    crate::transfer_instance::new()
+}
+
 pub struct MetaStore {
     pub(crate) news: std::sync::Arc<crate::news::Torrents>,
     path: PathBuf,
@@ -226,6 +237,20 @@ impl MetaStore {
         if was_read {
             store.drop_removed();
             store.drop_revoked_instances();
+            let missing: Vec<String> = store.data.torrents.iter_mut().filter_map(|(id, row)| {
+                if row.backup_instance_id.is_some() { return None; }
+                row.backup_instance_id = backup_instance_id();
+                row.backup_instance_id.as_ref().map(|_| id.clone())
+            }).collect();
+            if !missing.is_empty() {
+                store.dirty = true;
+                if store.save().is_err() {
+                    for id in missing {
+                        if let Some(row) = store.data.torrents.get_mut(&id) { row.backup_instance_id = None; }
+                    }
+                    store.dirty = true;
+                }
+            }
         }
         store
     }
@@ -268,21 +293,22 @@ impl MetaStore {
     pub fn assign_instances(&mut self, ids: impl IntoIterator<Item = String>) {
         let mut assigned = Vec::new();
         for id in ids {
-            if let Some(meta) = self.get_mut(&id) {
-                if meta.transfer_instance.is_none() {
-                    if let Some(token) = crate::transfer_instance::new() {
-                        meta.transfer_instance = Some(token);
-                        assigned.push(id);
-                    }
-                }
+            let Some(row) = self.get_mut(&id) else { continue };
+            let transfer = row.transfer_instance.is_none();
+            let backup = row.backup_instance_id.is_none();
+            if transfer { row.transfer_instance = crate::transfer_instance::new(); }
+            if backup { row.backup_instance_id = backup_instance_id(); }
+            if (transfer && row.transfer_instance.is_some()) || (backup && row.backup_instance_id.is_some()) {
+                assigned.push((id, transfer, backup));
             }
         }
         if assigned.is_empty() || self.save().is_ok() {
             return;
         }
-        for id in assigned {
-            if let Some(meta) = self.get_mut(&id) {
-                meta.transfer_instance = None;
+        for (id, transfer, backup) in assigned {
+            if let Some(row) = self.get_mut(&id) {
+                if transfer { row.transfer_instance = None; }
+                if backup { row.backup_instance_id = None; }
             }
         }
     }
@@ -363,7 +389,11 @@ impl MetaStore {
         r
     }
 
-    pub fn insert(&mut self, id: &str, meta: TorrentMeta) {
+    pub fn insert(&mut self, id: &str, mut meta: TorrentMeta) {
+        // Fresh adds save their receipt before returning. Rediscovered rows wait for assign_instances.
+        if meta.backup_actions_armed && meta.backup_instance_id.is_none() {
+            meta.backup_instance_id = backup_instance_id();
+        }
         self.dirty = true;
         self.news.register(id, meta.timing.finished_at > 0);
         self.data.torrents.insert(id.to_string(), meta);
@@ -383,7 +413,7 @@ impl MetaStore {
         self.data.torrents.contains_key(id)
     }
 
-    /// Atomic write: temp file, flush to disk, rename over the real file.
+/// Atomic write: temp file, flush to disk, rename over the real file.
     pub fn save(&mut self) -> std::io::Result<()> {
         let bytes = serde_json::to_vec(&self.data).map_err(std::io::Error::other)?;
         let saved = write_atomic(&self.path, &bytes);
@@ -551,6 +581,76 @@ mod tests {
         }
         assert_eq!(asked([Some(5), Some(5)]), Err(Some(5)));
         assert_eq!(asked([None, None]), Ok(Synced::OnStorage));
+    }
+
+    #[test]
+    fn backup_instance_survives_restart_and_changes_on_same_second_readd() {
+        let dir = temp_dir("backup-instance");
+        let mut store = MetaStore::load(&dir);
+        store.insert("abc", TorrentMeta { added_at: 42, backup_actions_armed: true, ..Default::default() });
+        let first = store.get("abc").unwrap().backup_instance_id.clone().expect("identity");
+        store.save().unwrap();
+        drop(store);
+        let mut reopened = MetaStore::load(&dir);
+        assert_eq!(reopened.get("abc").unwrap().backup_instance_id.as_deref(), Some(first.as_str()));
+        reopened.remove("abc");
+        reopened.insert("abc", TorrentMeta { added_at: 42, backup_actions_armed: true, ..Default::default() });
+        let second = reopened.get("abc").unwrap().backup_instance_id.clone().expect("identity");
+        assert_ne!(first, second);
+        reopened.save().unwrap();
+        drop(reopened);
+        assert_eq!(MetaStore::load(&dir).get("abc").unwrap().backup_instance_id.as_deref(), Some(second.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_discovered_torrent_withholds_unsaved_identities_and_retries() {
+        let dir = temp_dir("backup-discovered");
+        let mut store = MetaStore::load(&dir);
+        let backup = backup_instance_id().unwrap();
+        let transfer = crate::transfer_instance::new().unwrap();
+        for (id, a, b) in [
+            ("new", None, None),
+            ("old", Some(backup.clone()), None),
+            ("partial", None, Some(transfer.clone())),
+        ] {
+            store.insert(id, TorrentMeta { backup_instance_id: a, transfer_instance: b, ..Default::default() });
+        }
+        let ids = || ["new", "old", "partial", "new"].map(String::from);
+        std::fs::create_dir(&store.path).unwrap();
+        store.assign_instances(ids());
+        for id in ids() {
+            let row = store.get(&id).unwrap();
+            assert_eq!(row.backup_instance_id.as_ref(), (id == "old").then_some(&backup));
+            assert_eq!(row.transfer_instance.as_ref(), (id == "partial").then_some(&transfer));
+        }
+        std::fs::remove_dir(&store.path).unwrap();
+        store.assign_instances(ids());
+        let cold = MetaStore::load(&dir);
+        for id in ids() {
+            let row = store.get(&id).unwrap();
+            assert!(row.backup_instance_id.is_some() && row.transfer_instance.is_some());
+            assert_eq!(cold.get(&id), Some(row));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_torrent_identity_is_saved_before_it_is_exposed() {
+        let dir = temp_dir("backup-legacy");
+        std::fs::write(dir.join(META_FILE), br#"{"torrents":{"abc":{"added_at":42},"gone":{"added_at":7}}}"#).unwrap();
+        let note = dir.join("gone.7.dropped");
+        std::fs::write(&note, b"").unwrap();
+        let loaded = MetaStore::load(&dir);
+        assert!(!loaded.contains("gone"));
+        assert!(!note.exists(), "the identity migration saved the removal");
+        let identity = loaded.get("abc").unwrap().backup_instance_id.clone().expect("identity");
+        assert_eq!(loaded.get("abc").unwrap().added_at, 42);
+        drop(loaded);
+        let cold = MetaStore::load(&dir);
+        assert!(!cold.contains("gone"));
+        assert_eq!(cold.get("abc").unwrap().backup_instance_id.as_deref(), Some(identity.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

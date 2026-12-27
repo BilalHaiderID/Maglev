@@ -1246,7 +1246,9 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
       }
     },
     onPlayingMedia: (id, e) => {
-      patch(id, (d) => void (d.playing = e));
+      patch(id, (d) => {
+        if (e.documentId && e.documentId === d.page?.documentId) d.playing = e;
+      });
     },
     onBlockedCount: (id, e) => {
       // Private browsing is checked on the pref, not per tab: a block made while it was on is never counted later.

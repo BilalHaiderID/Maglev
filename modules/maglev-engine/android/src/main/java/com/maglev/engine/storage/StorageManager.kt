@@ -687,7 +687,8 @@ object StorageManager {
         // Shared storage may not be up yet. Then a missing file says nothing.
         if (destination.parentFile?.isDirectory != true) return false
         scratch.delete()
-        if (!publishedMove(destination, size) && destination.isFile && destination.length() == 0L) destination.delete()
+        val emptyReservation = !publishedMove(destination, size) && destination.isFile && destination.length() == 0L
+        if (emptyReservation && !destination.delete() && destination.exists()) return false
         return !scratch.exists()
     }
 
