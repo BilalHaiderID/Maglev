@@ -45,6 +45,7 @@ node scripts/check-models.js specs/password-store
 | `Delete`, `ClearBegin`, `ClearFinish` | `PasswordVault.delete`, `PasswordVault.clear`; `DiskStoreFile.markOldSignInsCleared` and `finishOldSignInsClear` bracket the store deletion |
 | `ClearStart`, `ClearUnlink`, `FinishClear`, `SaveAfterClear` | `PasswordVault.clear` invalidates the cached document and waiting tickets as soon as unlink succeeds; `DiskStoreFile.finishOldSignInsClear` confirms the marker. |
 | `DeleteEntry`, `RetryDelete` | `PasswordVault.delete` and `DiskStoreFile.confirmWrite` retry a renamed but unsynced deletion within the same process. |
+| `Decide`, `Unlink` in `ClearRevision.tla` | `PasswordVault.clear` after Clear, `PasswordVault.clearUnreadable` after **Delete saved passwords** on the settings page; both end in `PasswordVault.erase` |
 | `ReportClear` | `passwordsApi.passwordsClear` in `utils/passwords/bridge.ts`: erase the old SecureStore key and acknowledge it before reporting success. |
 | `NativeClear`, `EraseOld`, `Ack`, `Retry` | `PasswordVault.clear`, `finishOldClear` and `clearPasswords` in the bridge; `PasswordDesk.moveOld` acknowledges only a completed Clear. |
 | `Start`, `Save`, `Exception`, `Fail`, `Revisit`, `Finish` | `finishPendingPasswordClear`, `clearInOrder`, `finishClear` and `moveOldSignIns`; `PasswordDesk.status` obtains the counts, revision and cleanup marker under the vault lock. |
@@ -64,7 +65,7 @@ Each row is one lock (`PasswordVault`) and one write of the whole file: a tempor
 
 `DeleteRecovery.tla` separates unlink from marker finalization and checks that a later save cannot use the removed cached document. It also checks that a same-process retry confirms an unconfirmed delete. The model does not cover a power cut before a directory sync, nor retry after process death: an unsynced directory entry can revert and the retry receipt is in memory.
 
-`DeleteEntry.tla` checks the full document before an individual deletion and before and after confirming a pending rename. A later write by the same vault can carry the deletion forward. A missing, unreadable, restored or different document cannot stand in for it, even at the same revision. If a retry finds the row restored, deleting it requires a fresh decision after the failed retry. The model assumes a single writer during the locked read and write. The unreadable settings banner offers only a new read.
+`DeleteEntry.tla` checks the full document before an individual deletion and before and after confirming a pending rename. A later write by the same vault can carry the deletion forward. A missing, unreadable, restored or different document cannot stand in for it, even at the same revision. If a retry finds the row restored, deleting it requires a fresh decision after the failed retry. The model assumes a single writer during the locked read and write. A store that can't be read has no single entry to delete; `ClearRevision.tla` covers what the settings banner offers for it.
 
 `ClearCleanup.tla` checks that a retry never clears newer entries or exceptions, completion is not reported using a stale snapshot, and a failed background attempt can be retried on a later visit. Cleanup is separate from a new Clear. A marker-finalization failure can be retried in the same process without deleting the vault again. After process death an unfinished marker cannot prove the unlink completed, so the old list is retained and cleanup waits; it is never imported automatically.
 
@@ -74,6 +75,12 @@ Each row is one lock (`PasswordVault`) and one write of the whole file: a tempor
 the reviewed revision, `PasswordDesk.clear` waits for unlock, and `PasswordVault.clear` compares the readable revision
 while holding the same lock used to delete. A mismatch or unreadable vault leaves both stores alone. The model bounds concurrent writes to one, separates unknown initial inspection from loss of readability during unlock,
 and requires a confirmed unlink before completion. A valid, unchanged revision must reach the unlink attempt. The post-unlock read checks the stored snapshot as well as the revision.
+It also models the separate action for a store that never opens again, because its key is gone or its file is damaged. Nobody
+can review such a store, so Clear never takes it, and without another way out nothing could be saved again. **Delete saved
+passwords** takes only that store: `PasswordVault.clearUnreadable` reads it again after the unlock, under the lock that
+deletes. A Keystore that is only busy refuses, and so does a store that opens again, whatever the page showed. After the
+decision both actions take the same steps, so waiting saves end, the old list can't come back and the next save starts a
+new store.
 Authorization only permits an unlink attempt. The old copy can go only after successful unlink and marker completion.
 DiskStoreFile distinguishes absence from inspection and unlink failures. ClearRestart covers the later acknowledgement and restart.
 
@@ -105,9 +112,12 @@ Disk inspection and removal treat only ENOENT as absence. Host tests use the JVM
 | `ClearRevisionCache.cfg` | Trust cached data after a read failure. | `NoUnreviewedDeletion` breaks. |
 | `ClearRevisionInspect.cfg` | Infer absence on inspection failure. | `UnknownKeepsOld` breaks. |
 | `ClearRevisionUnlink.cfg` | Complete without unlink. | `RequireUnlink` breaks. |
-| `ClearRevisionStuck.cfg` | Refuse every valid request. | `ValidCanClear` breaks. |
+| `ClearRevisionStuck.cfg` | Refuse every reviewed Clear. | `ValidCanClear` breaks. |
+| `ClearRevisionStranded.cfg` | Offer only a new read for a store that never opens again. | `ValidCanClear` breaks: nothing can be saved, cleared or imported any more. |
+| `ClearRevisionPassing.cfg` | Count a moment's failure of the Keystore as a key that is gone. | `UnreadableOnlyByDelete` breaks: good passwords are deleted. |
+| `ClearRevisionPage.cfg` | Delete because the page said that the store can't be read. | `NoUnreviewedDeletion` breaks when it opens again meanwhile. |
 | `ClearRestartForget.cfg` | Lose the review obligation after acknowledgement on restart. | `ReviewSurvives` breaks. |
-| `ClearRevision.cfg` | Compare a known reviewed revision after the unlock under the deletion lock. | All four rules hold. |
+| `ClearRevision.cfg` | Compare a known reviewed revision after the unlock under the deletion lock. Delete an unreadable store only by its own action and after a new read. | All five rules hold. |
 | `ClearRevisionRace.cfg` | Ignore a save during the unlock. | `NoUnreviewedDeletion` breaks. |
 | `ClearRevisionUnknown.cfg` | Treat an unknown revision as permission to clear. | `UnknownKeepsOld` breaks. |
 | `ClearCleanup.cfg` | Compare both counts and revision after cleanup, keep new data, and release failed in-flight recovery. | All three rules hold. |
@@ -189,6 +199,7 @@ What Maglev makes of it:
 - **Gone for good, and written down:** Android's own "permanently invalidated"; no such key, while the list of all keys names Maglev's list key and not this one; and, while the phone has no lock, "Keystore not initialized" on Android 8.1 to 11, which says that the lock's secret isn't there.
 - **Looks gone, and only shown:** "Key blob corrupted" and the text of 10 and 11, which a file that couldn't be read to its end gives too, "User authentication required" on 8.0 without a lock, which a Keystore that is only locked gives too, and "System error" on 8.1. A Keystore that is down for a moment gives that last one as well, so there the first step has to fail, the list key has to open right after it, and the same step has to fail once more. The next look asks again.
 - **Anything else** says nothing about the key. The row stays as it was.
+- **The list key** is gone only when a list of all keys proves it. "No such alias" doesn't: every Android gives that answer for a failure that passes too ([containsAlias, 11](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-11.0.0_r1/keystore/java/android/security/KeyStore.java), [16](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-16.0.0_r1/keystore/java/android/security/keystore2/AndroidKeyStoreSpi.java)). A failed list is empty, and since Android 14 it can also end early, in the order of the names. So Maglev makes a key whose name comes right after the list key's. A list with that one and without the list key is whole (`KeyAnswers.listKeyGone`).
 - **A key from before Android 12, after an update to it or later,** can be dead while it answers like one that works. So its rows stay, and the next save makes a new key, whatever the old one says. The same password that comes again, from a sign-in or a file, is written with the new key and not taken for saved. That also goes for a key that says nothing. The name of a key says which Android made it. If the key was only shown as gone before the update, its rows look saved again after it, and opening one keeps asking for the PIN. **Edit** opens with an empty box then, to type it again.
 
 ## What the models leave out
@@ -199,7 +210,7 @@ What Maglev makes of it:
 - **The question before an undo.** The screen asks with the counts and says that the passwords can't be got back. The model starts after the yes.
 - **The clock.** The day is counted by the phone's clock. Set back by a few hours, the undo lasts that much longer; set by more than a day either way, it is over.
 - **The cap of five previous passwords.** A sixth change drops the oldest. A site that rejects five new passwords in a row, each of which looked accepted, could lose the first.
-- **A damaged file.** The Passwords screen offers Try again and keeps the file. If it stays unreadable, saving and importing passwords can remain unavailable.
+- **How a file gets damaged.** The Passwords screen offers Try again and Delete saved passwords. Until one of them helps, the file stays and nothing can be saved or imported.
 - **The keyboard, an accessibility app, a rooted phone.** They see what the person sees.
 
 ## Check on Android
@@ -214,7 +225,8 @@ No unit test reaches the Keystore or the prompt. On Android 7, 8.1, 10, 11, 14 a
 6. Turn the screen lock off, open the list, set a new lock and restart Maglev. Every entry is there and marked as lost. Type one again: it opens after a restart. Do the same once more without opening Maglev while there is no lock.
 7. Import a file and close Maglev during it, several times. The list has all of it or none.
 8. Import with "Use the file's", change one of the entries, then undo. A question names how many go and how many go back, the prompt says "undo the last import", and the changed one stays.
-9. Import again, set the phone's clock two days ahead and open the Passwords page. "Undo the last import" is gone.
+9. On a debug build, write a few bytes over the store file and restart Maglev. The Passwords page offers Try again and Delete saved passwords. Clear browsing data with Passwords ticked clears nothing and says where to go. Delete, with a screen lock and once more without one. Then add a password.
+10. Import again, set the phone's clock two days ahead and open the Passwords page. "Undo the last import" is gone.
 # R6 recovery checks
 
 `ReviewR6` distinguishes a refused clear from a completed unlink, and retires old keys only when a recovered clear has

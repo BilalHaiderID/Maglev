@@ -593,7 +593,7 @@ A screen keeps such a value in component state only, drops it when it closes, an
   "chosen": "phone" | "maglev" | null,   // null: nobody chose, so a phone with a password app set stays with it and any other phone gets Maglev. Read again on every call and every page load, never stored as if it were a choice
   "phoneApp": { "set": true, "name": "Bitwarden" | null },   // name: null below Android 9, which doesn't say which app it is. Android 7 has no password apps: set is false
   "canSave": true,
-  "whyNot": "PW_NO_SCREEN_LOCK" | "PW_OLD_WEBVIEW" | "PW_STORE_UNREADABLE" | "PW_BUSY" | null,   // PW_OLD_WEBVIEW: this phone's WebView has no isolated world, so no saving or filling in pages. The list, adding by hand, copy and import still work
+  "whyNot": "PW_NO_SCREEN_LOCK" | "PW_OLD_WEBVIEW" | "PW_STORE_UNREADABLE" | "PW_BUSY" | null,   // PW_STORE_UNREADABLE comes before every other reason, also with no screen lock: only passwordsClearUnreadable helps then. PW_OLD_WEBVIEW: this phone's WebView has no isolated world, so no saving or filling in pages. The list, adding by hand, copy and import still work
   "asking": true,
   "firstLine": true,       // the line that names who is in charge was never shown
   "saved": 5, "lost": 0, "never": 1,
@@ -620,6 +620,12 @@ A screen keeps such a value in component state only, drops it when it closes, an
 | `passwordsNeverRemove(origin)` | No | `{}`. Also the Undo of "Never for this site". |
 | `passwordsFinishClearReview(expectedRevision)` | No | Internal foreground-only confirmation. Requires acknowledged cleanup and the same readable, empty vault revision with no exceptions. Retires only the review obligation. If the reply is lost, the foreground rechecks the marker and the same empty revision before acknowledging completion. A changed revision goes back to review. Never deletes a credential or a vault. |
 | `passwordsClear(expectedRevision)` | Yes | `{removed}`. After the unlock, the vault compares the supplied, known non-negative safe-integer revision with its readable current revision under the same lock as deletion. A missing, invalid, unreadable or changed revision refuses the clear without deleting or authorizing legacy cleanup. A changed vault requires review and a fresh clear. A successful clear removes every entry, the never list and the undo, then the Keystore key itself. Open offers, fills, edits and imports end, and a save that finishes later is dropped. Clear browsing data calls it only when its own **Passwords** choice is on. Clearing cookies, history or one site's data never touches this store. |
+| `passwordsClearUnreadable()` | Yes | `{}`. The only way to remove a store that never opens again, because its key is gone or its file is damaged. For **Delete saved passwords** on the Passwords page, after its own question. After the unlock Kotlin reads the store again, not the cached one, under the same lock as the deletion. Only `PW_STORE_UNREADABLE` from that read allows it. `PW_BUSY` deletes nothing. A store that opens after all is kept: `PW_CLEAR_CHANGED` with its own text, and `onPasswordsChanged`. Then the same steps and the same failures as `passwordsClear`, so the next save starts a new store. |
+
+For a store that can't be read, the wrapper of `passwordsClear` answers `PW_STORE_UNREADABLE` without a native call. Clear
+browsing data then clears nothing at all, as after a closed unlock, and names the Passwords page. The wrapper of
+`passwordsClearUnreadable` finishes the old-list cleanup and its review as after `passwordsClear`; a retry of an unfinished
+one only does that.
 
 The screen-facing wrapper reads a known vault revision before every native clear. A retry after an interrupted clear
 cannot treat unknown counts or revisions as an unchanged vault. It leaves ambiguous old sign-ins untouched unless the
@@ -628,7 +634,7 @@ document after unlock and verifies its revision and identity. A failed inspectio
 Only confirmed absence can stand for an empty store. An acknowledged cleanup still requires foreground review after
 restart. New passwords or exceptions require a notice and a separate explicit Clear of the same reviewed revision.
 
-"Unlock" is Maglev's own fingerprint or screen-lock prompt. Android would also accept a phone that was unlocked a moment ago, so Maglev never takes "the key works" as proof that the person is there. On a phone with no screen lock there is nothing to ask: the passwords are already lost, and only `passwordDelete` and `passwordsClear` go on without a prompt.
+"Unlock" is Maglev's own fingerprint or screen-lock prompt. Android would also accept a phone that was unlocked a moment ago, so Maglev never takes "the key works" as proof that the person is there. On a phone with no screen lock there is nothing to ask: the passwords are already lost, and only `passwordDelete`, `passwordsClear` and `passwordsClearUnreadable` go on without a prompt.
 
 The prompt says what it is for, so that nobody unlocks for one thing and gets another. Its text is "Maglev needs this to …" and one of these (`UnlockFor` in `UnlockSession.kt`):
 
@@ -640,7 +646,7 @@ The prompt says what it is for, so that nobody unlocks for one thing and gets an
 | `passwordEditBegin`, a late `passwordEditSave` | "edit this password." |
 | `passwordRestorePrevious` | "bring back the previous password." |
 | `passwordDelete` | "delete this password." |
-| `passwordsClear` | "delete all your passwords." |
+| `passwordsClear`, `passwordsClearUnreadable` | "delete all your passwords." |
 | `passwordOfferAnswer`, `answerHttpAuth` | "change a saved password." |
 | `passwordFill` | "fill in a saved password." |
 | `passwordFill` on another address | "fill in this password on another address." |
@@ -1485,10 +1491,10 @@ The codes come from Kotlin (`browser/passwords/PasswordError.kt`, and `passwords
 | `PW_UNLOCK_LOCKED` | "Too many tries. Lock your phone, unlock it, and try again." | Try again |
 | `PW_USE_PIN` | "Use your PIN, pattern or password this time." The unlock worked, but not in a way Android's key store accepts (some face unlocks on Android 10). | Try again |
 | `PW_BUSY` | "Your phone didn't open the passwords. Try again." The key store failed for a moment. Nothing is lost. | Try again |
-| `PW_STORE_UNREADABLE` | "Maglev can't read your saved passwords." Maglev leaves the file in place. If it stays unreadable, saving and importing passwords can remain unavailable. | Try again |
+| `PW_STORE_UNREADABLE` | "Maglev can't read your saved passwords." The key is gone for good or the file is damaged; a key store that fails for a moment is `PW_BUSY`. The file stays, and nothing can be saved or imported, until the person deletes it with **Delete saved passwords** on the Passwords page. | Try again |
 | `PW_WRITE_FAILED` | The usual save failure says "Couldn't save. Your phone may be full. Nothing was changed." A deletion may instead report that removal happened but durability remains unconfirmed; show its specific message. | Try again |
 | `PW_CLEAR_PARTIAL` | "Passwords were removed, but clearing isn't finished. Try again." The reply can give a more specific message when newer passwords or never-save exceptions remain. A cleanup retry never clears the vault again. | Try again; check the saved passwords and exceptions |
-| `PW_CLEAR_CHANGED` | "Your saved passwords changed. Check them before clearing again." Nothing was cleared by this attempt. | Check the saved passwords and try again |
+| `PW_CLEAR_CHANGED` | "Your saved passwords changed. Check them before clearing again." Nothing was cleared by this attempt. `passwordsClearUnreadable` has its own text for a store that opens again. | Check the saved passwords and try again |
 | `PW_GONE` | "This password isn't saved any more." | |
 | `PW_EXISTS` | "That name is already saved for this site." | Open it |
 | `PW_BAD_ADDRESS` | "Type a website address, like example.com." | |
