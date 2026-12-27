@@ -1,4 +1,5 @@
 -------------------------- MODULE TabThumbnails --------------------------
+EXTENDS Naturals
 CONSTANT DESIGN
 VARIABLES tab, page, private, asked, kept
 vars == <<tab, page, private, asked, kept>>
