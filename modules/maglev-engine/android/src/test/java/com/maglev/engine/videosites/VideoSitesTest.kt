@@ -19,6 +19,64 @@ import org.junit.rules.TemporaryFolder
 import org.junit.Test
 
 class VideoSitesTest {
+    @Test fun cleanupRetryTicketsCannotOutliveTheirRun() {
+        val gate = QueueCloseRetryGate()
+        val first = gate.arm("q")
+        val pending = java.util.concurrent.CompletableFuture<Unit>()
+        first.future = pending
+        gate.cancel("q")
+        assertTrue(pending.isCancelled)
+        val second = gate.arm("q")
+        assertFalse(gate.take("q", first))
+        assertTrue(gate.take("q", second))
+        assertFalse(gate.take("q", second))
+        val other = gate.arm("q")
+        gate.cancel("q")
+        assertFalse(gate.take("q", other))
+    }
+
+    @Test fun queueCleanupDoesNotCatchFatalErrors() {
+        var retried = false
+        try {
+            PlaylistQueue.attemptClose({ throw AssertionError("fatal") }) { retried = true }
+            throw AssertionError("fatal error was swallowed")
+        } catch (e: AssertionError) {
+            assertEquals("fatal", e.message)
+        }
+        assertFalse(retried)
+    }
+
+    @Test fun unknownQueueGrantKeepsStopAvailable() {
+        assertTrue(VideoWork.mayUseAccount(true, false) { throw java.io.IOException("synthetic failure") })
+        assertTrue(VideoWork.mayUseAccount(true, false) { true })
+        assertFalse(VideoWork.mayUseAccount(true, false) { false })
+        assertFalse(VideoWork.mayUseAccount(false, false) { throw AssertionError("not queried") })
+        assertFalse(VideoWork.mayUseAccount(true, true) { throw AssertionError("not queried") })
+    }
+
+    @Test fun aFailedQueueCleanupDoesNotBlockOtherQueuesAndCanRetry() {
+        var attempts = 0
+        var scheduled: (() -> Unit)? = null
+        var otherRan = false
+        var cleaned = false
+        val cleanup = {
+            attempts++
+            if (attempts == 1) throw java.io.IOException("synthetic failure")
+            cleaned = true
+        }
+        assertFalse(PlaylistQueue.attemptClose(cleanup) { scheduled = { cleanup() } })
+        otherRan = true
+        assertTrue(otherRan)
+        assertFalse(cleaned)
+        assertTrue(scheduled != null)
+        scheduled!!()
+        assertTrue(cleaned)
+        assertEquals(2, attempts)
+        scheduled = null
+        assertTrue(PlaylistQueue.attemptClose(cleanup) { scheduled = { cleanup() } })
+        assertNull(scheduled)
+    }
+
     @Test fun onePageSpelledTwoWaysIsOnePage() {
         val watch = VideoWork.PageLink("https://www.youtube.com/watch?v=abc123")
         assertTrue(watch.matches("https://youtu.be/abc123?si=XyZ"))
@@ -1393,13 +1451,33 @@ class VideoSitesTest {
         val done = PlaylistQueue.finishUndoWith(
             q = q,
             snap = emptyMap(),
-            remove = { _, _, _ -> removeCalled = true; mapOf("ok" to true) },
+            remove = { _, _, _, _ -> removeCalled = true; mapOf("ok" to true) },
             retryDelay = {},
-            commit = { _, _ -> commitCalled = true },
+            commit = { _, _, _ -> commitCalled = true },
         )
         assertFalse(done)
         assertFalse(removeCalled)
         assertFalse(commitCalled)
+    }
+
+    @Test fun finishUndoNeedsACompleteSnapshotForTheEntryKind() {
+        val q = makeQueue("queue-undo-torrent", batch = true, entryCount = 1, kind = "torrent", state = "undoing")
+        q.getJSONArray("entries").getJSONObject(0)
+            .put("result", "added").put("downloadId", "hash").put("transferInstance", "instance")
+        val incomplete = listOf(mapOf("ok" to true), mapOf("ok" to true, "torrents" to listOf(mapOf("name" to "missing ID"))))
+        for (snap in incomplete) assertFalse(PlaylistQueue.finishUndoWith(
+            q, snap, remove = { _, _, _, _ -> error("incomplete data cannot establish ownership") },
+            retryDelay = {}, commit = { _, _, _ -> error("incomplete data cannot settle the receipt") },
+        ))
+        assertTrue(PlaylistQueue.finishUndoWith(
+            q, mapOf("ok" to true, "torrents" to emptyList<Any>()),
+            remove = { _, _, _, _ -> error("absent row cannot authorize deletion") },
+            retryDelay = {}, commit = { removed, unconfirmed, status ->
+                assertEquals(PlaylistQueue.UndoStatus.INCOMPLETE, status)
+                assertTrue(removed.isEmpty())
+                assertEquals(1, unconfirmed.size)
+            },
+        ))
     }
 
     @Test fun settleTreatsRefreshedFlagAsDuplicateEvenWithEmptySnap() {

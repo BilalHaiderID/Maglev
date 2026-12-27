@@ -7,7 +7,7 @@ import { ThemeColors, radius, spacing, type } from '../../constants/theme';
 import { PLAYLIST_COPY as C, linkBatchCopy as BC, quickShareCopy, signInCopy, videoReadErrorTitle, workRowCopy } from '../../constants/copy';
 import { Button, PressableScale, ProgressBar, type ButtonVariant } from '../ui';
 import { OPTIONS_COPY } from '../../utils/downloadOptions';
-import { addedCount, alreadyCount, bulkRetryCount, canTryWithAccount, failedCount, isPlaylistUrl, reselectPost, needAccountCount, notAddedCount, unreachedCount } from '../../utils/videoPlaylist';
+import { addedCount, alreadyCount, bulkRetryCount, safeBulkRetryCount, canTryWithAccount, failedCount, isPlaylistUrl, reselectPost, needAccountCount, notAddedCount, unreachedCount } from '../../utils/videoPlaylist';
 import { CARD_TOO_BIG_TEXT } from '../../utils/downloadCopy';
 import { isMusicLink, isPostLink, linkKind, videoSiteErrorMessage } from '../../utils/videoSites';
 import { BROWSER_ACTION_ACCESSIBILITY_LABEL, isSignInCode } from '../../utils/signIn';
@@ -66,7 +66,7 @@ export function useWorkRows(work: VideoWork): WorkRow[] {
     const openQueue = (id: string) => router.push({ pathname: '/choose-videos', params: { queue: id } });
     const rows: WorkRow[] = [];
     queues.forEach((q) => {
-      if (queueAllAdded(q)) return;
+      if (queueAllAdded(q) && !q.cleanupPending) return;
       // Held by Stop Maglev: nothing runs, so it says Paused (not Adding) until Resume or Resume all.
       if (queuePaused(q)) {
         rows.push({
@@ -93,7 +93,9 @@ export function useWorkRows(work: VideoWork): WorkRow[] {
       const extra: string[] = [];
       let failures = 0;
       let unreached = 0;
-      if (q.batch) {
+      if (q.state === 'undoIncomplete') {
+        line = BC.summaryUndoIncomplete;
+      } else if (q.batch) {
         const c = q.counts;
         const failed = (c?.failed ?? 0) + (c?.timeout ?? 0);
         line = BC.summary(c?.added ?? 0, q.total, failed);
@@ -120,15 +122,21 @@ export function useWorkRows(work: VideoWork): WorkRow[] {
         unreached = unreachedCount(q);
       }
       // Only a finished list runs its failed videos again where it is; a stopped or full one is started over from its screen.
-      const reopen = reselectPost(q);
+      const reopen = q.state === 'undoIncomplete' ? null : reselectPost(q);
       if (reopen) extra.push(C.oldSelection);
-      const canRetryFailed = !reopen && !q.batch && q.state === 'done' && (bulkRetryCount(q) ?? unreached) > 0;
+      const bulkCount = bulkRetryCount(q);
+      const canRetryFailed = !reopen && !q.batch && q.state === 'done' && (bulkCount ?? safeBulkRetryCount(q)) > 0;
       const buttons: RowButton[] = [];
-      if (canRetryFailed) buttons.push({ label: unreached > 0 ? workRowCopy.resume : C.tryAgainFailed(failures), variant: 'secondary', onPress: () => void work.retryFailed(q.id) });
-      if (!reopen && canTryWithAccount(q)) buttons.push({ label: signInCopy.queueTryWithAccount, variant: 'secondary', onPress: () => void work.tryWithAccount(q.id) });
+      if (q.state === 'undoIncomplete' && q.undoRetryable) buttons.push({ label: C.tryAgain, variant: 'secondary', onPress: () => void work.undo(q.id, true) });
+      if (q.cleanupPending) {
+        extra.push(C.cleanupFailed);
+        buttons.push({ label: C.showDetails, variant: 'secondary', onPress: () => openQueue(q.id) });
+      }
+      if (canRetryFailed) buttons.push({ label: unreached > 0 ? workRowCopy.resume : bulkCount === null ? C.tryAgain : C.tryAgainFailed(failures), variant: 'secondary', onPress: () => void work.retryFailed(q.id) });
+      if (q.state !== 'undoIncomplete' && !reopen && canTryWithAccount(q)) buttons.push({ label: signInCopy.queueTryWithAccount, variant: 'secondary', onPress: () => void work.tryWithAccount(q.id) });
       if (buttons.length === 0) buttons.push({ label: C.showDetails, variant: 'secondary', onPress: () => openQueue(q.id) });
       // Remove would forget the saved batch that Undo needs, so it waits for the window to end.
-      if (!canUndo) buttons.push({ label: workRowCopy.remove, variant: 'ghost', onPress: () => void work.dismiss(q.id) });
+      if (!canUndo && !q.cleanupPending && !q.undoRetryable) buttons.push({ label: workRowCopy.remove, variant: 'ghost', onPress: () => void work.dismiss(q.id) });
       rows.push({
         key: 'q:' + q.id,
         working: false,

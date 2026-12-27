@@ -220,3 +220,5 @@ No unit test reaches the Keystore or the prompt. On Android 7, 8.1, 10, 11, 14 a
 `ReviewR6` distinguishes a refused clear from a completed unlink, and retires old keys only when a recovered clear has
 no newer document. `PasswordVault.oldClearPending` handles finalization; `utils/passwords/bridge.ts` reports the result.
 The negative configurations claim deletion without unlink or omit retirement. The model abstracts the Keystore.
+
+`ClearReviewAck.tla` checks recovery when native finishes the Clear review but the reply is lost. The foreground keeps the attempted revision until it can read the consumed marker on the same empty vault. A different revision goes to review before any further Clear.

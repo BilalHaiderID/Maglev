@@ -11,6 +11,7 @@ import { useTabBarHeight } from '../tabBarStyle';
 import { tabBarHeight } from '../tabs/tabPrefs';
 import { Banner } from './Banner';
 import { ViewNotice } from './ViewNotice';
+import { SwipeNotice, noticeDismissAccessibility } from './SwipeNotice';
 
 /** Screens opened over the tabs keep the full gap whatever the bar's height: it clears the main button at their bottom. */
 const OVER_TABS_CLEARANCE = tabBarHeight(true);
@@ -30,7 +31,7 @@ const NO_TAB_BAR_SCREENS = new Set(['browser-history', 'browser-bookmarks']);
  */
 export function NoticeHost({ stuckStart }: { stuckStart?: { failed: boolean; onRestart: () => void } }) {
   const { notice } = useEngineNotice();
-  const { dismissNotice } = useEngineActions();
+  const { dismissNotice, acceptNoticeDismissal } = useEngineActions();
   const insets = useSafeAreaInsets();
   const barHeight = useTabBarHeight();
   const screen: string = useSegments()[0];
@@ -39,6 +40,8 @@ export function NoticeHost({ stuckStart }: { stuckStart?: { failed: boolean; onR
   const [height, setHeight] = useState<number>(touch.min);
   const [spans, setSpans] = useState<NoticeSpan[]>([]);
   const id = notice?.id;
+  const dismiss = () => dismissNotice(id);
+  const accept = () => { if (id !== undefined) acceptNoticeDismissal(id); };
   const shown = id !== undefined || !!stuckStart;
 
   // The id of the notice whose place is known. Until then it is not seen, for NOTICE_LOOK_MS at most.
@@ -91,16 +94,21 @@ export function NoticeHost({ stuckStart }: { stuckStart?: { failed: boolean; onR
         {notice ? (
           <View style={placed !== id && styles.unplaced} pointerEvents="box-none" collapsable={false}>
             {notice.brief && notice.onAction && notice.actionLabel ? (
-              <ViewNotice key={notice.id} message={notice.message} actionLabel={notice.actionLabel} onAction={notice.onAction} onDismiss={dismissNotice} />
+              <ViewNotice key={notice.id} identity={notice} message={notice.message} actionLabel={notice.actionLabel} onAction={notice.onAction} onDismiss={dismiss} onAccept={accept} />
             ) : (
-              <Banner
-                tone="neutral"
-                compact
-                title={notice.message}
-                actionLabel={notice.actionLabel}
-                onAction={notice.onAction}
-                onDismiss={notice.actionLabel ? undefined : dismissNotice}
-              />
+              <SwipeNotice identity={notice} onDismiss={dismiss} onAccept={accept}>
+                {(guard, dismissNow) => (
+                  <Banner
+                    tone="neutral"
+                    compact
+                    title={notice.message}
+                    actionLabel={notice.actionLabel}
+                    onAction={notice.onAction && guard(notice.onAction)}
+                    onDismiss={notice.actionLabel ? undefined : dismissNow}
+                    titleAccessibility={noticeDismissAccessibility(dismissNow)}
+                  />
+                )}
+              </SwipeNotice>
             )}
           </View>
         ) : null}

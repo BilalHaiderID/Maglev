@@ -868,6 +868,10 @@ function judgeFooterList(allow, found) {
   if (said.join() !== 'delete') problems.push('a tap on the closing sheet deletes again');
   if (!labels(draw()).startsWith('Keep files')) problems.push('opened again, the sheet does not ask the first question');
   red(draw())[0]?.onPress();
+  const restricted = draw({ count: 2, keepOnly: true });
+  if (labels(restricted) !== 'Keep files*, Cancel*') problems.push('an inaccessible member must restrict the whole selection');
+  restricted[0]?.onPress();
+  if (said.join() !== 'delete,keep') problems.push('a restricted confirmation can only keep files');
   const unknown = draw({ bytes: 0 });
   if (labels(unknown).includes('Delete files')) problems.push('with no known size the second button reads like the first');
   check('the delete sheet asks twice, in one place, with a second button that reads differently', problems);

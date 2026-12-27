@@ -105,6 +105,8 @@ object QuickShareText {
     const val BAR_STARTS_LATER = "It starts when you open the app."
     const val BAR_ALREADY = "Already adding this link"
     const val BAR_CANCELLED = "Canceled"
+    const val BAR_UNDO_PENDING = "Removing…"
+    const val BAR_UNDO_FAILED = "Couldn't finish Undo"
     const val UNDO = "Undo"
     const val ASK_HINT = "You chose Ask each time for video quality. To download without this card, pick a quality in Settings › Video sites."
     const val CHANGE = "Change"

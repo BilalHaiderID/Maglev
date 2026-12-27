@@ -7,15 +7,18 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * A playlist's yes: `grants.json` is `[{queue, site, at}]`, at most one entry per queue and site, written to disk before
- * the queue it belongs to (`QueueAccount.tla`). Each entry re-checks [allows] when its read needs your account, and
+ * A playlist's yes is prepared in `grants.json` before the queue is saved. The queue admits only grants
+ * for its saved account run, alongside legacy grants (`QueueAccount.tla`). Each entry re-checks [allows] when its read needs your account, and
  * [SignInFiles.write] checks again under the same lock, so a stop that lands between the two still wins.
  *
- * Every function takes [SignInFiles.lock] itself (it is reentrant), so a caller never nests it with `VideoWork.lock`
- * except through [sweep], which takes them one after the other, never together.
+ * The grant lock never nests with `VideoWork.lock`. Grant reads consult the queue snapshot through the store's read-only state lock.
  */
 object SignInGrants {
     private const val FILE = "grants.json"
+    private val READING = setOf("running")
+    private val LIVE = READING + "waitingNetwork"
+    private val PARKED = setOf("full", "done")
+    private val RETAINED = LIVE + PARKED
 
     private fun file(c: Context) = File(SignInFiles.dir(c), FILE)
 
@@ -45,36 +48,45 @@ object SignInGrants {
         is Need.Grant -> SignInStore.isListedLocked(c, site) || hasGrantLocked(c, need.queueId, site)
     }
 
+    private fun admitted(item: JSONObject, run: String?): Boolean {
+        val prepared = item.optString("preparedRun").takeIf { it.isNotEmpty() }
+        return prepared == null || prepared == run
+    }
+
+    private fun forQueue(c: Context, queueId: String, items: List<JSONObject>, states: Set<String>): List<JSONObject> {
+        val queue = VideoWork.load(c, queueId) ?: return emptyList()
+        if (queue.optString("kind") != "queue" || queue.optString("state") !in states) return emptyList()
+        val run = queue.optString("accountGrantRun")
+        return items.filter { it.optString("queue") == queueId && admitted(it, run) }
+    }
+
     private fun hasGrantLocked(c: Context, queueId: String, site: String): Boolean =
-        read(c).any { it.optString("queue") == queueId && it.optString("site") == site && it.optBoolean("active", true) }
+        forQueue(c, queueId, read(c), READING)
+            .any { it.optString("site") == site && it.optBoolean("active", true) }
 
     /** True when [queueId] has a grant for [site]. */
     fun hasGrant(c: Context, queueId: String, site: String): Boolean = synchronized(SignInFiles.lock) { hasGrantLocked(c, queueId, site) }
 
-    /** The sites [queueId] has grants for. */
+    /** Active consent the running or network-waiting queue can still revoke. */
     fun sitesOf(c: Context, queueId: String): List<String> = synchronized(SignInFiles.lock) {
-        read(c).filter { it.optString("queue") == queueId && it.optBoolean("active", true) }.map { it.optString("site") }
+        forQueue(c, queueId, read(c), LIVE).filter { it.optBoolean("active", true) }.map { it.optString("site") }.distinct()
     }
 
-    /**
-     * `YouStart(yes)` / `YouRetry`: from `videoQueueStart` (before the queue is written) and `videoQueueRetryWithAccount`
-     * (once per site). Adds the grant unless that queue already has one for that site, and syncs. Throws
-     * `SIGN_IN_UNAVAILABLE` when it can't be written: the caller must not write the queue then.
-     */
-    fun grant(c: Context, queueId: String, site: String) {
+    /** Prepare the entire retry in one write. Only the queue save can admit this run's grants. */
+    fun prepareQueue(c: Context, queueId: String, previousRun: String?, run: String, sites: Set<String>) {
         try {
             synchronized(SignInFiles.lock) {
                 val items = read(c)
-                val existing = items.firstOrNull { it.optString("queue") == queueId && it.optString("site") == site }
-                if (existing != null) {
-                    if (!existing.optBoolean("active", true)) { existing.put("active", true); write(c, items) }
-                    return
-                }
-                items.add(JSONObject().put("queue", queueId).put("site", site).put("at", System.currentTimeMillis()))
-                write(c, items)
+                val previous = items.filter { it.optString("queue") == queueId && admitted(it, previousRun) }
+                val next = items.filter { it.optString("queue") != queueId || admitted(it, previousRun) }
+                val requested = sites + previous.map { it.getString("site") }
+                val now = System.currentTimeMillis()
+                write(c, next + requested.map { site ->
+                    JSONObject().put("queue", queueId).put("site", site).put("at", now).put("preparedRun", run)
+                })
             }
         } catch (t: Throwable) {
-            throw SignInException(SignInCodes.UNAVAILABLE, site, cause = t)
+            throw SignInException(SignInCodes.UNAVAILABLE, cause = t)
         }
     }
 
@@ -92,7 +104,7 @@ object SignInGrants {
     fun resumeQueue(c: Context, queueId: String): Boolean = try {
         synchronized(SignInFiles.lock) {
             val items = read(c)
-            val grants = items.filter { it.optString("queue") == queueId }
+            val grants = forQueue(c, queueId, items, RETAINED)
             val parked = grants.filter { !it.optBoolean("active", true) }
             if (parked.isNotEmpty()) {
                 parked.forEach { it.put("active", true) }
@@ -133,21 +145,24 @@ object SignInGrants {
     /** At startup, keep running grants, park ended grants, and discard stopped or missing queues. */
     fun sweep(c: Context) {
         try {
-            val states = synchronized(VideoWork.lock) { VideoWork.all(c) }
-                .filter { it.optString("kind") == "queue" }
-                .associate { it.optString("id") to it.optString("state") }
-            sweep(c, states)
+            val queues = synchronized(VideoWork.lock) { VideoWork.all(c) }.filter { it.optString("kind") == "queue" }
+            val states = queues.associate { it.optString("id") to it.optString("state") }
+            val runs = queues.associate { it.optString("id") to it.optString("accountGrantRun") }
+            sweep(c, states, runs)
         } catch (_: Throwable) { }
     }
 
     /** Reconcile after process death, before any queue resumes. */
-    internal fun sweep(c: Context, queueStates: Map<String, String>) {
+    internal fun sweep(c: Context, queueStates: Map<String, String>, queueRuns: Map<String, String> = emptyMap()) {
         synchronized(SignInFiles.lock) {
             val items = read(c)
-            val kept = items.filter { queueStates[it.optString("queue")] in setOf("running", "full", "done") }
+            val kept = items.filter {
+                val id = it.optString("queue")
+                queueStates[id] in RETAINED && admitted(it, queueRuns[id])
+            }
             var changed = kept.size != items.size
             kept.forEach {
-                if (queueStates[it.optString("queue")] in setOf("full", "done") && it.optBoolean("active", true)) {
+                if (queueStates[it.optString("queue")] in PARKED && it.optBoolean("active", true)) {
                     it.put("active", false)
                     changed = true
                 }

@@ -2,6 +2,9 @@ package com.maglev.engine.videosites.signin
 
 import android.content.Context
 import android.content.ContextWrapper
+import com.maglev.engine.videosites.VideoWork
+import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +23,7 @@ class SignInStoreTest {
     private class Phone(val files: File) : ContextWrapper(null) {
         override fun getApplicationContext(): Context = this
         override fun getNoBackupFilesDir(): File = files
+        override fun getFilesDir(): File = files
     }
 
     private lateinit var phone: Phone
@@ -27,8 +31,19 @@ class SignInStoreTest {
 
     @Before fun setUp() { phone = Phone(folder.newFolder()) }
 
+    private fun legacyGrant(queue: String, site: String) {
+        if (VideoWork.load(phone, queue) == null) {
+            VideoWork.save(phone, JSONObject().put("id", queue).put("kind", "queue").put("state", "running"))
+        }
+        val file = File(SignInFiles.dir(phone), "grants.json")
+        val saved = if (file.isFile) JSONArray(file.readText()) else JSONArray()
+        val kept = (0 until saved.length()).map(saved::getJSONObject)
+            .filterNot { it.optString("queue") == queue && it.optString("site") == site }
+        file.writeText(JSONArray(kept + JSONObject().put("queue", queue).put("site", site)).toString())
+    }
+
     @Test fun switchingOffKeepsTheYesOfARunningQueue() {
-        SignInGrants.grant(phone, "queue", site)
+        legacyGrant("queue", site)
         val added = SignInStore.addSite(phone, site)
         assertNotNull(added)
         assertTrue(SignInStore.isListed(phone, site))
@@ -65,8 +80,8 @@ class SignInStoreTest {
     }
 
     @Test fun stopUsingInSettingsStillEndsEveryGrantForTheSite() {
-        SignInGrants.grant(phone, "queue", site)
-        SignInGrants.grant(phone, "queue", "other.example")
+        legacyGrant("queue", site)
+        legacyGrant("queue", "other.example")
         SignInStore.addSite(phone, site)
 
         assertTrue(SignInStore.removeSite(phone, site))
@@ -74,7 +89,7 @@ class SignInStoreTest {
         assertTrue(SignInGrants.allows(phone, "other.example", Need.Grant("queue")))
     }
     @Test fun fullQueueParksAndResumesOnlyItsExistingGrant() {
-        SignInGrants.grant(phone, "queue", site)
+        legacyGrant("queue", site)
         SignInGrants.parkQueue(phone, "queue")
         assertFalse(SignInGrants.hasGrant(phone, "queue", site))
         assertFalse(SignInGrants.allows(phone, site, Need.Grant("queue")))
@@ -83,7 +98,7 @@ class SignInStoreTest {
     }
 
     @Test fun siteStopDeletesParkedConsentAndRetryCannotRestoreIt() {
-        SignInGrants.grant(phone, "queue", site)
+        legacyGrant("queue", site)
         SignInGrants.parkQueue(phone, "queue")
         SignInStore.removeSite(phone, site)
         assertFalse(SignInGrants.resumeQueue(phone, "queue"))
@@ -91,7 +106,7 @@ class SignInStoreTest {
     }
 
     @Test fun unreadableGrantDocumentCannotReportRevocationAndRetryRemovesIt() {
-        SignInGrants.grant(phone, "queue", site)
+        legacyGrant("queue", site)
         SignInGrants.parkQueue(phone, "queue")
         SignInStore.addSite(phone, site)
         val file = File(SignInFiles.dir(phone), "grants.json")
@@ -108,7 +123,7 @@ class SignInStoreTest {
     }
 
     @Test fun aGrantPathThatCannotBeReadNeverLooksLikeAnEmptyStore() {
-        SignInGrants.grant(phone, "queue", site)
+        legacyGrant("queue", site)
         SignInGrants.parkQueue(phone, "queue")
         SignInStore.addSite(phone, site)
         val file = File(SignInFiles.dir(phone), "grants.json")
@@ -127,16 +142,47 @@ class SignInStoreTest {
     }
 
     @Test fun queueStopOrDismissDeletesParkedConsent() {
-        SignInGrants.grant(phone, "queue", site)
+        legacyGrant("queue", site)
         SignInGrants.parkQueue(phone, "queue")
         assertTrue(SignInGrants.revokeQueue(phone, "queue"))
         assertFalse(SignInGrants.resumeQueue(phone, "queue"))
     }
 
+    @Test fun networkWaitKeepsRevocableConsentThroughRestart() {
+        val queue = JSONObject().put("kind", "queue").put("id", "network").put("state", "waitingNetwork")
+        SignInGrants.prepareQueue(phone, "network", previousRun = null, run = "accepted", sites = setOf(site))
+        VideoWork.save(phone, queue.put("accountGrantRun", "accepted"))
+
+        SignInGrants.sweep(phone)
+        assertEquals(listOf(site), SignInGrants.sitesOf(phone, "network"))
+        assertFalse(SignInGrants.allows(phone, site, Need.Grant("network")))
+
+        VideoWork.save(phone, queue.put("state", "running"))
+        assertTrue(SignInGrants.allows(phone, site, Need.Grant("network")))
+
+        VideoWork.save(phone, queue.put("state", "waitingNetwork"))
+        assertTrue(SignInGrants.revokeQueue(phone, "network"))
+        assertFalse(SignInGrants.revokeQueue(phone, "network"))
+        SignInGrants.sweep(phone)
+        VideoWork.save(phone, queue.put("state", "running"))
+        assertFalse(SignInGrants.hasGrant(phone, "network", site))
+    }
+
+    @Test fun obsoleteOrUnknownRowsCannotAuthorizeNewCookies() {
+        legacyGrant("queue", site)
+        val queue = VideoWork.load(phone, "queue")!!
+        for (state in listOf("done", "full", "stopped", "undoing", "undone", "unknown")) {
+            VideoWork.save(phone, queue.put("state", state))
+            assertFalse(state, SignInGrants.allows(phone, site, Need.Grant("queue")))
+        }
+        VideoWork.save(phone, queue.put("state", "running").put("kind", "job"))
+        assertFalse(SignInGrants.allows(phone, site, Need.Grant("queue")))
+    }
+
     @Test fun restartParksEndedQueuesAndDropsUnrelatedGrants() {
-        SignInGrants.grant(phone, "full", site)
-        SignInGrants.grant(phone, "running", site)
-        SignInGrants.grant(phone, "gone", site)
+        legacyGrant("full", site)
+        legacyGrant("running", site)
+        legacyGrant("gone", site)
         SignInGrants.sweep(phone, mapOf("full" to "full", "running" to "running"))
         assertFalse(SignInGrants.hasGrant(phone, "full", site))
         assertTrue(SignInGrants.hasGrant(phone, "running", site))
@@ -145,9 +191,9 @@ class SignInStoreTest {
     }
 
     @Test fun siteRevocationRemovesOnlyThatSiteAcrossActiveAndParkedQueues() {
-        SignInGrants.grant(phone, "parked", site)
-        SignInGrants.grant(phone, "parked", "other.example")
-        SignInGrants.grant(phone, "running", site)
+        legacyGrant("parked", site)
+        legacyGrant("parked", "other.example")
+        legacyGrant("running", site)
         SignInGrants.parkQueue(phone, "parked")
         SignInGrants.revoke(phone, site)
         assertFalse(SignInGrants.hasGrant(phone, "running", site))
@@ -161,10 +207,29 @@ class SignInStoreTest {
         assertFalse(SignInGrants.hasGrant(phone, "queue", site))
     }
 
+    @Test fun preparedAccountGrantWaitsForTheMatchingQueueSave() {
+        val q = JSONObject().put("kind", "queue").put("id", "queue").put("state", "done")
+        VideoWork.save(phone, q)
+        SignInGrants.prepareQueue(phone, "queue", previousRun = null, run = "failed", sites = setOf(site))
+        assertFalse(SignInGrants.resumeQueue(phone, "queue"))
+        assertFalse(SignInGrants.hasGrant(phone, "queue", site))
+
+        SignInGrants.prepareQueue(phone, "queue", previousRun = null, run = "accepted", sites = setOf("other.example"))
+        VideoWork.save(phone, q.put("state", "running").put("accountGrantRun", "accepted"))
+        assertFalse(SignInGrants.hasGrant(phone, "queue", site))
+        assertTrue(SignInGrants.hasGrant(phone, "queue", "other.example"))
+
+        VideoWork.save(phone, q.put("state", "undoing"))
+        assertFalse(SignInGrants.hasGrant(phone, "queue", "other.example"))
+    }
+
     @Test fun explicitAccountRetryCanReactivateParkedConsent() {
-        SignInGrants.grant(phone, "queue", site)
+        legacyGrant("queue", site)
         SignInGrants.parkQueue(phone, "queue")
-        SignInGrants.grant(phone, "queue", site)
+        SignInGrants.prepareQueue(phone, "queue", previousRun = null, run = "new", sites = setOf(site))
+        assertFalse(SignInGrants.hasGrant(phone, "queue", site))
+        val q = checkNotNull(VideoWork.load(phone, "queue"))
+        VideoWork.save(phone, q.put("accountGrantRun", "new"))
         assertTrue(SignInGrants.hasGrant(phone, "queue", site))
     }
 

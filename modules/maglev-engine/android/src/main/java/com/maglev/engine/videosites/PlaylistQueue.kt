@@ -23,6 +23,24 @@ import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.Future
+import java.util.UUID
+
+/** Tickets are consumed once and cancelling also removes the scheduled task. */
+internal class QueueCloseRetryGate {
+    internal class Ticket { var future: Future<*>? = null }
+    private val pending = HashMap<String, Ticket>()
+    fun arm(id: String): Ticket {
+        cancel(id)
+        return Ticket().also { pending[id] = it }
+    }
+    fun cancel(id: String) { pending.remove(id)?.future?.cancel(false) }
+    fun take(id: String, ticket: Ticket): Boolean {
+        if (pending[id] !== ticket) return false
+        pending.remove(id)
+        return true
+    }
+}
 
 /**
  * The playlist queue ([model](../../../../../../../../../../specs/video-sites-quick/PlaylistQueue.tla)): the videos
@@ -69,7 +87,8 @@ object PlaylistQueue {
     /**
      * Serializes `EngineHost.addTorrent()` / `addDownload()` against [stop], [undo], [takeBack], [startAll], and
      * `EngineHost` Stop Maglev holds. Aliased to [VideoWork.lock] so `EngineHost` and `VideoJobs` share the same
-     * outer lock without changing their callers. Lock ordering: [retryLock] -> [addLock] -> [VideoWork.stateLock].
+     * outer lock without changing their callers. Lock ordering when needed:
+     * [retryLock] -> [addLock] -> [VideoWork.stateLock].
      */
     internal val addLock: Any get() = VideoWork.lock
 
@@ -101,6 +120,7 @@ object PlaylistQueue {
     private val RUNNING = setOf("running")
     /** A queue's states once it has stopped running: its grant and notice are settled then, and only then. */
     private val ENDED = setOf("done", "stopped", "full")
+    private val UNDO_ENDED = setOf("undone", "undoIncomplete")
     private val KINDS = setOf("video", "torrent", "file", "stream", "link")
 
     /** Codes that every later entry would get too: the list stops itself (`ListStopsItself`). */
@@ -121,7 +141,10 @@ object PlaylistQueue {
      * N videos") writes a grant for this queue and `usedSite` before the queue is written (`YouStart(yes)`); without a
      * `usedSite` it is refused and nothing is written.
      */
-    fun start(c: Context, spec: Map<String, Any?>, parentJob: String? = null): Map<String, Any?> {
+    fun start(c: Context, spec: Map<String, Any?>, parentJob: String? = null): Map<String, Any?> =
+        synchronized(retryLock) { startLocked(c, spec, parentJob) }
+
+    private fun startLocked(c: Context, spec: Map<String, Any?>, parentJob: String?): Map<String, Any?> {
         val entries = Json.list(spec["entries"]).take(MAX_ENTRIES)
         if (entries.isEmpty()) return Json.failure("INVALID_ARGUMENT", "Pick at least one video.")
         val quality = (spec["quality"] as? String)?.takeIf { it in QUALITIES } ?: "720p"
@@ -168,6 +191,7 @@ object PlaylistQueue {
             .put("quality", quality)
             .put("signIn", if (spec["signIn"] == VideoSites.SIGN_IN_OFF) VideoSites.SIGN_IN_OFF else VideoSites.SIGN_IN_AUTO)
             .put("state", "running")
+            .put("cleanupRun", UUID.randomUUID().toString())
             .put("createdAt", System.currentTimeMillis())
             .put("entries", arr)
         if (parentJob != null) {
@@ -192,7 +216,9 @@ object PlaylistQueue {
         // would run again with no yes). A grant that can't be written means no queue: never one that silently has no yes.
         if (useAccount && usedSite != null) {
             try {
-                SignInGrants.grant(c, id, usedSite)
+                val run = q.getString("cleanupRun")
+                SignInGrants.prepareQueue(c, id, previousRun = null, run = run, sites = setOf(usedSite))
+                q.put("accountGrantRun", run)
             } catch (e: SignInException) {
                 return Json.failure(e.code, e.code, mapOf("site" to usedSite))
             }
@@ -212,11 +238,12 @@ object PlaylistQueue {
                 val held = EngineHost.holdNewVideo(c, id, parentJob)
                 VideoWork.save(c, q, sync = true)
                 checkpoint.markSynced()
+                closeRetries.cancel(id)
+                closePending.remove(id)
                 held
             }
         } catch (t: Throwable) {
             if (parentJob == null) EngineHost.unholdVideo(c, id)
-            if (useAccount) SignInGrants.revokeQueue(c, id)
             return saveFailure(t, "videos")
         }
         if (held) return mapOf("ok" to true, "id" to id)
@@ -243,7 +270,10 @@ object PlaylistQueue {
      * [{kind, url, title?}]}`. Written to disk (synced) before it answers, so a batch is all there or not there. A kind
      * that isn't known, or a link that doesn't fit its kind, is left out; the ids stay index-based (`e0`, `e1`…).
      */
-    fun startLinks(c: Context, spec: Map<String, Any?>): Map<String, Any?> {
+    fun startLinks(c: Context, spec: Map<String, Any?>): Map<String, Any?> =
+        synchronized(retryLock) { startLinksLocked(c, spec) }
+
+    private fun startLinksLocked(c: Context, spec: Map<String, Any?>): Map<String, Any?> {
         val given = Json.list(spec["entries"]).take(MAX_ENTRIES)
         val quality = (spec["quality"] as? String)?.takeIf { it in QUALITIES } ?: "720p"
         val arr = JSONArray()
@@ -276,6 +306,7 @@ object PlaylistQueue {
             .put("signIn", VideoSites.SIGN_IN_AUTO)
             .put("paused", spec["paused"] == true)
             .put("state", "running")
+            .put("cleanupRun", UUID.randomUUID().toString())
             .put("createdAt", System.currentTimeMillis())
             .put("entries", arr)
         // The links may come from the private tab that is open now: the queue then asks for them without the browser's session,
@@ -289,6 +320,8 @@ object PlaylistQueue {
             synchronized(addLock) {
                 VideoWork.save(c, q, sync = true)
                 checkpoint.markSynced()
+                closeRetries.cancel(id)
+                closePending.remove(id)
             }
         } catch (t: Throwable) {
             return saveFailure(t, "links")
@@ -398,8 +431,12 @@ object PlaylistQueue {
                     q.remove("listStoppedBy"); q.remove("listStoppedSite"); q.remove("stoppedWhy")
                 }
                 q.put("state", "running")
+                q.put("cleanupRun", UUID.randomUUID().toString())
+                q.remove("cleanupDue")
                 VideoWork.save(c, q, sync = true)
                 checkpoint.markSynced()
+                closeRetries.cancel(id)
+                closePending.remove(id)
                 true
             }
         } catch (t: Throwable) {
@@ -432,12 +469,86 @@ object PlaylistQueue {
      * can start it between the write of its end and here, and must not lose its grant to the end it replaced. Under
      * [retryLock], the lock every retry holds from its first read to its write.
      */
+    private fun undoCleanupDue(q: JSONObject): Boolean =
+        q.optString("state") in UNDO_ENDED && q.optBoolean("cleanupDue")
+
+    private fun canCloseQueue(q: JSONObject): Boolean = q.optString("state") in ENDED || undoCleanupDue(q)
+
     private fun closeOut(c: Context, qid: String) = synchronized(retryLock) {
-        val q = VideoWork.load(c, qid)
-        if (q != null && q.optString("state") !in ENDED) return@synchronized
-        if (q != null && q.optString("state") in setOf("full", "done")) SignInGrants.parkQueue(c, qid)
+        val q = VideoWork.load(c, qid) ?: return@synchronized
+        if (q.optString("kind") != "queue" || !canCloseQueue(q)) return@synchronized
+        if (q.optString("state") in setOf("full", "done")) SignInGrants.parkQueue(c, qid)
         else SignInGrants.revokeQueue(c, qid)
-        if (q != null) VideoNotices.queueEnded(c, q)
+        if (q.optString("state") in UNDO_ENDED) VideoNotices.cancel(c, qid)
+        else VideoNotices.queueEnded(c, q)
+        synchronized(addLock) finishLock@ {
+            val fresh = VideoWork.load(c, qid) ?: return@finishLock
+            if (fresh.optBoolean("cleanupDue") && fresh.optString("cleanupRun") == q.optString("cleanupRun")) {
+                if (fresh.optString("state") == "undone" && isJobReceipt(fresh, qid)) {
+                    VideoWork.delete(c, qid)
+                } else {
+                    fresh.remove("cleanupDue")
+                    VideoWork.save(c, fresh, sync = true)
+                    checkpoint.markSynced()
+                }
+            }
+        }
+    }
+
+    private val closeRetries = QueueCloseRetryGate()
+    private val closePending = HashSet<String>()
+    internal fun <T> withCleanupLock(block: () -> T): T = synchronized(retryLock, block)
+    internal fun cleanupPending(id: String): Boolean = synchronized(retryLock) { id in closePending }
+    internal fun forgetCleanup(id: String) = synchronized(retryLock) {
+        closeRetries.cancel(id)
+        closePending.remove(id)
+    }
+    internal fun attemptClose(cleanup: () -> Unit, retry: (Exception) -> Unit): Boolean = try {
+        cleanup()
+        true
+    } catch (t: Exception) {
+        retry(t)
+        false
+    }
+
+    private fun closeOutSafely(c: Context, qid: String): Boolean = synchronized(retryLock) {
+        closeRetries.cancel(qid)
+        val run = try { VideoWork.load(c, qid)?.optString("cleanupRun")?.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
+        val ok = attemptClose({ closeOut(c, qid) }) { t ->
+            closePending.add(qid)
+            Log.w(TAG, "queue cleanup failed: ${t.javaClass.simpleName}")
+            if (run != null) {
+                val ticket = closeRetries.arm(qid)
+                try {
+                    ticket.future = timer.schedule({
+                        synchronized(retryLock) timerLock@ {
+                            if (!closeRetries.take(qid, ticket)) return@timerLock
+                            attemptClose({
+                                val q = VideoWork.load(c, qid)
+                                if (q != null && q.optString("kind") == "queue" &&
+                                    canCloseQueue(q) && q.optString("cleanupRun") == run) {
+                                    closeOut(c, qid)
+                                    closePending.remove(qid)
+                                }
+                            }) { error -> Log.w(TAG, "queue cleanup retry failed: ${error.javaClass.simpleName}") }
+                        }
+                    }, 30, TimeUnit.SECONDS)
+                } catch (error: java.util.concurrent.RejectedExecutionException) {
+                    closeRetries.cancel(qid)
+                    Log.w(TAG, "queue cleanup retry unavailable: ${error.javaClass.simpleName}")
+                }
+            }
+        }
+        if (ok) closePending.remove(qid)
+        ok
+    }
+
+    /** Recover saved Undo cleanup without putting an ended queue back on the removal runner. */
+    internal fun resumeUndoCleanup(c: Context) = synchronized(retryLock) {
+        for (q in VideoWork.all(c)) {
+            val id = q.optString("id")
+            if (q.optString("kind") == "queue" && undoCleanupDue(q) && id !in closePending) closeOutSafely(c, id)
+        }
     }
 
     /**
@@ -450,21 +561,36 @@ object PlaylistQueue {
         else e.optString("downloadId").ifEmpty { null }?.let { Triple(e.optString("kind") == "torrent", it, e.optBoolean("retake", false)) }
 
     /** `videoQueueStop`: kills the read in flight and gives every entry left `stopped`. */
-    fun stop(c: Context, id: String): Map<String, Any?> {
+    fun stop(c: Context, id: String): Map<String, Any?> = synchronized(retryLock) { stopLocked(c, id) }
+
+    private fun stopLocked(c: Context, id: String): Map<String, Any?> {
+        var cancelRead = false
         synchronized(addLock) {
             val q = VideoWork.load(c, id) ?: return mapOf("ok" to true)
-            if (q.optString("state") != "running" && q.optString("state") != "waitingNetwork") return mapOf("ok" to true)
-            adoptBatchAdds(q)
-            endAll(q, "stopped")
-            q.put("state", "stopped")
-            VideoWork.save(c, q, sync = true)
-            checkpoint.markSynced()
-            // A stopped queue has no work left: a hold Stop Maglev put on it ends, so VideoWork.busy can cache again.
-            EngineHost.unholdVideo(c, id)
+            if (canCloseQueue(q)) {
+                if (!q.optBoolean("cleanupDue") || q.optString("cleanupRun").isEmpty()) {
+                    if (q.optString("cleanupRun").isEmpty()) q.put("cleanupRun", UUID.randomUUID().toString())
+                    q.put("cleanupDue", true)
+                    VideoWork.save(c, q, sync = true)
+                    checkpoint.markSynced()
+                }
+            } else {
+                if (q.optString("state") != "running" && q.optString("state") != "waitingNetwork") return mapOf("ok" to true)
+                adoptBatchAdds(q)
+                endAll(q, "stopped")
+                cancelRead = true
+                if (q.optString("cleanupRun").isEmpty()) q.put("cleanupRun", UUID.randomUUID().toString())
+                q.put("cleanupDue", true)
+                q.put("state", "stopped")
+                VideoWork.save(c, q, sync = true)
+                checkpoint.markSynced()
+                // A stopped queue has no work left: a hold Stop Maglev put on it ends, so VideoWork.busy can cache again.
+                EngineHost.unholdVideo(c, id)
+            }
         }
-        if (currentQueue == id) currentHolder?.let { VideoSites.cancel(it) }
+        if (cancelRead && currentQueue == id) currentHolder?.let { VideoSites.cancel(it) }
         // After the VideoWork step: the queue's grant ends with it.
-        closeOut(c, id)
+        if (!closeOutSafely(c, id)) return Json.failure("INTERNAL", "Couldn't finish stopping the list. Try again.")
         EngineHost.pollNow()
         return mapOf("ok" to true)
     }
@@ -485,8 +611,9 @@ object PlaylistQueue {
             // start itself again, or an engine that can't start would spin.
             var drained = false
             try {
+                resumeUndoCleanup(c)
                 drained = loop(c)
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 Log.w(TAG, "queue runner stopped: ${t.javaClass.simpleName}")
             } finally {
                 running.set(false)
@@ -510,6 +637,44 @@ object PlaylistQueue {
     /** An Undo whose remove the engine refused (a torrent still moving its files) waits until then, so other queues go on. */
     private val undoRetryAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val UNDO_RETRY_MS = 30_000L
+
+    /** Spend the run's single automatic retry, then keep the unresolved entries for an explicit attempt. */
+    internal fun deferUndoState(queue: JSONObject): Boolean {
+        if (queue.optBoolean("undoRetried")) {
+            queue.put("state", "undoIncomplete").put("undoRetryable", true)
+            return false
+        }
+        queue.put("undoRetried", true)
+        return true
+    }
+
+    private fun deferUndo(c: Context, id: String) {
+        val retry = synchronized(addLock) {
+            val queue = VideoWork.load(c, id) ?: return@synchronized false
+            if (queue.optString("state") != "undoing") return@synchronized false
+            val automatic = deferUndoState(queue)
+            try {
+                VideoWork.save(c, queue, sync = true)
+                checkpoint.markSynced()
+                automatic
+            } catch (t: Exception) {
+                // If storage cannot save the retry decision, stop dispatching in this process and keep the receipt.
+                queue.put("state", "undoIncomplete").put("undoRetryable", true)
+                VideoWork.putMemory(c, queue)
+                Log.w(TAG, "Undo retry could not be saved: ${t.javaClass.simpleName}")
+                false
+            }
+        }
+        if (retry) {
+            undoRetryAt[id] = System.currentTimeMillis() + UNDO_RETRY_MS
+            timer.schedule({ kick(c) }, UNDO_RETRY_MS, TimeUnit.MILLISECONDS)
+        } else {
+            undoRetryAt.remove(id)
+            synchronized(retryLock) {
+                if (VideoWork.load(c, id)?.let(::undoCleanupDue) == true) closeOutSafely(c, id)
+            }
+        }
+    }
 
     /** A running queue or one whose Undo still has removes to finish. */
     private val LIVE = setOf("running", "undoing")
@@ -580,16 +745,20 @@ object PlaylistQueue {
     }
 
     private fun storageFull(c: Context, qid: String) {
+        synchronized(retryLock) {
         synchronized(addLock) {
             val q = VideoWork.load(c, qid) ?: return
             if (q.optString("state") != "running") return
             adoptBatchAdds(q)
             endAll(q, "no_space")
+            if (q.optString("cleanupRun").isEmpty()) q.put("cleanupRun", UUID.randomUUID().toString())
+            q.put("cleanupDue", true)
             q.put("state", "full")
             VideoWork.save(c, q, sync = true)
             checkpoint.markSynced()
         }
-        closeOut(c, qid)
+        closeOutSafely(c, qid)
+        }
     }
 
     /**
@@ -599,9 +768,10 @@ object PlaylistQueue {
      * [SIGN_MISSING] is the one reason that Try these with my account can fix (`stoppedWhy` is `account`).
      */
     private fun stopItself(c: Context, qid: String, eid: String, code: String, site: String?, source: String?) {
-        val ended = synchronized(addLock) {
-            val q = VideoWork.load(c, qid) ?: return@synchronized false
-            if (q.optString("state") != "running") return@synchronized false
+        synchronized(retryLock) {
+        val ended = synchronized(addLock) stateLock@ {
+            val q = VideoWork.load(c, qid) ?: return@stateLock false
+            if (q.optString("state") != "running") return@stateLock false
             adoptBatchAdds(q)
             for (x in entries(q)) {
                 if (x.optString("id") == eid) {
@@ -611,14 +781,17 @@ object PlaylistQueue {
                 }
             }
             q.put("state", "done").put("listStoppedBy", code).put("stoppedWhy", if (code == SIGN_MISSING) "account" else "other")
+            if (q.optString("cleanupRun").isEmpty()) q.put("cleanupRun", UUID.randomUUID().toString())
+            q.put("cleanupDue", true)
             if (site != null) q.put("listStoppedSite", site) else q.remove("listStoppedSite")
             VideoWork.save(c, q, sync = true)
             checkpoint.markSynced()
             true
         }
         if (!ended) return
-        closeOut(c, qid)
+        closeOutSafely(c, qid)
         EngineHost.pollNow()
+        }
     }
 
     /**
@@ -627,7 +800,7 @@ object PlaylistQueue {
      * playlist page's), then, under [VideoWork.lock], sets the queue's `signIn` to `auto`, those entries and the entries the
      * list stopped after `SIGN_IN_MISSING` back to waiting, and runs the queue again. `INVALID_STATE` for a queue that isn't
      * done, that you stopped, that filled the disk, that stopped itself for another reason, or that has no entry to run.
-     * The grants are written first, with no VideoWork lock held (`SignInFiles.lock`, then `VideoWork.lock`, as the model).
+     * The grants are prepared first. Only the matching queue save admits them.
      */
     fun retryWithAccount(c: Context, id: String): Map<String, Any?> = synchronized(retryLock) { retryWithAccountLocked(c, id) }
 
@@ -640,43 +813,48 @@ object PlaylistQueue {
 
     private fun retryWithAccountLocked(c: Context, id: String): Map<String, Any?> {
         val refused = Json.failure("INVALID_STATE", "These can't be run again.")
-        val q0 = VideoWork.load(c, id) ?: return refused
+        val q0 = try { VideoWork.load(c, id) } catch (t: Exception) { return saveFailure(t, "videos") } ?: return refused
         val sites = retrySites(q0) ?: return refused
         if (sites.isEmpty()) return refused
+        val run = UUID.randomUUID().toString()
         try {
-            for (site in sites) SignInGrants.grant(c, id, site)
+            SignInGrants.prepareQueue(c, id, q0.optString("accountGrantRun"), run, sites)
         } catch (e: SignInException) {
             return Json.failure(e.code, e.code, mapOf("site" to (e.site ?: "")))
         }
-        val ok = synchronized(addLock) {
-            val q = VideoWork.load(c, id) ?: return@synchronized false
-            val again = retrySites(q) ?: return@synchronized false
-            if (again.isEmpty()) return@synchronized false
-            val stoppedForAccount = q.optString("listStoppedBy") == SIGN_MISSING
-            val sites = q.optJSONObject("stoppedSites")
-            for (x in entries(q)) {
-                val r = x.optString("result")
-                if (legacyPost(q, x)) continue
-                // A batch's entry was stopped for its own site's reason; a playlist's for the one reason of the whole list.
-                val listStoppedForAccount = if (q.optBoolean("batch")) sites?.optString(BatchRules.siteOf(x.optString("url"))) == SIGN_MISSING else stoppedForAccount
-                if ((r == "failed" && x.optString("code") in NEEDS_ACCOUNT) || (r == "listStopped" && listStoppedForAccount)) {
-                    x.put("result", "waiting")
-                    x.remove("code"); x.remove("site"); x.remove("source")
+        val ok = try {
+            synchronized(addLock) {
+                val q = VideoWork.load(c, id) ?: return@synchronized false
+                val again = retrySites(q) ?: return@synchronized false
+                if (again.isEmpty()) return@synchronized false
+                val stoppedForAccount = q.optString("listStoppedBy") == SIGN_MISSING
+                val sites = q.optJSONObject("stoppedSites")
+                for (x in entries(q)) {
+                    val r = x.optString("result")
+                    if (legacyPost(q, x)) continue
+                    // A batch's entry was stopped for its own site's reason; a playlist's for the one reason of the whole list.
+                    val listStoppedForAccount = if (q.optBoolean("batch")) sites?.optString(BatchRules.siteOf(x.optString("url"))) == SIGN_MISSING else stoppedForAccount
+                    if ((r == "failed" && x.optString("code") in NEEDS_ACCOUNT) || (r == "listStopped" && listStoppedForAccount)) {
+                        x.put("result", "waiting")
+                        x.remove("code"); x.remove("site"); x.remove("source")
+                    }
                 }
+                q.put("signIn", VideoSites.SIGN_IN_AUTO).put("state", "running")
+                q.put("cleanupRun", run).put("accountGrantRun", run)
+                q.remove("cleanupDue")
+                q.remove("listStoppedBy"); q.remove("listStoppedSite"); q.remove("stoppedWhy")
+                // Only the sites that were stopped for want of an account run again; a rate-limited site stays stopped.
+                if (sites != null) for (k in sites.keys().asSequence().toList()) if (sites.optString(k) == SIGN_MISSING) sites.remove(k)
+                VideoWork.save(c, q, sync = true)
+                checkpoint.markSynced()
+                closeRetries.cancel(id)
+                closePending.remove(id)
+                true
             }
-            q.put("signIn", VideoSites.SIGN_IN_AUTO).put("state", "running")
-            q.remove("listStoppedBy"); q.remove("listStoppedSite"); q.remove("stoppedWhy")
-            // Only the sites that were stopped for want of an account run again; a rate-limited site stays stopped.
-            if (sites != null) for (k in sites.keys().asSequence().toList()) if (sites.optString(k) == SIGN_MISSING) sites.remove(k)
-            VideoWork.save(c, q, sync = true)
-            checkpoint.markSynced()
-            true
+        } catch (t: Exception) {
+            return saveFailure(t, "videos")
         }
-        if (!ok) {
-            // Refused after the grants: they belong to a queue that doesn't run, so they go now.
-            SignInGrants.revokeQueue(c, id)
-            return refused
-        }
+        if (!ok) return refused
         VideoNotices.cancel(c, id)
         BackgroundStart.start(c, MaglevTorrentService.ACTION_START)
         kick(c, resumeId = id)
@@ -873,11 +1051,14 @@ object PlaylistQueue {
             if (q.optString("state") == "undoing") {
                 // A remove the engine refused leaves the queue undoing for another attempt.
                 // It steps aside for a while (other queues carry on) and the runner is kicked again to retry it.
-                if (finishUndo(c, q)) {
+                val finished = try { finishUndo(c, q) } catch (t: Exception) {
+                    Log.w(TAG, "Undo could not finish: ${t.javaClass.simpleName}")
+                    false
+                }
+                if (finished) {
                     undoRetryAt.remove(qid)
                 } else {
-                    undoRetryAt[qid] = System.currentTimeMillis() + UNDO_RETRY_MS
-                    timer.schedule({ kick(c) }, UNDO_RETRY_MS, TimeUnit.MILLISECONDS)
+                    deferUndo(c, qid)
                 }
                 continue
             }
@@ -889,16 +1070,20 @@ object PlaylistQueue {
             val at = BatchRules.nextIndex(list.map { it.optString("result") }, kinds)
             val e = list.getOrNull(at)
             if (e == null) {
-                synchronized(addLock) {
-                    val fresh = VideoWork.load(c, qid)
-                    if (fresh != null && fresh.optString("state") == "running") {
-                        fresh.put("state", "done")
-                        VideoWork.save(c, fresh, sync = true)
-                        checkpoint.markSynced()
+                synchronized(retryLock) {
+                    val ended = synchronized(addLock) {
+                        val fresh = VideoWork.load(c, qid)
+                        if (fresh != null && fresh.optString("state") == "running") {
+                            fresh.put("state", "done")
+                            if (fresh.optString("cleanupRun").isEmpty()) fresh.put("cleanupRun", UUID.randomUUID().toString())
+                            fresh.put("cleanupDue", true)
+                            VideoWork.save(c, fresh, sync = true)
+                            checkpoint.markSynced()
+                            true
+                        } else false
                     }
+                    if (ended) closeOutSafely(c, qid)
                 }
-                // After the VideoWork step: the queue's grant ends with it.
-                closeOut(c, qid)
                 continue
             }
             // Probes and reads use data: with Wi-Fi only on and no Wi-Fi the batch waits, and is not busy while it does.
@@ -917,7 +1102,7 @@ object PlaylistQueue {
             }
             try {
                 runEntry(c, q, e, iterSnap)
-            } catch (t: Throwable) {
+            } catch (t: Exception) {
                 // One entry going wrong in an unexpected way still gets a result, so the queue moves on and finishes.
                 Log.w(TAG, "entry failed: ${t.javaClass.simpleName}")
                 val eid = e.optString("id")
@@ -1044,7 +1229,7 @@ object PlaylistQueue {
                 x.put("result", "duplicate")
                 x.put("preexisting", true)
             }
-            res["ok"] == true -> markAdded(x, (res["id"] as? String) ?: knownId)
+            res["ok"] == true -> markAdded(x, (res["id"] as? String) ?: knownId, res["transferInstance"] as? String)
             // The engine refuses a second torrent with one hash. For an entry cut off at `adding` that second one is our own.
             res["code"] == "DUPLICATE" && recovering -> markAdded(x, (res["id"] as? String) ?: knownId)
             res["code"] == "DUPLICATE" -> { x.put("result", "duplicate"); if (batch) x.put("preexisting", true) }
@@ -1066,9 +1251,10 @@ object PlaylistQueue {
         return d["origin"] != mark
     }
 
-    private fun markAdded(x: JSONObject, id: String?) {
+    private fun markAdded(x: JSONObject, id: String?, transferInstance: String? = null) {
         x.put("result", "added")
         if (id != null) x.put("downloadId", id)
+        x.put("transferInstance", transferInstance)
     }
 
     /**
@@ -1562,26 +1748,44 @@ object PlaylistQueue {
     /** `linkQueueUndo` stops a link batch and leaves its removals for the runner. */
     fun undo(c: Context, id: String): Map<String, Any?> = beginUndo(c, id, post = false)
 
-    private fun beginUndo(c: Context, id: String, post: Boolean): Map<String, Any?> {
+    private fun beginUndo(c: Context, id: String, post: Boolean): Map<String, Any?> =
+        synchronized(retryLock) { beginUndoLocked(c, id, post) }
+
+    private fun beginUndoLocked(c: Context, id: String, post: Boolean): Map<String, Any?> {
         synchronized(addLock) {
             val q = VideoWork.load(c, id) ?: return mapOf("ok" to true)
             val canUndo = if (post) isJobReceipt(q, id) else q.optBoolean("batch")
             if (!canUndo) return Json.failure("INVALID_STATE", "That list can't be undone.")
-            if (q.optString("state") == "undoing" || q.optString("state") == "undone") return mapOf("ok" to true)
-            if (!post) adoptBatchAdds(q)
-            // The post worker checks stopped entries by exact mark once it has a usable engine snapshot.
-            endAll(q, "stopped")
+            when (q.optString("state")) {
+                "undoing" -> return@synchronized
+                "undone" -> return mapOf("ok" to true)
+                "undoIncomplete" -> if (!q.optBoolean("undoRetryable")) {
+                    return Json.failure("STALE_TRANSFER", "Couldn't finish Undo. Check Transfers.")
+                }
+            }
+            if (q.optString("state") != "undoIncomplete") {
+                if (!post) adoptBatchAdds(q)
+                // The post worker checks stopped entries by exact mark once it has a usable engine snapshot.
+                endAll(q, "stopped")
+            }
+            q.remove("undoRetried")
+            q.remove("undoRetryable")
+            if (q.optString("cleanupRun").isEmpty()) q.put("cleanupRun", UUID.randomUUID().toString())
+            q.put("cleanupDue", true)
             q.put("state", "undoing")
             VideoWork.save(c, q, sync = true)
             checkpoint.markSynced()
         }
-        if (currentQueue == id) currentHolder?.let { VideoSites.cancel(it) }
-        SignInGrants.revokeQueue(c, id)
+        undoRetryAt.remove(id)
+        try {
+            if (currentQueue == id) currentHolder?.let { VideoSites.cancel(it) }
+            BackgroundStart.start(c, MaglevTorrentService.ACTION_START)
+        } finally {
+            kick(c, resumeId = id)
+        }
         VideoNotices.cancel(c, id)
-        BackgroundStart.start(c, MaglevTorrentService.ACTION_START)
-        kick(c, resumeId = id)
         EngineHost.pollNow()
-        return mapOf("ok" to true)
+        return mapOf("ok" to true, "pending" to true)
     }
 
     /**
@@ -1590,24 +1794,38 @@ object PlaylistQueue {
      */
     private fun finishUndo(c: Context, q: JSONObject): Boolean {
         val qid = q.getString("id")
+        try {
+            SignInGrants.revokeQueue(c, qid)
+        } catch (t: Exception) {
+            Log.w(TAG, "Undo account cleanup failed: ${t.javaClass.simpleName}")
+            return false
+        }
         val snap = snapshot()
         if (snap["ok"] != true) return false
         var aborted = false
         val done = finishUndoWith(
             q = q,
             snap = snap,
-            remove = { target, torrent, withFiles ->
-                if (torrent) EngineHost.deleteTorrent(target, withFiles) else EngineHost.removeDownload(target, withFiles)
+            remove = { target, torrent, withFiles, instance ->
+                if (torrent) EngineHost.deleteTorrent(target, withFiles, instance) else EngineHost.removeDownload(target, withFiles, instance)
             },
-            commit = { idSet, finished ->
+            commit = { removed, unconfirmed, status ->
                 synchronized(addLock) {
                     val fresh = VideoWork.load(c, qid) ?: run { aborted = true; return@synchronized }
                     if (fresh.optString("state") != "undoing") { aborted = true; return@synchronized }
-                    for (x in entries(fresh)) if (x.optString("id") in idSet) x.put("result", "removed")
-                    if (finished && isJobReceipt(fresh, qid)) {
+                    for (entry in entries(fresh)) {
+                        val id = entry.optString("id")
+                        if (id in removed) entry.put("result", "removed")
+                        if (id in unconfirmed) entry.put("undoUnconfirmed", true)
+                    }
+                    if (status == UndoStatus.COMPLETE && isJobReceipt(fresh, qid) && !fresh.optBoolean("cleanupDue")) {
                         VideoWork.delete(c, qid)
                     } else {
-                        if (finished) fresh.put("state", "undone")
+                        when (status) {
+                            UndoStatus.RETRY -> Unit
+                            UndoStatus.COMPLETE -> fresh.put("state", "undone")
+                            UndoStatus.INCOMPLETE -> fresh.put("state", "undoIncomplete")
+                        }
                         VideoWork.save(c, fresh, sync = true)
                         checkpoint.markSynced()
                     }
@@ -1616,67 +1834,94 @@ object PlaylistQueue {
         )
         if (aborted) return true
         if (!done) return false
-        VideoNotices.cancel(c, qid)
+        synchronized(retryLock) {
+            if (VideoWork.load(c, qid)?.optBoolean("cleanupDue") == true) closeOutSafely(c, qid)
+            else VideoNotices.cancel(c, qid)
+        }
         EngineHost.pollNow()
         return true
+    }
+
+    internal enum class UndoStatus { RETRY, COMPLETE, INCOMPLETE }
+
+    /** A missing collection or malformed row cannot confirm the absence of a selected transfer. */
+    private fun undoInventory(snap: Map<String, Any?>, kind: String): List<Map<String, Any?>>? {
+        val raw = snap[kind] as? List<*> ?: return null
+        val rows = Json.list(raw)
+        return rows.takeIf { it.size == raw.size && it.all { row -> !(row["id"] as? String).isNullOrBlank() } }
     }
 
     internal fun finishUndoWith(
         q: JSONObject,
         snap: Map<String, Any?>,
-        remove: (id: String, isTorrent: Boolean, withFiles: Boolean) -> Map<String, Any?>,
+        remove: (id: String, isTorrent: Boolean, withFiles: Boolean, transferInstance: String) -> Map<String, Any?>,
         retryDelay: () -> Unit = { Thread.sleep(1_000) },
-        commit: (idSet: Set<String>, finished: Boolean) -> Unit,
+        commit: (removed: Set<String>, unconfirmed: Set<String>, status: UndoStatus) -> Unit,
     ): Boolean {
         if (snap["ok"] != true) return false
         val qid = q.getString("id")
         val postReceipt = isJobReceipt(q, qid)
-        if (postReceipt && snap["downloads"] !is List<*>) return false
-        val torrents = Json.list(snap["torrents"])
-        val downloads = Json.list(snap["downloads"])
+        val torrents = undoInventory(snap, "torrents")
+        val downloads = undoInventory(snap, "downloads")
         if (postReceipt) {
+            if (downloads == null) return false
             adoptAdding(q, includeStopped = true) { entry ->
                 val mark = BatchRules.mark(qid, entry.getString("id"))
                 downloads.firstOrNull { it["origin"] == mark }?.get("id") as? String
             }
         }
-        val removedIds = ArrayList<String>()
-        var left = false
-        for (e in entries(q)) {
-            val eid = e.getString("id")
-            val target = e.optString("downloadId").ifEmpty { null }
-            if (!BatchRules.undoRemoves(e.optString("result"), e.optBoolean("preexisting")) || target == null) continue
-            val download = downloads.firstOrNull { it["id"] == target }
-            if (postReceipt && download?.get("origin") != BatchRules.mark(qid, eid)) continue
-            // The torrent with only what it fetched, or the download with its partial file.
-            // A busy engine gets a few short tries before the batch waits for the next start.
-            var removed = false
-            // A torrent added over files already on disk reuses them: its files go only when none was there before the add.
-            // A download can do the same: with sorting on, a video already in its type folder (left there by "Remove, keep
-            // files") is kept as the new download's file without fetching anything, and an earlier part file of the same
-            // link or video is carried on from. Neither file was only the batch's.
-            val torrent = !postReceipt && e.optString("kind") == "torrent"
-            val withFiles = if (torrent) {
-                BatchRules.torrentFilesOurs(torrents.firstOrNull { (it["id"] as? String)?.lowercase() == target.lowercase() })
-            } else if (postReceipt) {
-                download?.get("kept_existing") == false
-            } else {
-                BatchRules.downloadFilesOurs(download)
+        val removed = LinkedHashSet<String>()
+        val unconfirmed = LinkedHashSet<String>()
+        var retry = false
+        for (entry in entries(q)) {
+            val eid = entry.getString("id")
+            if (entry.optBoolean("undoUnconfirmed")) {
+                unconfirmed.add(eid)
+                continue
+            }
+            if (!BatchRules.undoRemoves(entry.optString("result"), entry.optBoolean("preexisting"))) continue
+            val torrent = !postReceipt && entry.optString("kind") == "torrent"
+            val inventory = if (torrent) torrents else downloads
+            if (inventory == null) {
+                retry = true
+                continue
+            }
+            val target = entry.optString("downloadId")
+            val instance = entry.optString("transferInstance")
+            val row = inventory.firstOrNull { (it["id"] as? String)?.equals(target, ignoreCase = torrent) == true }
+            if (target.isBlank() || instance.isBlank() || row == null || row["transferInstance"] != instance ||
+                (postReceipt && row["origin"] != BatchRules.mark(qid, eid))) {
+                unconfirmed.add(eid)
+                continue
+            }
+            // Only the batch's own bytes go. An add that reused an existing file keeps it.
+            val withFiles = when {
+                torrent -> BatchRules.torrentFilesOurs(row)
+                postReceipt -> row["kept_existing"] == false
+                else -> BatchRules.downloadFilesOurs(row)
             }
             for (attempt in 0 until 3) {
-                val res = remove(target, torrent, withFiles)
-                if (res["ok"] == true || res["code"] == "NOT_FOUND") { removed = true; break }
-                retryDelay()
+                val result = remove(target, torrent, withFiles, instance)
+                val rowRemoved = (result["details"] as? Map<*, *>)?.get("row_removed") == true
+                if (rowRemoved || result["code"] in setOf("NOT_FOUND", "STALE_TRANSFER")) {
+                    unconfirmed.add(eid)
+                    break
+                }
+                if (result["ok"] == true) {
+                    removed.add(eid)
+                    break
+                }
+                if (attempt < 2) retryDelay()
             }
-            if (removed) removedIds.add(eid) else left = true
+            if (eid !in removed && eid !in unconfirmed) retry = true
         }
-        val idSet = removedIds.toHashSet()
-        if (left) {
-            if (idSet.isNotEmpty()) commit(idSet, false)
-            return false
+        val status = when {
+            retry -> UndoStatus.RETRY
+            unconfirmed.isNotEmpty() -> UndoStatus.INCOMPLETE
+            else -> UndoStatus.COMPLETE
         }
-        commit(idSet, true)
-        return true
+        if (!retry || removed.isNotEmpty() || unconfirmed.isNotEmpty()) commit(removed, unconfirmed, status)
+        return !retry
     }
 
     /** The add option that keeps a restored queue's download paused, read from the queue as just loaded under the lock. */
@@ -1725,7 +1970,7 @@ object PlaylistQueue {
             val res = EngineHost.addDownload(photo.url, VideoSiteInfo.photoAddOptions(photo, url, name, folder, noSite = hidden, account = account) + ("origin" to BatchRules.mark(qid, eid)) + playlistExtra(q, e) + holdOf(fresh))
             val x = entries(fresh).first { it.optString("id") == eid }
             when {
-                res["ok"] == true -> { x.put("result", "added"); (res["id"] as? String)?.let { x.put("downloadId", it) } }
+                res["ok"] == true -> markAdded(x, res["id"] as? String, res["transferInstance"] as? String)
                 res["code"] == "DUPLICATE" -> selected.settlePhotoCollision(
                     x, res, rows, fresh.optBoolean("paused", false), photo.url, EngineHost::retryDownload,
                 )
@@ -1765,6 +2010,7 @@ object PlaylistQueue {
                     "site" to (if (e.has("site")) e.optString("site") else null),
                     "source" to (if (e.has("source")) e.optString("source") else null),
                 )
+                if (e.optBoolean("undoUnconfirmed")) row["undoUnconfirmed"] = true
                 if (batch) {
                     row["kind"] = e.optString("kind").ifEmpty { "video" }
                     if (e.optBoolean("preexisting")) row["preexisting"] = true
@@ -1787,6 +2033,7 @@ object PlaylistQueue {
             // The Audio settings the queue runs with, kept so a Try again keeps them.
             "audio" to q.optJSONObject("audio")?.let { a -> linkedMapOf("audioFormat" to a.optString("audioFormat"), "audioQuality" to a.optString("audioQuality"), "mp3Bitrate" to a.optString("mp3Bitrate")) },
         )
+        if (q.optBoolean("undoRetryable")) out["undoRetryable"] = true
         if (q.has("omittedVideos")) out["omittedVideos"] = q.optInt("omittedVideos")
         if (batch) {
             out["batch"] = true

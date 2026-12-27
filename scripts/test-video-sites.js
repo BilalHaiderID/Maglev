@@ -593,8 +593,8 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     const cancel = jobs.slice(jobs.indexOf('fun cancel('), jobs.indexOf('/** Runs every job on disk'));
     const lockEnd = cancel.indexOf('addedQueue?.let { return PlaylistQueue.takeBack');
     check('cancel deletes the file or takes the recent add under the lock, then kills and removes outside it',
-      lockEnd > 0 && /VideoWork\.delete\(c, id\)/.test(cancel.slice(0, lockEnd)) && /recentAdds\.remove\(id\)/.test(cancel.slice(0, lockEnd)) &&
-        /VideoSites\.cancel\(holderOf\(id\)\)/.test(cancel.slice(lockEnd)) && /EngineHost\.removeDownload\(dl, deleteFiles = true\)/.test(cancel.slice(lockEnd)));
+      lockEnd > 0 && /VideoWork\.delete\(c, id\)/.test(cancel.slice(0, lockEnd)) && /recentAdds\[id\]/.test(cancel.slice(0, lockEnd)) &&
+        /VideoSites\.cancel\(holderOf\(id\)\)/.test(cancel.slice(lockEnd)) && /return added\.cancel\(tapped\) \{ download, instance ->\s*EngineHost\.removeDownload\(download, deleteFiles = true, transferInstance = instance\)/.test(cancel.slice(lockEnd)));
     check('both checks and every save use the same verified page while the job keeps the original URL',
       jobs.includes('val transfer = TransferPage(url, result, info, postVideoAdmission(j, info), postVideoId(j) != null)')
       && jobs.split('if (inTransfers(transfer, audio != null))').length === 3
@@ -609,15 +609,15 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       /it\.optBoolean\("videoOnly"\) == completed\.optBoolean\("videoOnly"\)/.test(jobs));
     check('direct Video Undo records only a newly created download when add also supports refreshing an existing id',
       /return linkedMapOf\("ok" to true, "id" to id, "refreshed" to true\)/.test(read('modules/maglev-engine/android/src/main/java/com/maglev/engine/EngineHost.kt')) &&
-      /newDownloadId\(res\)\?\.let \{ remember\(id, it\) \}/.test(jobs) &&
+      /val instance = res\["transferInstance"\] as\? String\s*newDownloadId\(res\)\?\.let \{ remember\(id, it, instance\) \}/.test(jobs) && /val result = if \(instance == null\) undoUnconfirmed\(\) else try/.test(jobs) &&
       /fun newDownloadId\(.*\): String\?[\s\S]*?result\["ok"\] == true && result\["refreshed"\] != true/.test(jobs));
     check('mixed-post Video requires a proven item mark before checking space, reusing a transfer or starting an add',
       /if \(mixed\) postVideo\?\.let \{ mapOf\("origin" to it\.entryId\) \} else emptyMap\(\)/.test(jobs) &&
       /val videoReceipt = if \(audio != null\) emptyMap\(\) else transfer\.videoReceipt\(\)\s*if \(videoReceipt == null\) \{ fail\(c, id, VideoSites\.VIDEO_UNAVAILABLE\); return false \}[\s\S]*?val extra = hold \+ videoReceipt/.test(jobs));
     check('an add remembers its download for Undo, and a video already in Transfers by page link is not added again',
-      /remember\(id, it\)/.test(jobs) && /if \(inTransfers\(transfer, audio != null\)\) \{ alreadyIn\(c, id, audio != null, transfer\.ordinaryVideo\)/.test(jobs) && /private fun alreadyIn[\s\S]{0,400}VideoWork\.delete\(c, id\)/.test(jobs));
+      /remember\(id, it, instance\)/.test(jobs) && /if \(inTransfers\(transfer, audio != null\)\) \{ alreadyIn\(c, id, audio != null, transfer\.ordinaryVideo\)/.test(jobs) && /private fun alreadyIn[\s\S]{0,400}VideoWork\.delete\(c, id\)/.test(jobs));
     check('the duplicate check runs again inside the lock right before the add, and Undo measures its window from the tap, not from getting the lock',
-      /state"\) != "adding"\) return false[\s\S]{0,600}inTransfers\(transfer, audio != null\)[\s\S]{0,200}AudioAdd\.add/.test(jobs) && /val tapped = System\.currentTimeMillis\(\)[\s\S]{0,200}synchronized\(VideoWork\.lock\)[\s\S]{0,900}tapped - it\.at < RECENT_ADD_MS/.test(jobs));
+      /state"\) != "adding"\) return false[\s\S]{0,600}inTransfers\(transfer, audio != null\)[\s\S]{0,200}AudioAdd\.add/.test(jobs) && /val tapped = System\.currentTimeMillis\(\)\s*val added = synchronized\(VideoWork\.lock\)/.test(jobs) && /if \(!admitted && tapped - at >= RECENT_ADD_MS\)/.test(jobs));
     check('a remembered add is kept past the Undo window, so another job\'s add cannot drop it while Undo waits for the lock', /recentAdds\.entries\.removeIf \{ now - it\.value\.at > RECENT_ADD_MS \* 4 \}/.test(jobs));
     check('a waiting job starts its read only while fewer reads than Active downloads run',
       /awaitReadSlot\(c, id\) \|\| !startRead\(c, id\)/.test(jobs) && /max_active_downloads/.test(jobs));
@@ -629,15 +629,17 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
         read('handbook/engine-boundary.md').includes('`videoWorkCancel(id)`'));
     const postUndo = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/PlaylistQueue.kt');
     check('Undo of a shared post durably stops the owned queue under its job id before starting removes',
-      /else if \(PlaylistQueue\.isJobReceipt\(j, id\)\)[\s\S]{0,170}addedQueue = id/.test(jobs) &&
+      /else if \(PlaylistQueue\.isJobReceipt\(j, id\)\) \{[\s\S]{0,270}return undoUnconfirmed\(\)\s*addedQueue = id/.test(jobs) &&
       /addedQueue\?\.let \{ return PlaylistQueue\.takeBack\(c, it\) \}/.test(jobs) &&
       /fun takeBack\(c: Context, id: String\)[\s\S]{0,100}beginUndo\(c, id, post = true\)/.test(postUndo) &&
       /private fun beginUndo\([\s\S]*?synchronized\(addLock\)[\s\S]*?isJobReceipt\(q, id\)[\s\S]*?q\.put\("state", "undoing"\)\s*VideoWork\.save\(c, q, sync = true\)[\s\S]*?kick\(c, resumeId = id\)/.test(postUndo));
-    check('post Undo adopts only exact marks, skips preexisting downloads and retains the receipt until removal completes',
+    check('post Undo adopts only exact marks, skips preexisting downloads and retains the receipt until removal and cleanup complete',
       /adoptAdding\(q, includeStopped = true\)/.test(postUndo) &&
-      /BatchRules\.undoRemoves\(e\.optString\("result"\), e\.optBoolean\("preexisting"\)\)/.test(postUndo) &&
-      /if \(postReceipt && download\?\.get\("origin"\) != BatchRules\.mark\(qid, eid\)\) continue/.test(postUndo) &&
-      /if \(finished && isJobReceipt\(fresh, qid\)\) \{\s*VideoWork\.delete\(c, qid\)/.test(postUndo));
+      /BatchRules\.undoRemoves\(entry\.optString\("result"\), entry\.optBoolean\("preexisting"\)\)/.test(postUndo) &&
+      /row\["transferInstance"\] != instance \|\|\s*\(postReceipt && row\["origin"\] != BatchRules\.mark\(qid, eid\)\)\) \{\s*unconfirmed\.add\(eid\)/.test(postUndo) &&
+      /if \(status == UndoStatus\.COMPLETE && isJobReceipt\(fresh, qid\) && !fresh\.optBoolean\("cleanupDue"\)\) \{\s*VideoWork\.delete\(c, qid\)/.test(postUndo) && /UndoStatus\.INCOMPLETE -> fresh\.put\("state", "undoIncomplete"\)/.test(postUndo) &&
+      /if \(fresh\.optString\("state"\) == "undone" && isJobReceipt\(fresh, qid\)\) \{\s*VideoWork\.delete\(c, qid\)/.test(postUndo));
+
     check('a live job row offers Cancel', /label: C\.cancelJob[\s\S]{0,80}work\.cancel\(j\.id\)/.test(read('components/transfers/WorkRows.tsx')));
   }
   check('kotlin runs yt-dlp with --dump-single-json and --no-playlist', kt.includes('--dump-single-json') && kt.includes('--no-playlist'));
@@ -1068,6 +1070,14 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       work.queueAllAdded(complete) && !work.queueAllAdded(partial) && work.endedWithProblems(partial));
     check('background post: a restart without a notification cannot dismiss the omission',
       work.staleQueueIds([partial], new Set(['post']), 10).length === 0);
+    const incomplete = { ...complete, id: 'incomplete', batch: true, state: 'undoIncomplete', createdAt: Date.now() };
+    check('incomplete Undo keeps a visible receipt with no further Undo after restart',
+      work.endedWithProblems(incomplete) && !work.batchCanUndo(incomplete, Date.now()) &&
+      work.staleQueueIds([incomplete], new Set([incomplete.id]), Date.now()).length === 0);
+    check('only an explicit retry can resume incomplete Undo on the same queue',
+      /const retryingIncomplete = explicitRetry && q\?\.state === 'undoIncomplete' && q\.undoRetryable === true/.test(read('components/transfers/useVideoWork.ts')) &&
+      /retryingIncomplete && !q\?\.batch \? maglevEngine\.videoWorkCancel\(id\) : maglevEngine\.linkQueueUndo\(id\)/.test(read('components/transfers/useVideoWork.ts')) &&
+      /q\.undoRetryable[^\n]*work\.undo\(q\.id, true\)/.test(read('components/transfers/WorkRows.tsx')));
     check('background post: the job records omissions with its queue and sends them to both surfaces',
       read(`${KT}videosites/VideoJobs.kt`).includes('backgroundPostSpec(') &&
       read(`${KT}videosites/PlaylistQueue.kt`).includes('q.put("omittedVideos"') &&
@@ -2213,7 +2223,8 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     const missingAdoptionResolvers = [...queueSrc.matchAll(/\badoptAdding\s*\(\s*\w+(?:\s*,\s*includeStopped\s*=\s*(?:true|false))?\s*\)(?!\s*\{)/g)]
       .map((call) => queueSrc.slice(0, call.index).split('\n').length);
     check('queue: every direct adoption supplies a resolver', missingAdoptionResolvers.length === 0, missingAdoptionResolvers);
-    const batchAdoptionPaths = ['fun stop(', 'private fun storageFull(', 'private fun stopItself(', 'private fun stopSite(', 'private fun beginUndo('];
+    const batchAdoptionPaths = ['private fun stopLocked(', 'private fun storageFull(', 'private fun stopItself(', 'private fun stopSite(', 'private fun beginUndoLocked('];
+    check('queue: Stop serializes with cleanup and calls its adoption path', /synchronized\(retryLock\)\s*\{\s*stopLocked\(c, id\)/.test(queueSrc));
     check('queue: Stop, disk full, reader failures and batch Undo use batch adoption',
       batchAdoptionPaths.every((sig) => /\badoptBatchAdds\(q\)/.test(fnBody(queueSrc, sig))));
     check('queue: every result after a Stop is written only while the queue runs (Stop wins over a read that finishes late)',
@@ -2368,7 +2379,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
             const calls = [];
             const footer = require('node:vm').runInNewContext(footerJs, {
               React, View: 'View', Text: 'Text', Button: 'Button', QueueActions: render, styles: { bottom: {}, error: {} },
-              reopen, canTryWithAccount: () => account, queue: { state: 'done' }, keepsWaiting: () => removable, queuePaused: () => false,
+              undoIncomplete: false, reopen, canTryWithAccount: () => account, bulkRetryCount: () => 1, queue: { state: 'done' }, keepsWaiting: () => removable, queuePaused: () => false,
               retryable: retries, unreached: retries, noRoom: false, busy: false, stopping: false,
               C: { chooseAgain: 'Choose again', tryAgain: 'Try again', tryAgainFailed: () => 'Retry failed' },
               signInCopy: { queueTryWithAccount: 'Try account' }, workRowCopy: { resume: 'Resume' }, notices: { engine: { retryNoSpace: 'No space' } },
@@ -2402,9 +2413,9 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
           }
         }
       }
-      check('Done on the list closes it, keeps what waits and takes its notification down', /const done = async[\s\S]{0,260}if \(queue && keepsWaiting\(queue\)\) await maglevEngine\.videoWorkSeen\(id\);\s*else await maglevEngine\.videoWorkDismiss\(id\);\s*onClose\(\);/.test(screen)
+      check('Done on the list closes it, keeps what waits and takes its notification down', /const done = async[\s\S]{0,140}queuePaused\(queue\) \|\| queue\.cleanupPending \|\| queue\.undoRetryable\)\) \{ onClose\(\); return; \}[\s\S]{0,170}if \(queue && keepsWaiting\(queue\)\) await maglevEngine\.videoWorkSeen\(id\);\s*else await maglevEngine\.videoWorkDismiss\(id\);\s*onClose\(\);/.test(screen)
         && /AsyncFunction\("videoWorkSeen"\)[\s\S]{0,120}VideoNotices\.cancel\(it, id\)/.test(read(`${ktDir}MaglevEngineModule.kt`)));
-      check('the screen wires Remove only for a kept, unpaused list', /canRemove=\{keepsWaiting\(queue\) && !queuePaused\(queue\)\}[\s\S]{0,400}onRemove=\{\(\) => void remove\(\)\}/.test(screen));
+      check('the screen wires Remove only for a kept, unpaused list after cleanup and removal retry settle', /canRemove=\{keepsWaiting\(queue\) && !queuePaused\(queue\) && !queue\.cleanupPending && !queue\.undoRetryable\}[\s\S]{0,400}onRemove=\{\(\) => void remove\(\)\}/.test(screen));
       check('the header keeps the original Back handler', /<Screen title=\{isBatch \? BC\.detailsTitle : queue\.title \|\| C\.title\} onBack=\{onClose\}>/.test(screen));
       check('a list Stop Maglev paused is still running for the engine, so its screen offers no Remove', VW.queuePaused({ ...old.rate, state: 'paused' }) && ['done', 'stopped', 'full'].every((state) => !VW.queuePaused({ ...old.rate, state })));
       check('a Remove the engine refuses does not close the screen as if it had worked', /const remove = async[\s\S]{0,200}const res = await maglevEngine\.videoWorkDismiss\(id\);\s*if \(res\.ok\) return onClose\(\);[^;]*setBusy\(false\);\s*reload\.current\(\);/.test(screen));
@@ -2422,7 +2433,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
         ]) {
           const calls = [];
           const handlers = require('node:vm').runInNewContext(js, {
-            busy: initialBusy, queue: { waiting }, id: 'queue', keepsWaiting: (q) => q.waiting,
+            busy: initialBusy, stopInFlight: { current: false }, queue: { waiting }, id: 'queue', keepsWaiting: (q) => q.waiting, queuePaused: () => false,
             setBusy: (v) => calls.push(v ? 'busy' : 'ready'), onClose: () => calls.push('close'), reload: { current: () => calls.push('reload') },
             maglevEngine: { videoWorkSeen: async () => { calls.push('seen'); }, videoWorkDismiss: async () => { calls.push('dismiss'); return { ok: accepted }; } },
           });
@@ -2503,7 +2514,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     }
     const words = (await import('../constants/copy.ts'));
     check('a stopped list: an entry never tried says Waiting', PL.entryResultLabel(limited.entries[2], words.PLAYLIST_COPY.results) === 'Waiting');
-    const resumes = /unreachedCount\((q|queue)\)[\s\S]*?unreached > 0 \? workRowCopy\.resume : C\.tryAgainFailed\(/;
+    const resumes = /unreachedCount\((q|queue)\)[\s\S]*?unreached > 0 \? workRowCopy\.resume : [^\n]*C\.tryAgainFailed\(/;
     check('a stopped list: the button says Resume on its screen and in Transfers, and counts only what failed otherwise', resumes.test(read('app/choose-videos.tsx')) && resumes.test(read('components/transfers/WorkRows.tsx')));
     const again = read(`${ktDir}videosites/PlaylistQueue.kt`).split('private fun retryFailedLocked(')[1].slice(0, 4000);
     check('a stopped list: Kotlin runs what was never reached whatever stopped it, but leaves a missing account to its own button', /else r == "listStopped" && BatchRules\.restGoesOn\(why, withAccount\)/.test(again)

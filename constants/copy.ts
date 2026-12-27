@@ -107,6 +107,11 @@ export const notices = {
   },
   /** Multi-select actions on Transfers. */
   bulk: {
+    removed: (count: string | number) => `Removed ${toName(count)}.`,
+    unconfirmedFiles: (count: string | number) => `Couldn't confirm file cleanup for ${toName(count)}.`,
+    unconfirmedRemoval: (count: number) => count === 1
+      ? "Couldn't confirm removal. Check Transfers before trying again."
+      : `Couldn't confirm ${toName(count)} removals. Check Transfers before trying again.`,
     someFailed: (done: string | number, failed: string | number, verb: string | number) =>
       `${toName(verb)} ${toName(done)}. Couldn't finish ${toName(failed)}.`,
     allFailed: (failed: string | number, verb: string | number) => `Couldn't ${toName(verb)} ${toName(failed)}.`,
@@ -674,6 +679,8 @@ export const browserTabs = {
     setting: 'Open links in this group',
     settingSubtitle: 'New tabs opened from a tab in a group join that group.',
     settingsSection: 'Tabs',
+    stripSetting: 'Site icons',
+    stripSubtitle: 'Show icons in tabs, bookmarks, history and on the start page. Turn off to see site names in the bottom bar.',
     colours: {
       blue: 'Blue',
       purple: 'Purple',
@@ -1059,6 +1066,9 @@ export const linkBatchCopy = {
   summary: (added: number, total: number, failed: number) =>
     failed > 0 ? `Added ${added} of ${total}. ${failed} couldn't be added.` : `Added ${added} of ${total}.`,
   summaryUndone: 'Removed the links you added.',
+  removalUnconfirmed: "Removal unconfirmed",
+  undoRetryFailed: "Couldn't finish removing the downloads.",
+  summaryUndoIncomplete: "Couldn't confirm everything was removed. Check Transfers.",
   detailsTitle: 'Links',
   notAFile: 'Not a file, and no media on the page.',
   /** A link that isn't a video page and couldn't be added, by its kind, on the details screen. */
@@ -1937,6 +1947,7 @@ export const remindersCopy = {
   title: 'Want occasional reminders?',
   choose: 'Occasional reminders',
   body: 'Tips, updates and ways to support Maglev. At most once every 14 days. Download alerts stay the same.',
+  settingsBody: 'Occasional tips, updates and ways to support Maglev.',
   stop: 'Choose “Not now” twice in a row to stop reminders for good.',
   locked: 'Off · Locked. You chose “Not now” twice. Reminders have stopped for good.',
   blocked: 'Android has blocked these reminders.',
@@ -2260,6 +2271,9 @@ export const customSizeCopy = {
 
 /** Playlists: the Choose videos screen, its result list and the lines on Transfers. */
 export const PLAYLIST_COPY = {
+  stopFailed: "Couldn't stop adding.",
+  cleanupFailed: "Couldn't finish stopping. Try again.",
+  accountStopFailed: "Couldn't stop using your account.",
   chooseAgain: 'Choose again',
   oldSelection: 'This older list saved only item positions. Open the post and choose what to download again.',
   omittedVideos: (n: number) => `Maglev skipped ${n === 1 ? '1 unavailable video' : n + ' unavailable videos'}.`,
@@ -2962,6 +2976,8 @@ export const messageBarCopy = {
     /** Once, for someone who had blocked the old Problems channel: where those notices went. */
     needsYou: "Videos and links that couldn't be added now send a notification.",
     undoFailed: "Couldn't remove the links you added. Try again.",
+    videoCancelFailed: "Couldn't remove the video. Check Transfers.",
+    videoCancelPartial: "Removed the video from Transfers. Couldn't confirm file cleanup.",
     /** Undo was tapped after the batch's window ended (or on a list that can't be undone): nothing to try again. */
     undoEnded: 'Undo has ended. The links you added stay.',
     /** A batch or playlist where everything went in: the one toast it gets. */

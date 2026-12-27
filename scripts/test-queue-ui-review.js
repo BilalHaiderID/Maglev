@@ -30,10 +30,10 @@ async function checkQueueUi() {
     assert(from >= 0 && to > from);
     const makeRows = run(rowsSource.slice(from, to).replace('export function', 'function') + '\nuseWorkRows;', {
       useRouter: () => ({ push() {} }), useMemo: (fn) => fn(), Date,
-      ...P, queueAllAdded: () => false, queuePaused: () => false,
+      ...P, queueAllAdded: (item) => !!item.allAdded, queuePaused: () => false,
       queueLive: (item) => item.state === 'running' || item.state === 'waitingNetwork', batchCanUndo: () => false,
       listStoppedLine: () => null,
-      C: { title: 'Videos', summary: { done: () => 'Done', full: () => 'Full', stopped: () => 'Stopped' }, tryAgainFailed: (n) => `Retry ${n}`, showDetails: 'Details' },
+      C: { title: 'Videos', summary: { done: () => 'Done', full: () => 'Full', stopped: () => 'Stopped' }, tryAgain: 'Try again', tryAgainFailed: (n) => `Retry ${n}`, showDetails: 'Details', cleanupFailed: 'Could not finish stopping' },
       signInCopy: { queueNeedAccount: () => 'Needs account', queueTryWithAccount: 'Use account' },
       workRowCopy: { remove: 'Remove', resume: 'Resume' }, BC: {},
     });
@@ -47,8 +47,30 @@ async function checkQueueUi() {
     }
     const mixed = makeRows({ ...work, queues: [{ ...q, id: 'q', total: 2, entries: [account, ordinary] }] });
     assert(!mixed[0].buttons.some((b) => b.label.startsWith('Retry ')), 'Transfers does not overcount mixed failures');
+    assert(mixed[0].buttons.some((b) => b.label === 'Try again'), 'Transfers offers an unnumbered retry for the ordinary failure');
     const clear = makeRows({ ...work, queues: [{ ...q, id: 'q', total: 1, entries: [ordinary] }] });
     assert(clear[0].buttons.some((b) => b.label === 'Retry 1'), 'Transfers keeps known ordinary bulk retry');
+    const finished = { ...q, id: 'q', total: 1, allAdded: true, entries: [{ ...ordinary, result: 'added' }] };
+    assert.equal(makeRows({ ...work, queues: [finished] }).length, 0, 'ordinary completed queue remains hidden');
+    const cleanup = makeRows({ ...work, queues: [{ ...finished, cleanupPending: true }] });
+    assert.equal(cleanup.length, 1, 'completed queue remains visible while cleanup needs attention');
+    assert(cleanup[0].buttons.some((b) => b.label === 'Details'), 'cleanup has an explicit recovery route');
+    assert(!cleanup[0].buttons.some((b) => b.label === 'Remove'), 'cleanup is not dismissible early');
+    for (const batch of [true, false]) {
+      for (const cleanupPending of [true, false]) {
+        for (const undoRetryable of [true, false]) {
+          const calls = [];
+          const item = { ...q, id: 'receipt', title: 'Test', state: 'undoIncomplete', entries: [ordinary], total: 1, batch, cleanupPending, undoRetryable };
+          const [row] = makeRows({ ...work, queues: [item], undo: (...args) => calls.push(args) });
+          const labels = row.buttons.map((button) => button.label);
+          assert.equal(labels.includes('Remove'), !cleanupPending && !undoRetryable);
+          assert.equal(labels.includes('Try again'), undoRetryable);
+          if (cleanupPending) assert(labels.includes('Details'), 'cleanup stays accessible beside removal retry');
+          row.buttons.find((button) => button.label === 'Try again')?.onPress();
+          assert.deepEqual(calls, undoRetryable ? [['receipt', true]] : []);
+        }
+      }
+    }
     const waiting = { ...q, id: 'q', total: 4, stoppedWhy: 'other', listStoppedBy: 'SITE_RATE_LIMITED', entries: [account,
       { ...ordinary, code: 'SITE_RATE_LIMITED' }, { id: 'c', result: 'listStopped' }, { id: 'd', result: 'listStopped' }] };
     assert(makeRows({ ...work, queues: [waiting] })[0].buttons.some((b) => b.label === 'Resume'), 'waiting entries retain Resume when bulk count is uncertain');
@@ -63,13 +85,17 @@ async function checkQueueUi() {
   assert(readable.buttons.some((b) => b.id === 'tryWithAccount'), 'readable file keeps account retry');
 
   const screen = read('app/choose-videos.tsx');
+  assert.match(screen, /const canStopAdding = queue.state === 'running' \|\| queue.state === 'waitingNetwork'/, 'Undo in progress cannot show a Stop adding control');
+  assert.match(screen, /const canRetryStop = settled && \(cleanupPending \|\| stopFailed\)/, 'pending cleanup exposes a retry after Undo settles');
+  assert.match(screen, /<ButtonPair keepOrder>[\s\S]*?queueStopAccount[\s\S]*?C\.stopAdding[\s\S]*?<\/ButtonPair>/, 'running queue stops share an accessible pair');
+  assert.match(read('modules/maglev-engine/src/MaglevEngine.types.ts'), /cleanupPending\?: boolean/, 'cleanup is a typed queue bridge field');
   {
     const start = screen.indexOf('  useEffect(() => {\n    let alive = true;', screen.indexOf('function QueueView('));
     const end = screen.indexOf('\n\n  const tryWithAccount', start);
     assert(start >= 0 && end > start);
     const requests = [], timers = new Map(), reload = { current: () => {} }, shown = [];
     let nextTimer = 0;
-    const env = { id: 'q', reload, READ_RETRIES: 3, READ_RETRY_MS: 100, POLL_MS: 1000,
+    const env = { id: 'q', onClose() {}, retriedPostUndo: { current: false }, reload, READ_RETRIES: 3, READ_RETRY_MS: 100, POLL_MS: 1000,
       useEffect: (fn) => fn(), setGone() {}, setQueue: (v) => shown.push(v),
       setTimeout: (fn) => { const id = ++nextTimer; timers.set(id, fn); return id; }, clearTimeout: (id) => timers.delete(id),
       maglevEngine: { videoWorkList: () => new Promise((resolve) => requests.push(resolve)) } };
@@ -93,24 +119,63 @@ async function checkQueueUi() {
     await new Promise(setImmediate);
     assert.equal(shown.at(-1).title, 'latest', 'a late batch detail cannot replace a newer refresh');
     assert.equal(timers.size, 1, 'a late batch detail cannot schedule another timer');
+    reload.current();
+    requests[4]({ ok: true, queues: [{ id: 'q', state: 'undone', cleanupPending: true }] });
+    await new Promise(setImmediate);
+    reload.current();
+    requests[5]({ ok: false });
+    await new Promise(setImmediate);
+    assert.equal(shown.at(-1).cleanupPending, true, 'a failed read cannot confirm removal');
+    reload.current();
+    requests[6]({ ok: true, queues: [] });
+    await new Promise(setImmediate);
+    assert.equal(shown.at(-1), null, 'a removed receipt cannot keep showing a cleanup failure');
   }
   const countLine = screen.match(/const retryable = [^\n]+/);
   assert(countLine, 'queue details has a retry count');
-  for (const entries of [[account], [account, ordinary]]) {
+  for (const [entries, expected] of [[[account], 0], [[account, ordinary], 1]]) {
     const visibleCount = run(countLine[0] + '\nretryable;', {
-      isBatch: false, reopen: null, unreached: 0, queue: { ...q, entries }, bulkRetryCount: P.bulkRetryCount,
-      retryableEntries: P.retryableEntries,
+      undoIncomplete: false, isBatch: false, reopen: null, unreached: 0, queue: { ...q, entries }, bulkRetryCount: P.bulkRetryCount,
+      retryableEntries: P.retryableEntries, safeBulkRetryCount: P.safeBulkRetryCount,
     });
-    assert.equal(visibleCount, 0, 'queue details hides uncertain bulk count');
+    assert.equal(visibleCount, expected, 'queue details enables only a known non-account retry');
   }
   {
     const queue = { ...q, stoppedWhy: 'other', listStoppedBy: 'SITE_RATE_LIMITED',
       entries: [account, { ...ordinary, code: 'SITE_RATE_LIMITED' }, { id: 'c', result: 'listStopped' }, { id: 'd', result: 'listStopped' }] };
     const result = run(countLine[0] + '\nretryable;', {
-      isBatch: false, reopen: null, queue, unreached: P.unreachedCount(queue),
-      bulkRetryCount: P.bulkRetryCount, retryableEntries: P.retryableEntries,
+      undoIncomplete: false, isBatch: false, reopen: null, queue, unreached: P.unreachedCount(queue),
+      bulkRetryCount: P.bulkRetryCount, safeBulkRetryCount: P.safeBulkRetryCount, retryableEntries: P.retryableEntries,
     });
-    assert.equal(result, 2, 'queue details enables the unnumbered Resume for the independently eligible entries');
+    assert.equal(result, 3, 'queue details enables the unnumbered Resume for the independently eligible entries');
+  }
+  {
+    const from = screen.indexOf('      let shown = found;');
+    const to = screen.indexOf('      // A completed cleanup', from);
+    for (const state of ['running', 'paused', 'done']) {
+      const found = { state, batch: true, usesAccount: state === 'running', cleanupPending: state === 'done', noticeShowing: true };
+      const entry = { id: 'entry' };
+      let shown;
+      const merge = run('(async () => {' + screen.slice(from, to) + '})', {
+        found, id: 'q', alive: true, mine: 1, generation: 1, setQueue: (value) => { shown = value; },
+        maglevEngine: { linkQueueGet: async () => ({ ok: true, queue: { state: 'running', entries: [entry] } }) },
+      });
+      await merge();
+      assert.deepEqual({ ...shown }, { ...found, entries: [entry] });
+    }
+    const fromRetry = screen.indexOf('  const retryFailedHere = async');
+    const toRetry = screen.indexOf('  const retry = async', fromRetry);
+    let busy = false, refused = false;
+    const stopInFlight = { current: false };
+    const failed = run(screen.slice(fromRetry, toRetry) + '\nretryFailedHere;', {
+      busy, stopInFlight, id: 'q', haptic() {}, setBusy: (value) => { busy = value; },
+      setRefused: (value) => { refused = value; },
+      maglevEngine: { videoQueueRetryFailed: async () => { throw Error('offline'); } },
+    });
+    await failed();
+    assert.equal(busy, false);
+    assert.equal(stopInFlight.current, false);
+    assert.equal(refused, true);
   }
   const start = screen.indexOf('  const stop = async () => {', screen.indexOf('function QueueView('));
   const end = screen.indexOf('\n  const done = async () => {', start);
@@ -119,7 +184,7 @@ async function checkQueueUi() {
     let complete, enabled = true, refused = false, calls = 0, reloaded = 0;
     const stopInFlight = { current: false };
     const handler = run(screen.slice(start, end) + '\nstop;', {
-      stopInFlight, stopping: false, id: 'q', haptic() {}, setStopping: (v) => { enabled = !v; },
+      stopInFlight, busy: false, stopping: false, id: 'q', haptic() {}, setStopping: (v) => { enabled = !v; },
       setStopFailed: (v) => { refused = v; }, reload: { current: () => { reloaded++; } },
       maglevEngine: { videoQueueStop: () => { calls++; return new Promise((resolve, reject) => { complete = () => outcome === 'reject' ? reject(Error('offline')) : resolve({ ok: outcome === 'ok' }); }); } },
     });
@@ -135,6 +200,39 @@ async function checkQueueUi() {
   }
   const retryStart = screen.indexOf('  const retry = async () => {', screen.indexOf('function QueueView('));
   const retryEnd = screen.indexOf('\n  if (gone && !queue)', retryStart);
+  assert.match(screen, /accessibilityLabel=\{canRetryStop && !stopping \? C\.cleanupFailed : undefined\}/,
+    'cleanup retry has a distinct spoken name from a download retry');
+  for (const [state, cleanupPending, expected] of [
+    ['paused', false, 0], ['undone', true, 0], ['undone', false, 0], ['stopped', true, 0],
+    ['stopped', false, 1], ['full', true, 1], ['done', true, 1],
+  ]) {
+    const queue = { ...q, state, cleanupPending, entries: [ordinary], quality: '720p', title: 'List' };
+    const legacy = { ...queue, entries: [{ ...ordinary, kind: 'photo', id: 'photo-3' }] };
+    assert.equal(!!P.reselectPost(legacy), !!expected, 'legacy positions cannot restart a held or withdrawn post');
+    const calls = [];
+    const env = {
+      ...P, queue, undoIncomplete: false, isBatch: false, reopen: null, undoIncomplete: false, busy: false, stopInFlight: { current: false },
+      id: 'old', haptic() {}, setBusy() {}, setNoRoom() {}, setRefused() {}, setStopping() {}, noRoomLeft: () => false,
+      retryFailedHere: async () => calls.push('in-place'), reload: { current() {} },
+      router: { replace: ({params}) => calls.push(params.queue) }, showNotice: () => calls.push('notice'),
+      notices: { engine: { removeFailed: () => 'dismiss failed' } },
+      maglevEngine: {
+        getFreeSpace: async () => null, videoQueueRetryFailed: async () => { calls.push('in-place'); return {ok:true}; },
+        videoQueueStart: async () => { calls.push('start'); return {ok:true,id:'new'}; },
+        videoWorkDismiss: async () => { calls.push('dismiss'); return {ok:false}; },
+      },
+    };
+    assert.equal(run(countLine[0] + '\nretryable;', env), expected, state + ' cleanup=' + cleanupPending);
+    const retryQueue = run(screen.slice(retryStart, retryEnd) + '\nretry;', env);
+    await retryQueue();
+    assert.deepEqual(calls, !expected ? [] : state === 'stopped' ? ['start','dismiss','notice','new'] : ['in-place']);
+    if (state === 'stopped' && expected) {
+      calls.length = 0;
+      env.maglevEngine.videoWorkDismiss = async () => { throw Error('lost reply'); };
+      await retryQueue();
+      assert.deepEqual(calls, ['start','notice','new']);
+    }
+  }
   let calls = 0;
   const retry = run(screen.slice(retryStart, retryEnd) + '\nretry;', {
     queue: { state: 'full', entries: [ordinary] }, busy: false, stopInFlight: { current: true },
@@ -174,6 +272,7 @@ async function checkQueueUi() {
   for (const path of ['app/choose-videos.tsx', 'app/add-download.tsx', 'app/download-options.tsx', 'components/transfers/WorkRows.tsx']) {
     assert.match(read(path), /BROWSER_ACTION_ACCESSIBILITY_LABEL/, `${path} supplies the spoken browser name`);
   }
+  await require('./test-queue-recovery-review')();
   console.log('queue UI review: all checks passed');
 }
 

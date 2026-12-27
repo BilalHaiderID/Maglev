@@ -154,6 +154,10 @@ function check(name, fn) {
         if (state.failReview || state.pending !== false || !state.review || state.unreadable ||
             state.current.length || state.never || rev !== (state.revision ?? 0)) return { ok: false, code: 'PW_BUSY' };
         state.review = false;
+        if (state.loseReviewReply) {
+          state.statusUnavailable = state.loseReviewStatus;
+          throw Error('lost review reply');
+        }
         return { ok: true };
       },
     };
@@ -223,6 +227,38 @@ function check(name, fn) {
       }
     });
   }
+  await later('a committed review with a lost reply never clears the vault again', async () => {
+    for (const loseReviewStatus of [false, true]) {
+      const s = clearState();
+      s.loseReviewReply = true;
+      s.loseReviewStatus = loseReviewStatus;
+      const clear = passwordBridge(s).bridge.passwordsApi.passwordsClear;
+      const first = await clear();
+      if (loseReviewStatus) {
+        assert.equal(first.code, 'PW_CLEAR_PARTIAL');
+        s.statusUnavailable = false;
+        assert.equal((await clear()).ok, true);
+      } else {
+        assert.equal(first.ok, true);
+      }
+      assert.equal(s.clearCalls, 1);
+      assert.deepEqual(s.reviewCalls, [1]);
+    }
+  });
+  await later('newer credentials stay after a lost review reply', async () => {
+    const s = clearState();
+    s.loseReviewReply = true;
+    s.loseReviewStatus = true;
+    const clear = passwordBridge(s).bridge.passwordsApi.passwordsClear;
+    assert.equal((await clear()).code, 'PW_CLEAR_PARTIAL');
+    s.statusUnavailable = false;
+    s.current = ['newer'];
+    s.revision++;
+    assert.equal((await clear()).code, 'PW_CLEAR_PARTIAL');
+    assert.deepEqual(s.current, ['newer']);
+    assert.equal(s.clearCalls, 1);
+    assert.deepEqual(s.reviewCalls, [1]);
+  });
   await later('foreground verification rejects a late exception and keeps review durable', async () => {
     const s = clearState();
     s.beforeReview = async () => { s.never = 1; s.revision++; };
@@ -1011,6 +1047,25 @@ function check(name, fn) {
     assert.deepEqual(readable, [true, false]);
   });
 
+  await later('the Undo search result matches the actual password row only while an import can be undone', async () => {
+    const { SETTINGS_INDEX } = await import('../utils/settingsIndex.ts');
+    const { pickAnchor, rowKey, sectionKey } = await import('../components/settings/settingsFocusMatch.ts');
+    const entry = SETTINGS_INDEX.find((e) => e.id === 'passwords-undo');
+    assert.ok(entry);
+    for (const undo of [null, { added: 1, replaced: 2 }]) {
+      const status = { phoneApp: { set: false, name: null }, inCharge: 'maglev', chosen: 'maglev', canSave: true, whyNot: null, asking: true, saved: 5, lost: 0, never: 0, undo };
+      const p = open('app/settings/passwords.tsx', {}, { modules: {
+        'expo-file-system': {}, 'maglev-engine': { useWebViewAvailable: () => true }, UndoImport: names, picker: {}, logic: { phoneAppName: () => 'Example Keys' },
+        usePasswords: { moveOldSignIns: async () => {}, usePasswordsStatus: () => ({ data: status, error: null, reload() {} }) },
+      } });
+      assert.equal(p.one('ListRow', { title: copy.page.never }).subtitle, copy.page.neverCount(0));
+      const rows = p.all('ListRow').map(r => rowKey(r.props.title));
+      const group = sectionKey('Saved in Maglev');
+      assert.equal(rows.includes(rowKey(entry.title)), !!undo);
+      assert.equal(pickAnchor(entry, [...rows, group]), undo ? rowKey(entry.title) : group);
+    }
+  });
+
   await later('an unreadable store offers a new read without suggesting or starting a clear', async () => {
     let reloads = 0, clears = 0;
     const data = { phoneApp: { set: false }, inCharge: 'maglev', whyNot: 'PW_STORE_UNREADABLE', canSave: false,
@@ -1344,6 +1399,12 @@ function check(name, fn) {
         else assert.equal(f?.text, texts[i], code);
       });
     }
+  });
+  check('an unreadable list can only be retried', () => {
+    const f = failure({ ok: false, code: 'PW_STORE_UNREADABLE' });
+    assert.equal(f.action, 'retry');
+    assert.equal(f.label, copy.tryAgain);
+    assert.equal(rows.find(([, code]) => code.includes('PW_STORE_UNREADABLE'))[3], copy.tryAgain);
   });
   check('every action the contract names has a button', () => {
     for (const [, codes, , action] of rows) {
