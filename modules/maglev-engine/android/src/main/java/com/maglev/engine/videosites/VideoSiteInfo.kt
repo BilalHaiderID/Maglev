@@ -553,8 +553,8 @@ object VideoSiteInfo {
 
     /**
      * The quality list of a trimmed read, as utils/videoSites.ts builds it. [phoneLanguage] ("en") is set when the
-     * Sound language setting is "Phone's language": a track in that language is used when the video has one, else
-     * the original, as `phoneTrackKey` does on the screen. [support] is what this phone decodes (`CodecProbe.get`): each
+     * Sound language setting is "Phone's language": a usable track in that language is used when available, else
+     * the original. [support] is what this phone decodes (`CodecProbe.get`): each
      * height takes the picture it plays best and a height with nothing it can play is marked [Option.wontPlay]; null
      * counts every format as playable.
      */
@@ -593,13 +593,22 @@ object VideoSiteInfo {
             if (aLang.isNotEmpty() || bLang.isNotEmpty()) return aLang.isNotEmpty() && aLang == bLang
             return rankOf(a) == rankOf(b)
         }
-        // Phone's language: a ranked, non-description track in that language replaces the original's, unless the
-        // original already is in it.
+        val singleFiles = all.filter { kindOf(it.f) == Kind.SINGLE && (str(it.f, "ext") == "mp4" || str(it.f, "ext") == "m4v") }
+        val pictureStreams = streams.filter { kindOf(it.f) == Kind.SINGLE }
+        val plainSounds = all.filter {
+            kindOf(it.f) == Kind.AUDIO && !(str(it.f, "format_id") ?: "").endsWith("-drc") && audioCodecOf(it.f) in setOf("mp3", "flac", "wav")
+        }
+        // Opus alone is a source for the audio ladder but cannot give the card a row. Prefer a phone-language
+        // track only if that sound can appear in a card row, otherwise leave the original selection in place.
         val phone = phoneLanguage?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         fun baseLang(c: Cand) = (str(c.f, "language") ?: "").trim().lowercase().substringBefore('-')
         val groupCount = referenceAudio.map { (str(it.f, "language") ?: "").trim().lowercase() to description(it) }.distinct().size
         val phonePool = if (phone != null && groupCount > 1) {
-            referenceAudio.filter { baseLang(it) == phone && !description(it) }
+            val rowSounds = savableAudio + plainSounds + streams.filter { kindOf(it.f) == Kind.AUDIO } +
+                (singleFiles + pictureStreams).filter { (shortEdge(it.f) ?: 0) <= MAX_VIDEO_HEIGHT }
+            referenceAudio.filter { lead ->
+                baseLang(lead) == phone && !description(lead) && rowSounds.any { sameSound(it, lead) }
+            }
         } else {
             emptyList()
         }
@@ -636,7 +645,6 @@ object VideoSiteInfo {
             val language = (str(c.f, "language") ?: "").trim().lowercase()
             return if (selectedLanguage.isNotEmpty()) language == selectedLanguage else selectedRank != null && rankOf(c) == selectedRank
         }
-        val singleFiles = all.filter { kindOf(it.f) == Kind.SINGLE && (str(it.f, "ext") == "mp4" || str(it.f, "ext") == "m4v") }
         val singles = singleFiles.filter(::matchesSound)
 
         val heights = LinkedHashSet<Int?>()
@@ -700,7 +708,7 @@ object VideoSiteInfo {
         // A site that only streams (SoundCloud, some Twitch videos) has no plain file for a kind: the best stream of that
         // kind stands in, saved by the stream path. Plain files always win. As the same step in buildVideoSiteInfo.
         if (options.none { !it.audioOnly }) {
-            val pictures = streams.filter { kindOf(it.f) == Kind.SINGLE && matchesSound(it) }
+            val pictures = pictureStreams.filter(::matchesSound)
             val rows = LinkedHashSet<Int?>().also { set -> pictures.forEach { set += shortEdge(it.f) } }
                 .filter { it == null || it <= MAX_VIDEO_HEIGHT }.sortedByDescending { it ?: -1 }.take(MAX_QUALITIES)
                 .mapNotNull { h ->
@@ -721,10 +729,9 @@ object VideoSiteInfo {
         // A page whose only sound is a plain MP3 file (Bandcamp), or a FLAC or WAV one, has no row yet, so no screen could
         // save it: offer that file as it is (it plays as saved; Opus stays left out). Only when nothing else is offered, so no other site's list changes. As the same step in buildVideoSiteInfo.
         if (options.isEmpty()) {
-            fun plainSounds(vararg codecs: String) = all.filter {
-                kindOf(it.f) == Kind.AUDIO && (selectedLead == null || sameSound(it, selectedLead)) && matchesSound(it) && !(str(it.f, "format_id") ?: "").endsWith("-drc") && !it.f.optBoolean("has_drm", false) && audioCodecOf(it.f) in codecs
-            }
-            (best(plainSounds("mp3")) ?: best(plainSounds("flac", "wav")))?.let { c ->
+            val sounds = plainSounds.filter { (selectedLead == null || sameSound(it, selectedLead)) && matchesSound(it) }
+            val mp3 = sounds.filter { audioCodecOf(it.f) == "mp3" }
+            best(mp3.ifEmpty { sounds })?.let { c ->
                 val est = sizeOf(c.f) ?: streamSizeOf(c.f, duration)
                 options += Option("audio-${str(c.f, "format_id") ?: c.index}", null, true, false, str(c.f, "ext")?.ifEmpty { null } ?: SOURCE_EXT.getValue(audioCodecOf(c.f)!!), est, part(c.f), null, est != null && isExactSize(c.f))
             }

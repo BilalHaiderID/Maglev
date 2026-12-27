@@ -106,6 +106,7 @@ object SignInGrants {
 
     /** `YouStop`: removes every grant for [site], inside the same lock section as the site's removal from the list. Call under [SignInFiles.lock]. */
     internal fun revokeLocked(c: Context, site: String) {
+        SignInFiles.invalidateReadGeneration()
         val items = read(c)
         val kept = items.filter { it.optString("site") != site }
         if (kept.size != items.size) write(c, kept)

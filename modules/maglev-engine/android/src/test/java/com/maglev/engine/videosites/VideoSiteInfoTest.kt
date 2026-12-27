@@ -36,6 +36,35 @@ class VideoSiteInfoTest {
         assertEquals(listOf("wrong", "audio-de"), VideoSiteInfo.build(read, "de").options.map { it.id })
     }
 
+    @Test fun phoneLanguageFallsBackWhenOnlyItsOpusIsAvailable() {
+        val read = JSONObject("""{"formats":[
+          {"format_id":"picture","url":"https://media.test/picture.mp4","protocol":"https","ext":"mp4","height":720,"vcodec":"avc1.4d401f","acodec":"none"},
+          {"format_id":"en","url":"https://media.test/en.m4a","protocol":"https","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","language":"en","language_preference":10},
+          {"format_id":"de-opus","url":"https://media.test/de.opus","protocol":"https","ext":"opus","vcodec":"none","acodec":"opus","language":"de","language_preference":-1}
+        ]}""")
+        val fallback = VideoSiteInfo.build(read, "de")
+        assertEquals(listOf("picture+en", "audio-en"), fallback.options.map { it.id })
+        assertEquals(listOf("en"), fallback.audioSources.map { it.id })
+        assertEquals("https://media.test/en.m4a", fallback.options.first().audio?.url)
+
+        fun withSound(ext: String, codec: String, protocol: String = "https") = JSONObject(read.toString()).also {
+            it.getJSONArray("formats").put(JSONObject("""{
+              "format_id":"de-$ext","url":"https://media.test/de.$ext","protocol":"$protocol","ext":"$ext",
+              "vcodec":"none","acodec":"$codec","language":"de","language_preference":-1
+            }"""))
+        }
+        assertEquals(listOf("picture+de-m4a", "audio-de-m4a"), VideoSiteInfo.build(withSound("m4a", "mp4a.40.2"), "de").options.map { it.id })
+        assertEquals(listOf("audio-de-flac"), VideoSiteInfo.build(withSound("flac", "flac"), "de").options.map { it.id })
+        assertEquals(listOf("audio-de-m3u8"), VideoSiteInfo.build(withSound("m3u8", "mp4a.40.2", "m3u8_native"), "de").options.map { it.id })
+
+        val combined = JSONObject(read.toString())
+        combined.getJSONArray("formats").put(JSONObject("""{
+          "format_id":"combined-de","url":"https://media.test/de.mp4","protocol":"https","ext":"mp4",
+          "height":720,"vcodec":"avc1.4d401f","acodec":"mp4a.40.2","language":"de"
+        }"""))
+        assertEquals(listOf("combined-de", "audio-extract-combined-de"), VideoSiteInfo.build(combined, "de").options.map { it.id })
+    }
+
     @Test fun unrankedLabeledSoundsDoNotMix() {
         val read = JSONObject("""{"formats":[
           {"format_id":"en","url":"https://media.test/en.m4a","protocol":"https","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","language":"en","abr":128},

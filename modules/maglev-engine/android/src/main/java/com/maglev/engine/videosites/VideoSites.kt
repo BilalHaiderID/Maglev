@@ -523,6 +523,17 @@ object VideoSites {
 
     private val readSeq = java.util.concurrent.atomic.AtomicLong()
     private val readsLock = Any()
+    private val completedOptions = CompletedPrivateOptions()
+
+    internal fun issueCompletedOptions(url: String, answer: Answer, readAt: Long, generation: Long): String? {
+        val clean = runCatching { validateUrl(url) }.getOrNull() ?: return null
+        val grant = CompletedPrivateOptions.Grant(clean, answer, readAt, generation)
+        val holder = synchronized(readsLock) {
+            completedOptions.issue(grant, System.currentTimeMillis(), SignInFiles.readCacheGeneration())
+        } ?: return null
+        limitRead(holder, null)
+        return holder
+    }
     /** Live reads by join key. Guarded by [readsLock]. */
     private val readsByKey = HashMap<String, Read>()
     /** Live reads by holder id. Guarded by [readsLock]. */
@@ -668,6 +679,16 @@ object VideoSites {
         try {
             synchronized(readsLock) {
                 claimLocked(holder)
+                if (takeOver != null) {
+                    val now = System.currentTimeMillis()
+                    val privateOptions = mode == SIGN_IN_OFF && !fresh && holder.startsWith("options-private-")
+                    val grant = completedOptions.take(takeOver, clean, privateOptions, now, SignInFiles.readCacheGeneration())
+                    if (grant != null) {
+                        privateReadAt.set(grant.readAt)
+                        val answer = grant.answer
+                        return Answer(answer.json, answer.signIn.copy(explicit = true), answer.keepsCookies)
+                    }
+                }
                 // A job may have already acquired its hold, while Options names the old holder here.
                 if (mode == SIGN_IN_OFF) {
                     if (takeOver != null) checkPrivateHolder(takeOver, clean)
@@ -1311,6 +1332,7 @@ object VideoSites {
     fun cancel(holder: String): Boolean {
         val read: Read
         synchronized(readsLock) {
+            if (completedOptions.discard(holder)) return true
             val found = readsByHolder.remove(holder)
             if (found == null) {
                 // Reserved but not started yet: mark it, and the read refuses to start.

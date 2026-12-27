@@ -7,6 +7,7 @@ const read = path => fs.readFileSync(path, 'utf8');
 const options = read('app/download-options.tsx');
 const rows = read('components/transfers/WorkRows.tsx');
 const native = name => read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/' + name + '.kt');
+const card = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickVideoFlow.kt');
 const sites = native('VideoSites'), jobs = native('VideoJobs'), lyrics = native('LyricsStaging');
 const url = 'https://example.test/song';
 function callback(source, start, end, name, context) {
@@ -46,7 +47,7 @@ async function open(privateOpen, used, mode, marked = false, explicit, holder = 
 function recover(hidden) {
   let route;
   const fix = callback(rows, 'function jobFix(', 'function jobRow(', 'jobFix', {
-    C: { openJob: 'Open' }, quickShareCopy: { video: { openInBrowser: 'Browser' } },
+    BROWSER_ACTION_ACCESSIBILITY_LABEL: 'Open in browser', C: { openJob: 'Open' }, quickShareCopy: { video: { openInBrowser: 'Browser' } },
     openBrowser: () => { route = 'browser'; },
   });
   fix({ private: hidden, action: 'open_browser', code: 'SITE_NO_VIDEO', url }, { push: to => { route = to; } }).onPress();
@@ -137,6 +138,19 @@ const checks = {
     assert.equal((await open(true, false, undefined, false, true)).mode, 'off');
     const authorized = await save(true, 'audio', true);
     assert(authorized.stats.noSite && authorized.stats.account && authorized.lyricsPrivate);
+  },
+  async 'a completed native holder carries the explicit answer into private Options'() {
+    const launch = card.slice(card.indexOf('fun moreOptions()'), card.indexOf('private fun launchLink('));
+    assert(launch.includes('video?.takeIf { it.readUrl == link }'));
+    assert(launch.includes('keepPrivate = completed?.privateRead == true'));
+    assert(launch.includes('VideoSites.issueCompletedOptions(link, completed.answer, completed.readAt, generation)'));
+    const grant = sites.slice(sites.indexOf('completedOptions.take(takeOver'), sites.indexOf('// A job may have already'));
+    assert(grant.includes('privateReadAt.set(grant.readAt)'));
+    assert(grant.includes('answer.signIn.copy(explicit = true)'));
+    const result = await open(true, true, undefined, false, true, 'options-completed-proof');
+    assert.equal(result.phase, 'open');
+    assert.equal(result.mode, 'on');
+    assert.equal(result.lookups, 0);
   },
   async 'private options reject a completed account retry before using its answer'() {
     for (const used of [true, false]) {
