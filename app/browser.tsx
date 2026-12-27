@@ -8,7 +8,7 @@ import { withDebugPress } from '../components/ui/DebugPressable';
 import { useFocusRing } from '../components/ui/useFocusRing';
 import { useMotion } from '../components/ui/useMotion';
 import { PRESS_SINK } from '../components/motion';
-import { notePressed } from '../utils/lastPressed';
+import { notePressed, returnFocusTo } from '../utils/lastPressed';
 import * as Clipboard from 'expo-clipboard';
 import {
   clearCookies,
@@ -39,7 +39,7 @@ import { PixelIcon } from '../components/PixelIcon';
 import { Banner, Button, ButtonPair, Dialog, EmptyBlock, IconActionRow, IconButton, ListRow, PressableScale, ProgressBar, Sheet, TextField, type TextFieldRef, Toggle } from '../components/ui';
 import { FoundWatcher } from '../components/browser/FoundWatcher';
 import { forgetStartedPages, visitOf } from '../components/browser/foundButtonMarks';
-import { FoundTray } from '../components/browser/FoundTray';
+import { FoundTray, type FoundUndo } from '../components/browser/FoundTray';
 import { FilesButton, announceFound, useFoundButtonHeight } from '../components/browser/FilesButton';
 import { PageSlot, TabWebView, type PageSlotName, type TabHandlers } from '../components/browser/TabWebView';
 import { TabPlaceholder } from '../components/browser/TabPlaceholder';
@@ -70,7 +70,7 @@ import { addWithNotice } from '../components/browser/bookmarkActions';
 import { BookmarkSheet } from '../components/browser/BookmarkSheet';
 import { findBookmark, useBookmarks } from '../utils/browser/bookmarks';
 import { savePageNotice, savePageRow } from '../utils/browser/savePage';
-import { useSiteIcons } from '../utils/browser/siteIcons';
+import { usePageIcons, useSiteIcons } from '../utils/browser/siteIcons';
 import { randomUUID } from 'expo-crypto';
 import { earlyCandidate, scheduleEarlyRead, videoPick } from '../utils/browser/earlyRead';
 import { StreamSheet } from '../components/browser/StreamSheet';
@@ -103,7 +103,7 @@ import { clearNormalSite, clearPrivateSite } from '../utils/browser/privateHosts
 import { buildMediaMenu, hasMenu, parseMediaHit, type MediaHit } from '../utils/browser/mediaHit';
 import { flushTabs, recordVisit } from '../utils/history';
 import { isEmbeddedVideoPage, isReadableSiteUrl, isVideoPageUrl, videoSiteName } from '../utils/videoSites';
-import { activeGroup, activeTab, backTarget, getGroup, getTab, groupTabs, isBlank, liveTabs, nextGroupColor, swipeStrip, switcherEntries, type GroupMeta } from '../utils/browser/tabs';
+import { activeGroup, activeTab, backTarget, getGroup, getTab, isBlank, liveTabs, nextGroupColor, swipeStrip, switcherEntries, type GroupMeta } from '../utils/browser/tabs';
 import * as popupsApi from '../utils/browser/popups';
 import { cookieSiteCovers, redirectSiteKey, setRedirectBlock, siteBlocking } from '../utils/browser/siteRules';
 import { clearSignedInBack, noteSignedInBack } from '../utils/signIn';
@@ -139,15 +139,17 @@ import { passwordCopy } from '../constants/passwordCopy';
  * gestures the press then never fires. The activate action runs the same onPress.
  */
 function BarPressable({
+  buttonRef,
   onPress,
   disabled,
   style,
   onFocus,
   onBlur,
   ...rest
-}: Omit<React.ComponentProps<typeof GesturePressable>, 'onPress' | 'style'> & { onPress: () => void; style?: StyleProp<ViewStyle> }) {
+}: Omit<React.ComponentProps<typeof GesturePressable>, 'onPress' | 'style'> & { buttonRef?: React.RefObject<React.ComponentRef<typeof View> | null>; onPress: () => void; style?: StyleProp<ViewStyle> }) {
   const reduce = useMotion().disabled;
-  const ownRef = useRef<any>(null);
+  const defaultRef = useRef<React.ComponentRef<typeof View>>(null);
+  const ownRef = buttonRef ?? defaultRef;
   // Inside the button: the address field is as tall as its buttons and would cut the top and bottom of an outer ring off.
   const ring = useFocusRing({ disabled, onFocus: onFocus ?? undefined, onBlur: onBlur ?? undefined, offset: -2 });
   // The sheet this press opens hands screen reader focus back here when it closes.
@@ -421,7 +423,14 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const blocked = data.blocked;
   const foundAll = data.found;
   const dismissed = data.dismissed;
-  const [undo, setUndo] = useState<{ message: string; ids: string[] } | null>(null);
+  const [undo, renderUndo] = useState<{ message: string; ids: string[]; tab: string } | null>(null);
+  // A queued press can arrive after a replacement, before React commits its button.
+  const liveUndo = useRef<typeof undo>(null);
+  const setUndo = useCallback((update: React.SetStateAction<typeof undo>) => {
+    const next = typeof update === 'function' ? update(liveUndo.current) : update;
+    liveUndo.current = next;
+    renderUndo(next);
+  }, []);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Android can ask for longer (accessibility timeout). The answer is async, so it is read ahead, each time the app comes back.
   const undoTimeout = useRef<number | null>(null);
@@ -459,7 +468,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   // looked up). The button, the found note and the list's title all give this number.
   const foundCount = useListedCount(found, prefs.hideSmallFiles);
   const [trayOpen, setTrayOpen] = useState(false);
-  const { note: trayNote, say, end: endNote, noteSeen } = useTrayNotes(trayOpen);
+  const { note: trayNote, say, end: endNote, dismiss: dismissNote, act: actNote, noteSeen } = useTrayNotes(trayOpen);
   // A report made for the page before this one marks nothing.
   const nowPlaying = trayOpen && data.playing?.documentId === page?.documentId ? data.playing : null;
   const playing = useMemo(() => playingIds(foundAll, found, nowPlaying), [foundAll, found, nowPlaying]);
@@ -469,8 +478,13 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   /** The page just saved, while its folder is being chosen (the tab may have moved on). */
   const [folderFor, setFolderFor] = useState<{ url: string; title: string } | null>(null);
   // Saving or removing a bookmark says at once which icons to keep.
-  useSiteIcons(null);
+  useSiteIcons(null, prefs.showSiteIcons);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const stripHosts = useMemo(() => {
+    if (!prefs.showSiteIcons || !group || group.private || prefs.privateBrowsing || !showPages || !isOwner || switcherOpen) return [];
+    return strip.filter((t) => !t.private && !isBlank(t) && !signInForTab(t.id)).map((t) => hostOf(t.url));
+  }, [prefs.showSiteIcons, group, prefs.privateBrowsing, showPages, isOwner, switcherOpen, strip]);
+  const stripIcons = usePageIcons(stripHosts);
   /** The group page to open the switcher on (the strip's group button), or null for the Tabs list. */
   const [switcherGroup, setSwitcherGroup] = useState<string | null>(null);
   useEffect(() => {
@@ -1070,8 +1084,9 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const offerUndo = useCallback((message: string, ids: string[]) => {
     if (undoTimer.current) clearTimeout(undoTimer.current);
     if (ids.length === 0) return setUndo(null);
-    setUndo({ message, ids });
-    undoTimer.current = setTimeout(() => setUndo(null), undoWindowMs(undoTimeout.current, UNDO_MS));
+    const next = { message, ids, tab: activeIdRef.current };
+    setUndo(next);
+    undoTimer.current = setTimeout(() => setUndo((current) => current === next ? null : current), undoWindowMs(undoTimeout.current, UNDO_MS));
   }, []);
 
   const removeOne = useCallback(
@@ -1094,13 +1109,17 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   }, [dismissed, found, offerUndo, patch]);
 
   const undoDismiss = useCallback(() => {
-    if (!undo) return;
-    patch(activeIdRef.current, (d) => {
+    if (!undo || liveUndo.current !== undo || undo.tab !== activeIdRef.current) return;
+    setUndo(null);
+    if (undoTimer.current) clearTimeout(undoTimer.current);
+    patch(undo.tab, (d) => {
       d.dismissed = restoreIds(d.dismissed, undo.ids);
     });
-    if (undoTimer.current) clearTimeout(undoTimer.current);
-    setUndo(null);
   }, [undo, patch]);
+
+  const hideUndo = useCallback((expected: FoundUndo) => {
+    setUndo((current) => current === expected ? null : current);
+  }, []);
 
   const removeMany = useCallback((items: readonly FoundItem[]) => {
     const r = dismissIds(dismissed, found, items.map((i) => i.id));
@@ -1705,6 +1724,8 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const popupsBlockedAtSite = hostAllowed(pageHost, prefs.popupBlockHosts);
   const popupsBlockedHere = popupsApi.blockedOnPage(popups, activeId);
   const loading = !!page?.loading;
+  const tabButtonRef = useRef<React.ComponentRef<typeof View>>(null);
+  const stripButtonRef = useRef<React.ComponentRef<typeof View>>(null);
   const tabCount = tabsState?.tabs.length ?? 1;
 
   // The page menu's Reload row, which shows Stop while the page loads.
@@ -1975,6 +1996,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
                 haptic('select');
                 setSwitcherOpen(true);
               }}
+              buttonRef={tabButtonRef}
               onLongPress={newTab}
               accessibilityRole="button"
               accessibilityLabel={browserTabs.tabButtonLabel(tabCount)}
@@ -2097,6 +2119,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
                     allImages={getData(t.id).allImages === true}
                     textZoom={prefs.browserTextZoom}
                     privateMode={prefs.privateBrowsing && !signInForTab(t.id)}
+                    showSiteIcons={prefs.showSiteIcons}
                     mediaInspection={!prefs.privateBrowsing && !signInForTab(t.id)}
                     popupPolicy={prefs.popupPolicy}
                     popupAllowHosts={prefs.popupAllowHosts}
@@ -2230,7 +2253,16 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
       {isOwner && group && tabsState ? (
         <GroupStrip
           group={group}
-          tabs={groupTabs(tabsState, group.id)}
+          tabs={strip}
+          showIcons={prefs.showSiteIcons}
+          icons={stripIcons}
+          activeButtonRef={stripButtonRef}
+          onClose={(id) => {
+            const current = tabs.ref.current;
+            if (!current || current.activeId !== id || activeGroup(current)?.id !== group.id) return;
+            closeWithUndo([id]);
+            returnFocusTo({ get current() { return stripButtonRef.current ?? tabButtonRef.current; } });
+          }}
           activeId={activeId}
           onSelect={selectTab}
           onOpenGroup={() => {
@@ -2245,7 +2277,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
       </View>
 
       <FoundWatcher pageUrl={page?.url} listOpen={trayOpen} />
-      <FoundTray key={page?.documentId ?? activeId} tab={activeId} visible={trayOpen} items={found} playingIds={playing} refused={data.refusedDevices} userAgent={page?.userAgent ?? ''} onRemove={removeOne} onClear={clearAll} onOpenTransfer={openTransfer} onScanAgain={scanAgain} allImages={allImages} onAllImages={showAllImages} onRemoveMany={removeMany} onDownloadSelected={openBatch} onQueueSelected={queueSelected} note={trayNote} onNoteEnd={endNote} onNoteSeen={noteSeen} undo={undo} onUndo={undoDismiss} onClose={() => setTrayOpen(false)} onPick={pickFile} onPickStream={(item) => { setTrayOpen(false); pickTrayStream(item); }} />
+      <FoundTray key={page?.documentId ?? activeId} tab={activeId} visible={trayOpen} items={found} playingIds={playing} refused={data.refusedDevices} userAgent={page?.userAgent ?? ''} onRemove={removeOne} onClear={clearAll} onOpenTransfer={openTransfer} onScanAgain={scanAgain} allImages={allImages} onAllImages={showAllImages} onRemoveMany={removeMany} onDownloadSelected={openBatch} onQueueSelected={queueSelected} note={trayNote} onNoteEnd={endNote} onNoteAction={actNote} onNoteDismiss={dismissNote} onNoteSeen={noteSeen} undo={undo} onUndo={undoDismiss} onUndoDismiss={hideUndo} onClose={() => setTrayOpen(false)} onPick={pickFile} onPickStream={(item) => { setTrayOpen(false); pickTrayStream(item); }} />
       <BatchSheet items={batchItems} page={page ? { url: page.url, title: page.title, userAgent: page.userAgent } : null} onClose={() => setBatchItems(null)} names={retryNames} onStart={(items, queued, names, to, accepted) => void runBatchFor(items, queued, names, to, retryAllowed, accepted)} />
       <FoundDownloadSheet target={target} onClose={() => setTarget(null)} onStream={(t, kind, allowLan) => { setTarget(null); openStreamFor(t.url, kind, { pageUrl: t.pageUrl, pageTitle: t.pageTitle ?? '', referer: t.referer, noReferer: t.noReferer, userAgent: t.userAgent, isPrivate: t.isPrivate, session: t.session, allowLan }); }} onView={openTransfer} relink={relink.target} onRelinkDone={relink.end} />
 

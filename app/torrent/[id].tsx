@@ -1,15 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { FlatList, Linking, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { FlatList, Linking, ScrollView, Share, StyleSheet, Text, View, type LayoutChangeEvent, useWindowDimensions } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { maglevEngine, type DetailFile, type FilePriority, type TorrentLimits } from 'maglev-engine';
 import { useTheme } from '../../context/ThemeContext';
 import { useEngineActions, useTapView } from '../../context/EngineContext';
-import { ThemeColors, spacing, type } from '../../constants/theme';
+import { ThemeColors, radius, spacing, touch, type } from '../../constants/theme';
 import { formatProgressPercent, formatSpeed } from '../../constants/format';
 import { haptic } from '../../constants/haptics';
 import { formatBytes } from '../../constants/format';
-import { PixelIcon } from '../../components/PixelIcon';
+import { PixelIcon, type PixelIconName } from '../../components/PixelIcon';
 import { SubtitleSheet } from '../../components/subtitles/SubtitleSheet';
 import { MultiSubtitleSheet } from '../../components/subtitles/MultiSubtitleSheet';
 import { SubtitlesRow } from '../../components/subtitles/SubtitlesRow';
@@ -21,7 +21,8 @@ import { useSubtitleAvailability } from '../../components/subtitles/useSubtitleE
 import { fileEntryMode, torrentEntryMode, torrentTarget, type SubtitleTarget } from '../../components/subtitles/flow';
 import { OPEN_FOLDER_FAILED_TEXT } from '../../utils/downloadCopy';
 import { friendlyPath } from '../../components/settings/SettingsParts';
-import { Banner, Button, ButtonPair, Dialog, EDGES_NO_BOTTOM, EmptyBlock, IconButton, ListRow, LongName, ProgressBar, Screen, SegmentedControl, useBottomBarPadding, useNarrowText } from '../../components/ui';
+import { SwipeNotice, noticeDismissAccessibility } from '../../components/ui/SwipeNotice';
+import { Banner, Button, ButtonPair, Dialog, EDGES_NO_BOTTOM, EmptyBlock, IconButton, ListRow, LongName, PressableScale, ProgressBar, Screen, SegmentedControl, useBottomBarPadding } from '../../components/ui';
 import { SpeedChart } from '../../components/SpeedChart';
 import { PiecesMatrix } from '../../components/PiecesMatrix';
 import { StateBadge } from '../../components/detail/StateBadge';
@@ -36,6 +37,7 @@ import { DoneActions, OpenFolderButton } from '../../components/detail/DoneActio
 import { FileActionsSheet, RemoveFilesSheet, SavedTorrentSheet } from '../../components/detail/sheets';
 import { DeleteSheet } from '../../components/transfers/DeleteSheet';
 import { AddTrackerSheet, RemoveTrackerSheet } from '../../components/detail/TrackerSheets';
+import { prepareTorrentFileShare } from '../../components/detail/torrentFileSharing';
 import { REMOVE_FILES_INITIAL, buildRemoveRequest, removeFilesStep } from '../../components/detail/removeFilesMachine';
 import { TRACKER_EDIT_INITIAL, trackerEditStep } from '../../components/detail/trackerEditMachine';
 import {
@@ -134,21 +136,32 @@ interface Notice {
 
 export default function TorrentDetailScreen() {
   const { colors } = useTheme();
-  const { fontScale, width: windowWidth } = useWindowDimensions();
+  const { fontScale, width: windowWidth, height: windowHeight } = useWindowDimensions();
   // Android stores 1.3 as a float32 (1.2999999), so the comparison leaves a little room below 1.3.
   const stackInfo = fontScale >= 1.29;
   const { settings } = useSettings();
   // Compact or Detailed, from Settings > Appearance > Download page look.
   const compact = settings.appearance.telemetryDensity === 'COMPACT';
   const styles = useMemo(() => makeStyles(colors), [colors]);
-  const narrow = useNarrowText();
-  // The selection bar stacks only when it must: its head when the count and "Select all" can't share a line, its four
-  // choices when a label would wrap. Keyed by width and font size so turning the phone or changing the font measures again.
+  const availableTextWidth = windowWidth / Math.max(1, fontScale);
+  // Remember wraps at this width and font size so rotating the phone or resizing the text measures the toolbar again.
   const barKey = `${windowWidth}|${fontScale}`;
   const [headWrappedAt, setHeadWrappedAt] = useState<string | null>(null);
+  const [sharePairWrappedAt, setSharePairWrappedAt] = useState<string | null>(null);
   const [actionsWrappedAt, setActionsWrappedAt] = useState<string | null>(null);
-  const stackSelectHead = stackInfo || narrow || headWrappedAt === barKey;
-  const stackSelectActions = actionsWrappedAt === barKey;
+  const stackSelectHead = availableTextWidth < 344 || headWrappedAt === barKey;
+  const stackSharePair = availableTextWidth < 160 || sharePairWrappedAt === barKey;
+  const [stackedPairMeasure, setStackedPairMeasure] = useState<{ key: string; height: number } | null>(null);
+  const stackedPairMin = stackSharePair && stackedPairMeasure?.key === barKey ? stackedPairMeasure.height : undefined;
+  const measureStackedAction = useCallback(({ nativeEvent }: LayoutChangeEvent) => {
+    const height = nativeEvent.layout.height;
+    setStackedPairMeasure((current) => current?.key === barKey && current.height >= height ? current : { key: barKey, height });
+  }, [barKey]);
+  const onSharePairWrap = useCallback(() => {
+    if (!stackSelectHead) setHeadWrappedAt(barKey);
+    else setSharePairWrappedAt(barKey);
+  }, [barKey, stackSelectHead]);
+  const stackSelectActions = availableTextWidth < 280 || actionsWrappedAt === barKey;
   const onSelectHeadWrap = useCallback(() => setHeadWrappedAt(barKey), [barKey]);
   const onActionLabelWrap = useCallback(() => setActionsWrappedAt(barKey), [barKey]);
   const router = useRouter();
@@ -178,6 +191,9 @@ export default function TorrentDetailScreen() {
   const [prioTarget, setPrioTarget] = useState<number[] | null>(null);
   const [prioError, setPrioError] = useState<string | null>(null);
   const [selection, setSelection] = useState<Set<number> | null>(null);
+  const fileShareInFlight = useRef(false);
+  const [fileShareBusy, setFileShareBusy] = useState(false);
+  const [fileShareError, setFileShareError] = useState<{ selection: ReadonlySet<number> | null; text: string } | null>(null);
   const [limitOpen, setLimitOpen] = useState(false);
   const [limitPending, setLimitPending] = useState<TorrentLimits | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
@@ -199,12 +215,24 @@ export default function TorrentDetailScreen() {
   const revealBar = useCallback((y: number) => listRef.current?.scrollToOffset({ offset: filterBlockY.current + y, animated: false }), []);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // An old button can fire after replacement or twice before React commits the change.
+  const liveNotice = useRef<Notice | null>(null);
+  const dismissDetailNotice = useCallback((expected: Notice) => {
+    if (liveNotice.current !== expected) return false;
+    liveNotice.current = null;
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = null;
+    setNotice(null);
+    return true;
+  }, []);
   const showNotice = useCallback((n: Notice) => {
-    setNotice(n);
+    const next = { ...n };
+    liveNotice.current = next;
+    setNotice(next);
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
     // A notice with a button stays long enough to read it and reach the button.
-    noticeTimer.current = setTimeout(() => setNotice(null), n.actionLabel ? 8000 : 3500);
-  }, []);
+    noticeTimer.current = setTimeout(() => dismissDetailNotice(next), n.actionLabel ? 8000 : 3500);
+  }, [dismissDetailNotice]);
   useEffect(() => () => {
     if (noticeTimer.current) clearTimeout(noticeTimer.current);
   }, []);
@@ -534,8 +562,38 @@ export default function TorrentDetailScreen() {
     for (const f of files) m.set(f.index, f);
     return m;
   }, [files]);
+  const fileShareMoving = moveBusy || snap?.state === 'MOVING';
+  const fileShare = useMemo(
+    () => prepareTorrentFileShare(selection, fileByIndex, missingSet, fileShareMoving),
+    [selection, fileByIndex, missingSet, fileShareMoving],
+  );
+  const fileShareMessage = fileShare?.reason ?? (fileShareError?.selection === selection ? fileShareError?.text : undefined);
+  const handleShareFiles = async () => {
+    if (!id || !fileShare?.files || fileShareInFlight.current) return;
+    fileShareInFlight.current = true;
+    setFileShareBusy(true);
+    setFileShareError(null);
+    const fallback = "Couldn't open Share. Try again.";
+    try {
+      const result = await maglevEngine.shareFiles(id, fileShare.files);
+      if (result.ok) return;
+      const text =
+        result.code === 'NOT_FOUND' ? 'Some files are missing. Check the selection and try again.' :
+        result.code === 'INVALID_STATE' ? 'Some files are no longer ready to share. Check the selection and try again.' :
+        result.code === 'PERMISSION' ? "Maglev can't read some files. Check their folder and try again." :
+        result.code === 'NO_APP' ? 'No app is available to receive these files.' : fallback;
+      setFileShareError({ selection, text });
+    } catch {
+      setFileShareError({ selection, text: fallback });
+    } finally {
+      fileShareInFlight.current = false;
+      setFileShareBusy(false);
+    }
+  };
   const bytesOf = useCallback((f: { index: number }) => fileByIndex.get(f.index)?.progressBytes ?? 0, [fileByIndex]);
   const browser = useFileBrowser(structFiles, tab === 'files');
+  // Select all applies to the files shown by this folder or filter, including nested files.
+  const allShown = selection !== null && tickState(browser.view.visible, selection) === 'all';
   // The files that are wanted (not skipped): what a folder's size, count and progress are worked out from.
   const includedSet = useMemo(() => new Set(structFiles.filter((f) => f.included).map((f) => f.index)), [structFiles]);
   // A fresh array every render told the list its rows had changed on every tick, so all of them re-rendered each second.
@@ -1253,7 +1311,7 @@ export default function TorrentDetailScreen() {
 
       {/* One action block, like every transfer page: the main button (Play), then Open folder. A finished one is Open, then Share | Open folder. */}
       {filesGone ? null : allDone ? (
-        <DoneActions id={id} files={files} onNotice={showNotice} />
+        <DoneActions id={id} files={files} selecting={selection !== null} onNotice={showNotice} />
       ) : (
         <View style={[styles.block, { gap: spacing.sm }]}>
           {playTarget && playVisible(snap, playTarget) ? (
@@ -1508,38 +1566,46 @@ export default function TorrentDetailScreen() {
           (a refusal, "Freed 2 GB") would otherwise land in the header, far above the files. */}
       {notice ? (
         <View style={[styles.noticeDock, { paddingBottom: selection ? spacing.sm : barPadding }]}>
-          <Banner
-            tone={notice.tone}
-            title={notice.text}
-            actionLabel={notice.actionLabel}
-            onAction={notice.onAction ? () => { setNotice(null); notice.onAction?.(); } : undefined}
-            onDismiss={() => setNotice(null)}
-          />
+          <SwipeNotice identity={notice} onDismiss={() => dismissDetailNotice(notice)}>
+            {(guard, dismissNow) => (
+              <Banner
+                tone={notice.tone}
+                title={notice.text}
+                actionLabel={notice.actionLabel}
+                onAction={notice.onAction && guard(() => { if (dismissDetailNotice(notice)) notice.onAction?.(); })}
+                onDismiss={dismissNow}
+                titleAccessibility={noticeDismissAccessibility(dismissNow)}
+              />
+            )}
+          </SwipeNotice>
         </View>
       ) : null}
 
       {selection ? (
         <View style={[styles.selectBar, { paddingBottom: barPadding }]}>
-          <View style={[styles.selectHead, stackSelectHead && styles.selectHeadStacked]}>
-            <View style={[styles.selectHeadLead, !stackSelectHead && styles.selectHeadLeadInline]}>
-              <IconButton icon="close" accessibilityLabel="Stop selecting" onPress={() => setSelection(null)} />
-              <Text
-                style={styles.selectCount}
-                onTextLayout={stackSelectHead ? undefined : (e) => e.nativeEvent.lines.length > 1 && onSelectHeadWrap()}
-              >
-                {selection.size} selected
-              </Text>
-            </View>
-            {(() => {
-              // Select all acts on what is on screen: this folder and everything in it, or the files a search matches.
-              const allShown = tickState(browser.view.visible, selection) === 'all';
-              return (
-                <View style={stackSelectHead ? styles.selectToggleRow : undefined}>
-                  <Button
-                    label={allShown ? 'Select none' : 'Select all'}
-                    variant="ghost"
-                    compact={!stackSelectHead}
-                    onLabelWrap={stackSelectHead ? undefined : onSelectHeadWrap}
+          <ScrollView
+            testID="selected-files-dock"
+            style={{ flexGrow: 0, maxHeight: windowHeight * 0.55 }}
+            contentContainerStyle={styles.selectContent}
+            keyboardShouldPersistTaps="handled"
+          >
+            <View style={[styles.selectHead, stackSelectHead && styles.selectHeadStacked]}>
+              <View style={[styles.selectHeadLead, !stackSelectHead && styles.selectHeadLeadInline]}>
+                <IconButton icon="close" accessibilityLabel="Stop selecting" onPress={() => setSelection(null)} />
+                <Text
+                  style={styles.selectCount}
+                  onTextLayout={stackSelectHead ? undefined : (e) => e.nativeEvent.lines.length > 1 && onSelectHeadWrap()}
+                  onLayout={stackSelectHead ? undefined : (e) => e.nativeEvent.layout.height > type.size.base * fontScale * 1.9 && onSelectHeadWrap()}
+                >
+                  {selection.size} selected
+                </Text>
+              </View>
+              <View style={[styles.selectSharePair, !stackSelectHead && styles.selectSharePairInline, stackSharePair && styles.selectSharePairStacked]}>
+                <View style={stackSharePair ? undefined : styles.selectShareAction} onLayout={stackSharePair ? measureStackedAction : undefined}>
+                  <PressableScale
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: false }}
+                    style={(pressed) => [styles.selectAll, !stackSharePair && styles.selectAllFill, stackedPairMin !== undefined && { minHeight: Math.max(stackedPairMin, touch.min) }, pressed && styles.selectAllPressed]}
                     accessibilityLabel={
                       browser.filtering
                         ? allShown ? addTorrentFilterCopy.deselectAllMatching : addTorrentFilterCopy.selectAllMatching
@@ -1551,30 +1617,48 @@ export default function TorrentDetailScreen() {
                       const next = setFiles(selection, browser.view.visible, !allShown);
                       setSelection(next.size === 0 ? null : next);
                     }}
+                  >
+                    <Text
+                      style={styles.selectAllLabel}
+                      onTextLayout={stackSharePair ? undefined : (e) => e.nativeEvent.lines.length > 1 && onSharePairWrap()}
+                      onLayout={stackSharePair ? undefined : (e) => e.nativeEvent.layout.height > type.size.base * fontScale * 1.9 && onSharePairWrap()}
+                    >
+                      {allShown ? 'Select none' : 'Select all'}
+                    </Text>
+                  </PressableScale>
+                </View>
+                <View style={stackSharePair ? undefined : styles.selectShareAction} onLayout={stackSharePair ? measureStackedAction : undefined}>
+                  <Button
+                    label="Share"
+                    icon="share"
+                    variant="ghost"
+                    accessibilityLabel="Share selected files"
+                    minHeight={stackedPairMin}
+                    compact={!stackSharePair}
+                    onLabelWrap={stackSharePair ? undefined : onSharePairWrap}
+                    fullWidth
+                    loading={fileShareBusy}
+                    disabled={!fileShare?.files}
+                    onPress={() => void handleShareFiles()}
                   />
                 </View>
-              );
-            })()}
-          </View>
-          {/* The choices sit in the bar itself: no "Set priority" step and no sheet. Remove asks first. */}
-          <View style={[styles.selectActions, stackSelectActions && styles.selectActionsStacked]} accessibilityRole="toolbar">
-            <View style={stackSelectActions ? styles.selectActionFull : styles.selectAction}>
-              <Button label="First" icon={narrow ? undefined : 'priority-first'} compact={!stackSelectActions} onLabelWrap={stackSelectActions ? undefined : onActionLabelWrap} variant="secondary" fullWidth
-                accessibilityLabel="Download these first" onPress={() => void applyPriority([...selection], 'first')} />
+              </View>
             </View>
-            <View style={stackSelectActions ? styles.selectActionFull : styles.selectAction}>
-              <Button label="Normal" icon={narrow ? undefined : 'download'} compact={!stackSelectActions} onLabelWrap={stackSelectActions ? undefined : onActionLabelWrap} variant="secondary" fullWidth
-                accessibilityLabel="Download these normally" onPress={() => void applyPriority([...selection], 'normal')} />
-            </View>
-            <View style={stackSelectActions ? styles.selectActionFull : styles.selectAction}>
-              <Button label="Skip" icon={narrow ? undefined : 'checkbox-empty'} compact={!stackSelectActions} onLabelWrap={stackSelectActions ? undefined : onActionLabelWrap} variant="secondary" fullWidth
-                accessibilityLabel="Don't download these" onPress={() => void applyPriority([...selection], 'skip')} />
-            </View>
-            <View style={stackSelectActions ? styles.selectActionFull : styles.selectAction}>
-              <Button label="Remove" icon={narrow ? undefined : 'trash'} compact={!stackSelectActions} onLabelWrap={stackSelectActions ? undefined : onActionLabelWrap} variant="danger" fullWidth
-                accessibilityLabel="Delete these files from your phone" onPress={() => askRemove([...selection])} />
-            </View>
-          </View>
+            {fileShareMessage ? (
+              <Text style={styles.muted} accessibilityLiveRegion="polite">
+                {fileShareMessage}
+              </Text>
+            ) : null}
+            <SelectedFileActions
+              styles={styles}
+              colors={colors}
+              fontScale={fontScale}
+              stacked={stackSelectActions}
+              onLabelWrap={onActionLabelWrap}
+              onPriority={(priority) => void applyPriority([...selection], priority)}
+              onRemove={() => askRemove([...selection])}
+            />
+          </ScrollView>
         </View>
       ) : null}
 
@@ -1787,6 +1871,62 @@ export default function TorrentDetailScreen() {
   );
 }
 
+function SelectedFileActions({
+  styles,
+  colors,
+  fontScale,
+  stacked,
+  onLabelWrap,
+  onPriority,
+  onRemove,
+}: {
+  styles: ReturnType<typeof makeStyles>;
+  colors: ThemeColors;
+  fontScale: number;
+  stacked: boolean;
+  onLabelWrap: () => void;
+  onPriority: (priority: FilePriority) => void;
+  onRemove: () => void;
+}) {
+  const actions: { label: string; icon: PixelIconName; accessibilityLabel: string; onPress: () => void; destructive?: boolean }[] = [
+    { label: 'First', icon: 'priority-first', accessibilityLabel: 'Download these first', onPress: () => onPriority('first') },
+    { label: 'Normal', icon: 'download', accessibilityLabel: 'Download these normally', onPress: () => onPriority('normal') },
+    { label: 'Skip', icon: 'checkbox-empty', accessibilityLabel: "Don't download these", onPress: () => onPriority('skip') },
+    { label: 'Remove', icon: 'trash', accessibilityLabel: 'Delete these files from your phone', onPress: onRemove, destructive: true },
+  ];
+  const rows = stacked ? [actions.slice(0, 2), actions.slice(2)] : [actions];
+  return (
+    <View accessibilityRole="toolbar">
+      {rows.map((row) => (
+        <View key={row[0].label} style={styles.selectActionRow}>
+          {row.map(({ label, icon, accessibilityLabel, onPress, destructive }) => {
+            const color = destructive ? colors.danger : colors.text;
+            return (
+              <PressableScale
+                key={label}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: false }}
+                accessibilityLabel={accessibilityLabel}
+                onPress={onPress}
+                style={styles.selectAction}
+              >
+                <PixelIcon name={icon} color={color} />
+                <Text
+                  style={[styles.selectActionLabel, { color }]}
+                  onTextLayout={stacked ? undefined : (e) => e.nativeEvent.lines.length > 1 && onLabelWrap()}
+                  onLayout={stacked ? undefined : (e) => e.nativeEvent.layout.height > type.size.md * fontScale * 1.9 && onLabelWrap()}
+                >
+                  {label}
+                </Text>
+              </PressableScale>
+            );
+          })}
+        </View>
+      ))}
+    </View>
+  );
+}
+
 const makeStyles = (c: ThemeColors) =>
   StyleSheet.create({
     content: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxxl },
@@ -1807,23 +1947,28 @@ const makeStyles = (c: ThemeColors) =>
     centered: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md, paddingHorizontal: spacing.xxxl },
     loadingBar: { width: '60%' },
     selectBar: {
-      gap: spacing.sm,
-      paddingHorizontal: spacing.lg,
-      paddingTop: spacing.md,
-      borderTopWidth: 1,
-      borderTopColor: c.border,
-      backgroundColor: c.bg,
+      borderTopLeftRadius: 16,
+      borderTopRightRadius: 16,
+      backgroundColor: c.surface,
+      overflow: 'hidden',
+      flexShrink: 1,
     },
-    selectHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-    selectHeadStacked: { flexDirection: 'column', alignItems: 'stretch', gap: spacing.xs },
-    selectHeadLead: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+    selectContent: { paddingHorizontal: spacing.md, paddingTop: spacing.xs, gap: spacing.xs },
+    selectHead: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+    selectHeadStacked: { flexDirection: 'column', alignItems: 'stretch' },
+    selectHeadLead: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
     selectHeadLeadInline: { flex: 1, minWidth: 0 },
-    selectToggleRow: { alignSelf: 'flex-end' },
-    // Two per row: four buttons in one row cut the icons and labels off on a phone. One per row once a label would wrap.
-    selectActions: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-    selectActionsStacked: { flexDirection: 'column', gap: spacing.sm },
-    selectAction: { flexGrow: 1, flexBasis: '40%' },
-    selectActionFull: { alignSelf: 'stretch' },
-    selectCount: { ...type.bodyStrong, fontSize: type.size.lg, color: c.text, flex: 1 },
+    selectSharePair: { flexDirection: 'row', gap: spacing.xs },
+    selectSharePairInline: { flexBasis: '60%' },
+    selectSharePairStacked: { flexDirection: 'column' },
+    selectShareAction: { flex: 1, minWidth: 0 },
+    selectAll: { minHeight: touch.min, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs + 1 },
+    selectAllFill: { flexGrow: 1 },
+    selectAllPressed: { backgroundColor: c.surfaceRaised },
+    selectAllLabel: { ...type.bodyStrong, fontSize: type.size.base, color: c.textMuted, textAlign: 'center' },
+    selectActionRow: { flexDirection: 'row' },
+    selectAction: { flex: 1, minWidth: 48, minHeight: 60, alignItems: 'center', justifyContent: 'center', gap: spacing.xs, padding: spacing.xs },
+    selectActionLabel: { ...type.body, fontSize: type.size.md, textAlign: 'center' },
+    selectCount: { ...type.bodyStrong, fontSize: type.size.base, color: c.text, flex: 1 },
     muted: { ...type.body, fontSize: type.size.md, color: c.textMuted },
   });

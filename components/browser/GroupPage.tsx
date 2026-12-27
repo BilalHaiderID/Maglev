@@ -1,5 +1,5 @@
 import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AccessibilityInfo, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AccessibilityInfo, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 import { GestureDetector, usePanGesture } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -17,8 +17,6 @@ import { GroupDot, colourName, groupTitle } from './groupParts';
 import { titleOf } from './TabSwitcher';
 
 const G = browserTabs.groups;
-/** A row is 56 dp with an 8 dp gap below, so a slot is a plain multiple of this. */
-const ROW_STEP = 64;
 const ROW_HEIGHT = 56;
 const LONG_PRESS_MS = 300;
 /** A lift that moves less than this is a long-press: it opens the tab's menu instead of moving the tab. */
@@ -28,6 +26,7 @@ export interface GroupPageProps {
   group: TabGroup;
   /** The group's tabs, in group order. */
   tabs: Tab[];
+  renderTabIcon: (tab: Tab) => React.ReactNode;
   activeId: string;
   onBack: () => void;
   onSelect: (id: string) => void;
@@ -61,6 +60,8 @@ interface DragState {
 
 interface RowProps {
   tab: Tab;
+  renderTabIcon: GroupPageProps['renderTabIcon'];
+  rowHeight: number;
   index: number;
   count: number;
   active: boolean;
@@ -76,10 +77,11 @@ interface RowProps {
   onRowNode?: (id: string, part: TabRowPart, node: any) => void;
 }
 
-function GroupTabRow({ tab, index, count, active, drag, removeTop, onLift, onOverRemove, onSelect, onCloseTab, onTabMenu, onMove, onRemove, onRowNode }: RowProps) {
+function GroupTabRow({ tab, renderTabIcon, rowHeight, index, count, active, drag, removeTop, onLift, onOverRemove, onSelect, onCloseTab, onTabMenu, onMove, onRemove, onRowNode }: RowProps) {
   const { colors } = useTheme();
   const s = useMemo(() => makeStyles(colors), [colors]);
   const reduceMotion = useReduceMotion();
+  const step = rowHeight + spacing.sm;
   // The pan callbacks run on the JS thread (runOnJS), so they read the latest props through a ref.
   const live = useRef({ index, count, tab, onMove, onRemove, onTabMenu, onLift, onOverRemove });
   live.current = { index, count, tab, onMove, onRemove, onTabMenu, onLift, onOverRemove };
@@ -114,9 +116,9 @@ function GroupTabRow({ tab, index, count, active, drag, removeTop, onLift, onOve
         haptic('select');
       }
       // Past the last row the lifted row keeps following the finger down to the "Remove from group" target.
-      const y = Math.max(-at * ROW_STEP, isOver ? e.translationY : Math.min((n - 1 - at) * ROW_STEP + ROW_STEP, e.translationY));
+      const y = Math.max(-at * step, isOver ? e.translationY : Math.min((n - 1 - at) * step + step, e.translationY));
       drag.dragY.value = y;
-      const slot = Math.max(0, Math.min(n - 1, Math.round(at + y / ROW_STEP)));
+      const slot = Math.max(0, Math.min(n - 1, Math.round(at + y / step)));
       if (!isOver && slot !== drag.target.value) {
         drag.target.value = slot;
         haptic('select');
@@ -160,8 +162,8 @@ function GroupTabRow({ tab, index, count, active, drag, removeTop, onLift, onOve
     }
     let shift = 0;
     if (a >= 0) {
-      if (a < t && index > a && index <= t) shift = -ROW_STEP;
-      else if (a > t && index >= t && index < a) shift = ROW_STEP;
+      if (a < t && index > a && index <= t) shift = -step;
+      else if (a > t && index >= t && index < a) shift = step;
     }
     return {
       transform: [{ translateY: reduceMotion ? shift : withTiming(shift, { duration: motion.duration.fast }) }],
@@ -175,7 +177,7 @@ function GroupTabRow({ tab, index, count, active, drag, removeTop, onLift, onOve
   const host = isBlank(tab) ? '' : hostOf(tab.url);
   return (
     <GestureDetector gesture={pan}>
-      <Animated.View style={[s.row, rowStyle]}>
+      <Animated.View style={[s.row, { height: rowHeight }, rowStyle]}>
         <PressableScale
           onPress={() => {
             haptic('select');
@@ -212,14 +214,17 @@ function GroupTabRow({ tab, index, count, active, drag, removeTop, onLift, onOve
           }}
           style={s.rowMain}
         >
-          <Text style={s.title} numberOfLines={1}>
-            {title}
-          </Text>
-          {host ? (
-            <Text style={s.host} numberOfLines={1}>
-              {host}
+          {renderTabIcon(tab)}
+          <View style={s.labels}>
+            <Text style={s.title} numberOfLines={1}>
+              {title}
             </Text>
-          ) : null}
+            {host && host !== title ? (
+              <Text style={s.host} numberOfLines={1}>
+                {host}
+              </Text>
+            ) : null}
+          </View>
         </PressableScale>
         {/* The hold and drag are shortcuts: this opens the same menu, with Move up and Move down, for one tap or a keyboard. */}
         <IconButton
@@ -247,6 +252,9 @@ export function GroupPage(props: GroupPageProps) {
   const { colors } = useTheme();
   const s = useMemo(() => makeStyles(colors), [colors]);
   const insets = useSafeAreaInsets();
+  // Every drop slot must grow with the two lines inside it at larger text sizes.
+  const { fontScale } = useWindowDimensions();
+  const rowHeight = Math.round(ROW_HEIGHT * Math.max(1, fontScale));
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [overRemove, setOverRemove] = useState(false);
@@ -299,6 +307,8 @@ export function GroupPage(props: GroupPageProps) {
           <GroupTabRow
             key={t.id}
             tab={t}
+            renderTabIcon={props.renderTabIcon}
+            rowHeight={rowHeight}
             index={i}
             count={tabs.length}
             active={t.id === activeId}
@@ -349,8 +359,7 @@ const makeStyles = (c: ThemeColors) =>
     row: {
       flexDirection: 'row',
       alignItems: 'center',
-      height: ROW_HEIGHT,
-      marginBottom: ROW_STEP - ROW_HEIGHT,
+      marginBottom: spacing.sm,
       paddingLeft: spacing.md,
       paddingRight: spacing.xs,
       backgroundColor: c.surface,
@@ -358,7 +367,8 @@ const makeStyles = (c: ThemeColors) =>
       borderColor: c.border,
       borderRadius: radius.md,
     },
-    rowMain: { flex: 1, minHeight: ROW_HEIGHT, justifyContent: 'center', paddingVertical: spacing.sm },
+    rowMain: { flex: 1, flexDirection: 'row', alignSelf: 'stretch', alignItems: 'center', gap: spacing.md },
+    labels: { flex: 1 },
     title: { ...type.mono, fontSize: type.size.md, color: c.text },
     host: { ...type.body, fontSize: type.size.sm, color: c.textMuted, marginTop: 2 },
     remove: {

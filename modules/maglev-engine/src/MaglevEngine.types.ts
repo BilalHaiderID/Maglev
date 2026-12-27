@@ -659,6 +659,9 @@ export interface DetailFile {
   tailReady: boolean;
 }
 
+export type ShareTorrentFile = Pick<DetailFile, 'index' | 'path' | 'length'>;
+export type ShareDownloadFile = Pick<DownloadSnapshot, 'id' | 'name'>;
+
 export interface DetailPeer {
   addr: string;
   client: string;
@@ -1718,6 +1721,7 @@ export interface MaglevEngineApi {
   folderWritable(path: string): Promise<EngineResult<{ writable: boolean }>>;
   openFile(id: string, fileIndex: number): Promise<EngineResult>;
   shareFile(id: string, fileIndex: number): Promise<EngineResult>;
+  shareFiles(id: string, files: readonly ShareTorrentFile[]): Promise<EngineResult>;
   openFolder(id: string): Promise<EngineResult>;
   /** Opens the folder a "Pick a folder" answer left the torrent's old files in (`oldFolder`). NOT_FOUND when it is gone. */
   openOldFolder(id: string): Promise<EngineResult>;
@@ -1974,6 +1978,7 @@ export interface MaglevEngineApi {
   openDownload(id: string): Promise<EngineResult>;
   /** Opens the share sheet for a finished download. NOT_FOUND, INVALID_STATE (not finished). */
   shareDownload(id: string): Promise<EngineResult>;
+  shareDownloads(files: readonly ShareDownloadFile[]): Promise<EngineResult>;
   /**
    * A finished download or torrent whose copy into the picked folder is too big for the card's format
    * (`copyFailedReason: 'too_big'`): moves it from app storage into Download/Maglev on the phone. `folder` is where it went,

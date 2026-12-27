@@ -5,6 +5,8 @@ import { useTheme } from '../../context/ThemeContext';
 import { ThemeColors, radius, spacing, touch, type } from '../../constants/theme';
 import { browserTabs } from '../../constants/copy';
 import { haptic } from '../../constants/haptics';
+import { useBrowserPrefs } from '../../utils/prefs/browser';
+import { usePageIcons } from '../../utils/browser/siteIcons';
 import { hostOf } from '../../utils/browserUrl';
 import {
   getGroup,
@@ -25,6 +27,8 @@ import { GroupDot, colourName, groupTitle } from './groupParts';
 import { GroupPage, type TabRowPart } from './GroupPage';
 import { GroupPicker } from './GroupPicker';
 import { GroupSheet } from './GroupSheet';
+import { PixelIcon } from '../PixelIcon';
+import { TabIcon } from './TabIcon';
 import { TabMenu } from './TabMenu';
 import type { GroupActions } from './useGroupActions';
 
@@ -67,6 +71,12 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const insets = useSafeAreaInsets();
+  const [prefs] = useBrowserPrefs();
+  // Only a normal web page can supply a site icon. Sign-in tabs are ephemeral.
+  const hosts = prefs.showSiteIcons && !prefs.privateBrowsing
+    ? state.tabs.filter((t) => !t.private && canGroup(t.id)).map((t) => hostOf(t.url)).filter(Boolean)
+    : [];
+  const icons = usePageIcons(hosts);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<any>(null);
   const [page, setPage] = useState<string | null>(initialGroup ?? null);
@@ -188,12 +198,17 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
     }
   };
 
+  const renderTabIcon = (tab: Tab) => {
+    if (!prefs.showSiteIcons) return tab.private ? <PixelIcon name="eye-off" color={colors.textMuted} /> : null;
+    return <TabIcon tab={tab} icons={canGroup(tab.id) ? icons : {}} />;
+  };
+
   const renderTab = (item: Tab) => {
     const title = titleOf(item);
     const host = isBlank(item) ? '' : hostOf(item.url);
     const active = item.id === activeId;
     return (
-      <View style={[styles.row, styles.tabRow, active && styles.rowActive]}>
+      <View style={[styles.row, active && styles.rowActive]}>
         <PressableScale
           pressableRef={(node: any) => {
             if (node) rowRefs.current.set(item.id, node);
@@ -214,14 +229,14 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
           onAccessibilityAction={(e) => {
             if (e.nativeEvent.actionName === 'longpress') openTabMenu(item.id, 'row');
           }}
-          style={[styles.rowMain, styles.tabMain]}
+          style={styles.rowMain}
         >
-          {/* One line: the title takes the room and ends in "…", the host sits after it at up to 40% of the row. */}
-          <View style={styles.tabLine}>
+          {renderTabIcon(item)}
+          <View style={styles.labels}>
             <Text style={styles.title} numberOfLines={1}>
               {title}
             </Text>
-            {host ? (
+            {host && host !== title ? (
               <Text style={styles.host} numberOfLines={1}>
                 {host}
               </Text>
@@ -241,7 +256,8 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
   };
 
   const renderGroup = (group: TabGroup, tabs: Tab[]) => {
-    const active = tabs.some((t) => t.id === activeId);
+    const current = tabs.find((t) => t.id === activeId);
+    const active = !!current;
     const title = groupTitle(group, tabs.length);
     return (
       <View style={[styles.row, active && styles.rowActive]}>
@@ -259,16 +275,19 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
           accessibilityState={{ selected: active }}
           style={styles.rowMain}
         >
-          <View style={styles.groupLine}>
-            <GroupDot group={group} />
-            <Text style={styles.groupName} numberOfLines={1}>
-              {title}
+          {renderTabIcon(current ?? tabs[0])}
+          <View style={styles.labels}>
+            <View style={styles.groupLine}>
+              <GroupDot group={group} />
+              <Text style={styles.groupName} numberOfLines={1}>
+                {title}
+              </Text>
+              {group.name ? <Text style={styles.count}>{G.count(tabs.length)}</Text> : null}
+            </View>
+            <Text style={styles.host} numberOfLines={1}>
+              {hostsOf(tabs)}
             </Text>
-            {group.name ? <Text style={styles.count}>{G.count(tabs.length)}</Text> : null}
           </View>
-          <Text style={styles.host} numberOfLines={1}>
-            {hostsOf(tabs)}
-          </Text>
         </PressableScale>
         <IconButton
           icon="close"
@@ -331,6 +350,7 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
         <GroupPage
           group={pageGroup}
           tabs={pageTabs}
+          renderTabIcon={renderTabIcon}
           activeId={activeId}
           onBack={back}
           onSelect={onSelect}
@@ -419,12 +439,10 @@ const makeStyles = (c: ThemeColors) =>
       borderRadius: radius.md,
     },
     rowActive: { borderColor: c.accent },
-    rowMain: { flex: 1, minHeight: 56, justifyContent: 'center', paddingVertical: spacing.sm },
-    tabRow: { minHeight: touch.min },
-    tabMain: { minHeight: touch.min, paddingVertical: spacing.xs },
-    tabLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-    title: { ...type.mono, flex: 1, fontSize: type.size.md, color: c.text },
-    host: { ...type.body, flexShrink: 0, maxWidth: '40%', fontSize: type.size.sm, color: c.textMuted },
+    rowMain: { flex: 1, flexDirection: 'row', gap: spacing.md, alignItems: 'center', minHeight: 56, paddingVertical: spacing.sm },
+    labels: { flex: 1, gap: 2 },
+    title: { ...type.mono, fontSize: type.size.md, color: c.text },
+    host: { ...type.body, fontSize: type.size.sm, color: c.textMuted },
     groupLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: touch.min / 2 },
     groupName: { ...type.bodyStrong, fontSize: type.size.md, color: c.text, flexShrink: 1 },
     count: { ...type.body, fontSize: type.size.sm, color: c.textMuted },

@@ -74,7 +74,11 @@ Sizes copy `TabSwitcher.tsx`: rows 56 dp tall, `radius.md` corners, `surface` fi
 
 **Group picker** ("Add tab to group"). A `Sheet` listing "New group" (plus icon) then each group: dot, name, count. The tab's current group is shown selected and does nothing. An unnamed group reads "Unnamed group" here, with its count below.
 
-**Group strip.** A 48 dp bar above the bottom inset, `surface` fill, 1 px `border` on top. From the left: a button with the dot and the group name (opens the group page), then the group's tabs as chips (host, at most 14 characters, the tab on screen outlined in `accent`), scrolling sideways, then "+". It never shows on a tab outside a group, and never on the start page of a tab outside a group.
+**Site icons.** Tabs and the group page show icons the browser already received. Opening a list makes no site requests. Private tabs use a local symbol. A missing icon uses a letter, and a blank tab has a page symbol.
+
+**Icons in groups.** Site icons are on by default for new installs and upgrades without a saved choice. Switch it off in Settings → Browser → General → Tabs to hide icons across tabs, groups, bookmarks, history and the start page. The bottom bar then shows site names instead. The group button shows the tab count below a chevron in the group’s color. Tap it to open the group page. Swipe the row to see more tabs. All tabs have the same width. Tap an inactive icon to select it. Only the current icon has a close mark. Tap anywhere on that icon to close the tab with the same Undo as in the Tabs list. The plus button opens a new tab in the group. This changes the controls only. Group membership, the swipe order and the conditions for showing the strip stay the same.
+
+**Group strip.** A row below the page, above any bottom address bar. The screen applies system insets once for the entire stack. With icons off, the layout is a 48 dp bar with `surface` fill, 1 px `border` on top. From the left: a button with the dot and the group name (opens the group page), then the group's tabs as chips (host, at most 14 characters, the tab on screen outlined in `accent`), scrolling sideways, then "+". It never shows on a tab outside a group, and never on the start page of a tab outside a group.
 
 ## Swipes inside and outside a group
 
@@ -212,7 +216,6 @@ The setting gets an entry in `utils/settingsIndex.ts` (keywords: tab groups, gro
 | Swipes that leave the group | They are how Brave's strip gets stuck. The Tabs list and the strip's group button leave the group. |
 | "Add tab to group" in the browser's main menu | The tab long-press covers it; the main menu is already long. |
 | Undo after Ungroup or Remove from group | Nothing is lost but a name and colour; two taps put the tabs back. |
-| Favicons on the strip | Maglev has no favicons today; the strip shows hosts. |
 
 ## Where the code goes
 

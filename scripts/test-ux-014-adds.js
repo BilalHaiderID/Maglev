@@ -38,10 +38,11 @@ check(/: 'Add a link'/.test(read('app/add-torrent.tsx')), 'add-torrent entry tit
 // The "added" notice: a small pill that is tapped or swiped away, for about 3 seconds (longer with a screen reader).
 const src = (p) => (fs.existsSync(path.join(root, p)) ? read(p) : '');
 const pill = src('components/ui/ViewNotice.tsx');
+const swipe = src('components/ui/SwipeNotice.tsx');
 const ctx = read('context/EngineContext.tsx');
 check(/notice\.brief && notice\.onAction/.test(host) && /<ViewNotice\s+key=\{notice\.id\}/.test(host), 'NoticeHost draws a brief notice as a ViewNotice, one per notice');
-check(/accessibilityActions=/.test(pill) && /usePanGesture/.test(pill) && /useMotion\(\)/.test(pill) && /minHeight: touch\.min/.test(pill), 'ViewNotice: swipe, TalkBack dismiss, reduced motion, 44 pt target');
-check(/if \(e\.canceled \|\| !swipeDismisses\(/.test(pill), 'ViewNotice: a drag Android cancels puts the notice back, however far it went');
+check(/noticeDismissAccessibility\(dismissNow\)/.test(pill) && /<SwipeNotice/.test(pill) && /usePanGesture/.test(swipe) && /useMotion\(\)/.test(swipe) && /minHeight: touch\.min/.test(pill), 'ViewNotice: swipe, TalkBack dismiss, reduced motion, 44 pt target');
+check(/if \(e\.canceled \|\| !swipeDismisses\(/.test(swipe), 'ViewNotice: a drag Android cancels puts the notice back, however far it went');
 check(/next\.brief/.test(ctx) && /viewNoticeMs\(/.test(ctx) && /screenReaderChanged/.test(ctx), 'EngineContext times a brief notice and follows the screen reader');
 check((src('utils/queueNotice.ts').match(/brief: true/g) || []).length === 2, 'the shared added and queued notices are brief');
 check((read('components/browser/FoundDownload.tsx').match(/brief: true/g) || []).length === 3, 'FoundDownload: its 3 success notices are brief');
