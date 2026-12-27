@@ -140,7 +140,7 @@ export function GroupStrip({
             <View style={s.up}>
               <PixelIcon name="chevron-down" size={20} color={groupColor} />
             </View>
-            <Text style={[s.count, { color: contrast(groupColor, colors.surface) >= 4.5 ? groupColor : colors.text }]}
+            <Text style={[s.count, { color: contrast(groupColor, colors.bg) >= 4.5 ? groupColor : colors.text }]}
               numberOfLines={1} adjustsFontSizeToFit>
               {tabs.length}
             </Text>
@@ -235,7 +235,7 @@ export function GroupStrip({
                   </View>
                   {canClose ? (
                     <View pointerEvents="none" testID="group-strip-close" style={s.close}>
-                      <PixelIcon name="close" size={16} color={colors.onAccent} />
+                      <PixelIcon name="close" size={16} color={colors.text} />
                     </View>
                   ) : null}
                 </>
@@ -260,7 +260,7 @@ export function GroupStrip({
               <Defs>
                 <LinearGradient id={id} x1={left ? '0' : '1'} x2={left ? '1' : '0'} y1="0" y2="0">
                   {FADE_STOPS.map((opacity, i) => (
-                    <Stop key={i} offset={i / (FADE_STOPS.length - 1)} stopColor={colors.surface} stopOpacity={opacity} />
+                    <Stop key={i} offset={i / (FADE_STOPS.length - 1)} stopColor={colors.bg} stopOpacity={opacity} />
                   ))}
                 </LinearGradient>
               </Defs>
@@ -269,7 +269,7 @@ export function GroupStrip({
           </View>
         );
       })}
-      <IconButton icon="plus" accessibilityLabel={G.newTabInLabel(group.name)} onPress={onNewTab} />
+      <IconButton icon="plus-box" color={colors.textFaint} accessibilityLabel={G.newTabInLabel(group.name)} onPress={onNewTab} />
     </View>
   );
 }
@@ -280,7 +280,8 @@ const makeStyles = (c: ThemeColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       height: 48,
-      backgroundColor: c.surface,
+      // The tab bar's colour: the strip sits right above it.
+      backgroundColor: c.bg,
       borderTopWidth: 1,
       borderTopColor: c.border,
       paddingLeft: spacing.xs,
@@ -300,12 +301,13 @@ const makeStyles = (c: ThemeColors) =>
     end: { end: touch.min + spacing.xs },
     tile: {
       width: spacing.huge, height: spacing.huge, alignItems: 'center', justifyContent: 'center',
-      borderWidth: 1, borderRadius: radius.md, borderColor: c.border, backgroundColor: c.bg,
+      borderWidth: 1, borderRadius: radius.md, borderColor: c.border, backgroundColor: c.surface,
     },
-    selected: { borderWidth: 2, borderColor: c.accent },
+    // Grey, not the accent: the tab bar right below already uses that for where you are.
+    selected: { borderWidth: 1.5, borderColor: c.borderStrong },
     close: {
       position: 'absolute', top: 0, end: 0, width: 18, height: 18, borderRadius: radius.sm,
-      alignItems: 'center', justifyContent: 'center', backgroundColor: c.accent,
+      alignItems: 'center', justifyContent: 'center', backgroundColor: c.border,
     },
     iconTarget: { width: ICON_TARGET, height: ICON_TARGET, alignItems: 'center', justifyContent: 'center' },
     groupButton: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: touch.min, maxWidth: 120, paddingHorizontal: spacing.sm },
@@ -314,6 +316,6 @@ const makeStyles = (c: ThemeColors) =>
     chips: { alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.xs },
     chipTarget: { minWidth: touch.min, minHeight: touch.min, alignItems: 'center', justifyContent: 'center' },
     chip: { paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radius.sm, borderWidth: 1, borderColor: c.border },
-    chipActive: { borderColor: c.accent },
+    chipActive: { borderColor: c.borderStrong },
     chipText: { ...type.mono, fontSize: type.size.sm, color: c.textMuted },
   });

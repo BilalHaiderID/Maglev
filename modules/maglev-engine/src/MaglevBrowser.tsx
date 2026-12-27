@@ -226,6 +226,7 @@ export type MaglevBrowserProps = {
   /** Private browsing: the page cache is bypassed while true. */
   privateMode?: boolean;
   mediaInspection?: boolean;
+  previewDocument?: string;
   showSiteIcons?: boolean;
   /** Pull down at the top of a page to reload it. Default true. */
   pullToRefresh?: boolean;
@@ -305,6 +306,8 @@ export type MaglevBrowserRef = {
   clearFind(): Promise<void>;
   /** Save as PDF: opens Android's print screen for this page. Never rejects. */
   savePage(): Promise<SavePageAnswer>;
+  /** Takes the tab's picture from the screen. Call it just before the tab list or another tab covers the page. Never rejects. */
+  picturePage(): Promise<void>;
   /** Clears this page's localStorage and sessionStorage (main frame only). Reload afterwards. Rejects with VIEW_GONE once the view is destroyed. */
   clearSiteStorage(): Promise<void>;
   /** "Reload without blocking" (true) or "Reload with blocking" (false) for this tab's visit, then reloads. */
@@ -339,6 +342,7 @@ type NativeProps = {
   textZoom?: number;
   privateMode?: boolean;
   mediaInspection?: boolean;
+  previewDocument?: string;
   showSiteIcons?: boolean;
   pullToRefresh?: boolean;
   blockThirdPartyCookies?: boolean;
@@ -385,6 +389,18 @@ const browserAvailable: boolean = Native != null;
 
 const NativeBrowser: React.ComponentType<NativeProps & React.RefAttributes<MaglevBrowserRef>> | null =
   browserAvailable ? requireNativeViewManager<NativeProps>('MaglevEngine', 'MaglevBrowserView') : null;
+
+type ThumbnailProps = { tabId: string; documentId?: string; address?: string; style?: StyleProp<ViewStyle> };
+const NativeThumbnail = browserAvailable ? requireNativeViewManager<ThumbnailProps>('MaglevEngine', 'TabThumbnailView') : null;
+
+/**
+ * A tab's picture, drawn natively. It is transparent until there is one. A loaded tab names its document. A sleeping
+ * tab gives its address, and shows the picture only if it was drawn there.
+ */
+export function TabThumbnail({ tabId, documentId, address }: Omit<ThumbnailProps, 'style'>) {
+  return NativeThumbnail && (documentId || address)
+    ? <NativeThumbnail tabId={tabId} documentId={documentId} address={address} style={StyleSheet.absoluteFill} /> : null;
+}
 
 const NOT_AVAILABLE = "The browser isn't available in this build.";
 /** The screens show their own copy first (constants/copy.ts `noWebView`); this is the last guard. */
@@ -578,6 +594,14 @@ export const MaglevBrowser = React.forwardRef<MaglevBrowserRef, MaglevBrowserPro
           return (await nativeRef.current?.savePage()) ?? 'failed';
         } catch {
           return 'failed';
+        }
+      },
+      // Without it the page is drawn as its tab is left, so a failure costs nothing.
+      picturePage: async () => {
+        try {
+          await nativeRef.current?.picturePage();
+        } catch {
+          // The page went away meanwhile.
         }
       },
       clearSiteStorage: () => nativeRef.current?.clearSiteStorage() ?? Promise.resolve(),

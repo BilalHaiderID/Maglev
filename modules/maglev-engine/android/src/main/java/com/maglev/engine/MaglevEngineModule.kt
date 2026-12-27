@@ -17,6 +17,8 @@ import com.maglev.engine.browser.HistoryWipe
 import com.maglev.engine.browser.MaglevBrowserView
 import com.maglev.engine.browser.SiteIcons
 import com.maglev.engine.browser.StreamLinkRefresh
+import com.maglev.engine.browser.TabPictures
+import com.maglev.engine.browser.TabThumbnailView
 import com.maglev.engine.browser.TabStates
 import com.maglev.engine.browser.WebViewSupport
 import com.maglev.engine.debrid.debridFunctions
@@ -290,6 +292,7 @@ class MaglevEngineModule : Module() {
                 context?.let { HistoryWipe.wipeIfArmed(it) }
                 // Maglev is closing; drop the slept tabs' page states saved so far.
                 TabStates.clear()
+                MaglevBrowserView.hideThumbnails()
             }
         }
 
@@ -1046,6 +1049,7 @@ class MaglevEngineModule : Module() {
             if (c == null) {
                 promise.resolve(Json.failure("ENGINE_UNAVAILABLE", "Module is not attached"))
             } else {
+                MaglevBrowserView.hideThumbnails()
                 BrowserData.clear(c, null, options["cookies"] == true, options["cache"] == true) { promise.resolve(mapOf("ok" to true)) }
             }
         }
@@ -1115,12 +1119,14 @@ class MaglevEngineModule : Module() {
         // Keep only the saved page states of these tabs (every tab that still exists). JS calls it on each tab change.
         AsyncFunction("retainTabStates") { ids: List<String>, promise: Promise ->
             TabStates.retain(ids)
+            TabPictures.retain(ids)
             promise.resolve(null)
         }
 
         // Forget every saved page state (history cleared).
         AsyncFunction("clearTabStates") { promise: Promise ->
             TabStates.clear()
+            MaglevBrowserView.hideThumbnails()
             promise.resolve(null)
         }
     }
@@ -1136,6 +1142,7 @@ class MaglevEngineModule : Module() {
             Prop("url") { view: MaglevBrowserView, url: String -> view.setUrl(url) }
             Prop("urlSource") { view: MaglevBrowserView, source: String -> view.setUrlSource(source) }
             Prop("referrer") { view: MaglevBrowserView, value: String? -> view.setReferrer(value) }
+            Prop("previewDocument") { view: MaglevBrowserView, id: String? -> view.previewDocument = id.orEmpty() }
             Prop("tabId") { view: MaglevBrowserView, id: String -> view.setTabId(id) }
             Prop("adBlock") { view: MaglevBrowserView, enabled: Boolean -> view.setAdBlock(enabled) }
             Prop("allowAdsHosts") { view: MaglevBrowserView, hosts: List<String> -> view.setAllowAdsHosts(hosts) }
@@ -1189,10 +1196,16 @@ class MaglevEngineModule : Module() {
             AsyncFunction("findInPage") { view: MaglevBrowserView, query: String, promise: Promise -> view.findInPage(query, promise) }
             AsyncFunction("findNext") { view: MaglevBrowserView, forward: Boolean, promise: Promise -> view.findNext(forward, promise) }
             AsyncFunction("savePage") { view: MaglevBrowserView -> view.savePage() }
+            AsyncFunction("picturePage") { view: MaglevBrowserView -> view.picturePage() }
             AsyncFunction("clearFind") { view: MaglevBrowserView, promise: Promise -> view.clearFind(promise) }
 
             OnViewDidUpdateProps { view: MaglevBrowserView -> view.applyProps() }
             OnViewDestroys { view: MaglevBrowserView -> view.destroyBrowser() }
+        }
+        View(TabThumbnailView::class) {
+            Prop("documentId") { view: TabThumbnailView, id: String? -> view.documentId = id.orEmpty() }
+            Prop("tabId") { view: TabThumbnailView, id: String? -> view.tabId = id.orEmpty() }
+            Prop("address") { view: TabThumbnailView, url: String? -> view.address = url.orEmpty() }
         }
     }
 

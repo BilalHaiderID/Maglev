@@ -152,7 +152,11 @@ check('FoundDownload cards give no focus back', (read('components/browser/FoundD
   const gp = read('components/browser/GroupPage.tsx');
   const tm = read('components/browser/TabMenu.tsx');
   const sw = read('components/browser/TabSwitcher.tsx');
-  check('a group page row has a ⋮ button that opens its tab menu and says the row position', /<IconButton\s+icon="more"\s+accessibilityLabel=\{G\.tabMenuLabel\(title, index \+ 1, count\)\}[\s\S]{0,120}?onPress=\{\(\) => onTabMenu\(tab\.id, 'more'\)\}\s*\/>/.test(gp));
+  const preview = read('components/browser/TabPreviewCard.tsx');
+  check('a group card has a ⋮ button that opens its tab menu and says its position',
+    /onMore=\{\(\) => onTabMenu\(tab.id, 'more'\)\}/.test(gp) &&
+    /moreLabel=\{G\.tabMenuLabel\(title, index \+ 1, count\)\}/.test(gp) &&
+    /<IconButton\s+icon="more"\s+accessibilityLabel=\{moreLabel\}[\s\S]{0,100}onPress=\{onMore\}/.test(preview));
   check('the tab menu offers Move up and Move down when given them', /onMoveUp \? <ListRow icon="arrow-up" title=\{G\.moveUp\}/.test(tm) && /onMoveDown \? <ListRow icon="arrow-down" title=\{G\.moveDown\}/.test(tm));
   check('the tab switcher moves the tab in its group from the menu, and announces nothing over the focus hand-back', /onMoveUp=\{menuAt > 0 \?/.test(sw) && /groups\.moveInGroup\(tab\.id, to\)/.test(sw) && !/announceForAccessibility/.test(sw));
   check('the tab menu and the group picker hand focus back to the tab row as it is now, found by tab id', /rowRefs\.current\.set\(item\.id, node\)/.test(sw) && (sw.match(/returnFocusRef=\{tabRowRef\}/g) || []).length === 2 && /returnFocusRef=\{returnFocusRef\}/.test(tm) && /returnFocusRef=\{returnFocusRef\}/.test(read('components/browser/GroupPicker.tsx')));
