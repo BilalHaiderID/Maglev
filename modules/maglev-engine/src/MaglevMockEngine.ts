@@ -1,4 +1,6 @@
 import type {
+  ShareTorrentFile,
+  ShareDownloadFile,
   ActiveBlock,
   NewsState,
   NewsUse,
@@ -1367,6 +1369,10 @@ export class MaglevMockEngine implements MaglevEngineApi {
   public async shareDownload(id: string): Promise<EngineResult> {
     return this.downloads.snapshots().some((d) => d.id === id) ? { ok: true } : { ok: false, code: 'NOT_FOUND', debugMessage: 'No such download.' };
   }
+
+  public async shareDownloads(_files: readonly ShareDownloadFile[]): Promise<EngineResult> {
+    return fail('UNSUPPORTED', 'Sharing files requires Android.');
+  }
   public async moveToPhoneStorage(id: string): Promise<EngineResult<{ folder: string; name?: string }>> {
     return this.downloads.snapshots().some((d) => d.id === id) ? { ok: true, folder: 'Download/Maglev' } : { ok: false, code: 'NOT_FOUND', debugMessage: 'No such download.' };
   }
@@ -2027,6 +2033,10 @@ export class MaglevMockEngine implements MaglevEngineApi {
 
   public async shareFile(id: string, fileIndex: number): Promise<EngineResult> {
     return this.openFile(id, fileIndex);
+  }
+
+  public async shareFiles(_id: string, _files: readonly ShareTorrentFile[]): Promise<EngineResult> {
+    return fail('UNSUPPORTED', 'Sharing files requires Android.');
   }
 
   public async openFolder(id: string): Promise<EngineResult> {
