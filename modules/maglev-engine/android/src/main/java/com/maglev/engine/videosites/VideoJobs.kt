@@ -163,47 +163,66 @@ object VideoJobs {
      * The download each single-download job added, kept in memory for [RECENT_ADD_MS] so Undo can remove it.
      * A post's queue carries its own receipt under the original job id.
      */
-    private class RecentAdd(val downloadId: String, val at: Long)
+    internal class RecentAdd(val downloadId: String, private val transferInstance: String?, val at: Long) {
+        private var admitted = false
+        private var settled: Map<String, Any?>? = null
+
+        @Synchronized
+        fun cancel(tapped: Long, remove: (String, String) -> Map<String, Any?>): Map<String, Any?> {
+            settled?.let { return it }
+            if (!admitted && tapped - at >= RECENT_ADD_MS) return undoUnconfirmed()
+            admitted = true
+            val instance = transferInstance?.takeIf { it.isNotBlank() }
+            val result = if (instance == null) undoUnconfirmed() else try {
+                remove(downloadId, instance)
+            } catch (t: Exception) {
+                Log.w(TAG, "couldn't remove the added download: ${t.javaClass.simpleName}")
+                Json.failure("INTERNAL", "Couldn't finish Undo. Try again.")
+            }
+            if (result["ok"] == true || result["code"] in setOf("STALE_TRANSFER", "NOT_FOUND") ||
+                (result["details"] as? Map<*, *>)?.get("row_removed") == true) settled = result
+            return result
+        }
+    }
+
+    private fun undoUnconfirmed() = Json.failure("STALE_TRANSFER", "Couldn't finish Undo. Check Transfers.")
     private val recentAdds = java.util.concurrent.ConcurrentHashMap<String, RecentAdd>()
 
-    /**
-     * `YouUndo` and Cancel in Transfers: takes the job back at any state. Under [VideoWork.lock] the job file goes (the
-     * runner then finds no file and stops; an add holds the same lock, so this lands wholly before or after it), or,
-     * when the job already added its video, the download's id is taken from the in-memory record. Then the read is
-     * killed and that download removed with its partial files. `{ok: true}` once the job is gone, or was already.
-     */
+    /** Stop the job, or remove the exact download its completed add returned. */
     fun cancel(c: Context, id: String): Map<String, Any?> {
         var wasReading = false
-        var added: String? = null
         var addedQueue: String? = null
-        // The tap is what Undo's window is measured to: waiting for the lock behind another job's add must not use it up.
-        // A download that lands after the tap (the add held the lock) still counts, so there is no lower bound on the age.
+        var removedJob = false
+        var uncertainAdd = false
         val tapped = System.currentTimeMillis()
-        synchronized(VideoWork.lock) {
+        val added = synchronized(VideoWork.lock) {
             val j = VideoWork.load(c, id)
             if (j == null) {
-                added = recentAdds.remove(id)?.takeIf { tapped - it.at < RECENT_ADD_MS }?.downloadId
+                recentAdds[id]
             } else if (PlaylistQueue.isJobReceipt(j, id)) {
-                if (tapped - j.getLong("createdAt") >= RECENT_ADD_MS) return mapOf("ok" to true)
+                if (j.optString("state") != "undoing" && !j.optBoolean("undoRetryable") &&
+                    tapped - j.getLong("createdAt") >= RECENT_ADD_MS) return undoUnconfirmed()
                 addedQueue = id
+                null
             } else {
-                if (j.optString("kind") != "job") return mapOf("ok" to false, "code" to "INVALID_STATE", "message" to "Not a video job.")
-                wasReading = j.optString("state") == "reading"
+                if (j.optString("kind") != "job") return Json.failure("INVALID_STATE", "Not a video job.")
+                val state = j.optString("state")
+                wasReading = state == "reading"
+                val receipt = recentAdds[id]
+                uncertainAdd = state == "adding" && receipt == null
                 VideoWork.delete(c, id)
+                removedJob = true
+                receipt
             }
         }
         addedQueue?.let { return PlaylistQueue.takeBack(c, it) }
-        // A killed read ends on CANCELLED; its `fail` finds no file and posts nothing.
         if (wasReading) VideoSites.cancel(holderOf(id))
         VideoNotices.cancel(c, id)
-        added?.let { dl ->
-            try {
-                EngineHost.removeDownload(dl, deleteFiles = true)
-            } catch (t: Throwable) {
-                Log.w(TAG, "couldn't remove the added download: ${t.javaClass.simpleName}")
-            }
+        if (added != null) return added.cancel(tapped) { download, instance ->
+            EngineHost.removeDownload(download, deleteFiles = true, transferInstance = instance)
         }
-        return mapOf("ok" to true)
+        if (uncertainAdd) return undoUnconfirmed()
+        return if (removedJob) mapOf("ok" to true) else Json.failure("NOT_FOUND", "Couldn't finish Undo. Check Transfers.")
     }
 
     /** Runs every job on disk that still has work, except those Stop Maglev holds. Safe to call any number of times. */
@@ -560,9 +579,10 @@ object VideoJobs {
                 } else added
                 when {
                     res["ok"] == true -> {
+                        val instance = res["transferInstance"] as? String
+                        newDownloadId(res)?.let { remember(id, it, instance) }
                         VideoWork.delete(c, id)
                         clearFailedFor(c, fresh, audio != null, transfer.ordinaryVideo)
-                        newDownloadId(res)?.let { remember(id, it) }
                     }
                     res["code"] == DUPLICATE -> alreadyIn(c, id, audio != null, transfer.ordinaryVideo)
                     else -> {
@@ -585,8 +605,7 @@ object VideoJobs {
      * this job under the same id, so a restart before it can retry and a restart after it just sees the queue.
      */
     private fun addPhotos(c: Context, id: String, url: String, info: VideoSiteInfo.Info, withVideos: Boolean, queued: Boolean = false): Boolean {
-        // A queued post waits as the playlist queue's own paused list ("Start all" on its bar). Only `paused` goes along, not
-        // `queued`: its rows must not also show under Not started, with a second Start all.
+        // The post queue keeps the job ID and its saved hold. Each child of a queued post appears under Not started.
         val items = QuickVideoFlow.itemsSpec(info, url, withVideos, QuickSharePrefs.videoQuality(c))
         val spec = backgroundPostSpec(items, info.videoItems, queued)
         val res = try { PlaylistQueue.start(c, spec, parentJob = id) } catch (t: Throwable) { mapOf("ok" to false) }
@@ -644,7 +663,8 @@ object VideoJobs {
     internal fun newDownloadId(result: Map<String, Any?>): String? =
         (result["id"] as? String)?.takeIf { result["ok"] == true && result["refreshed"] != true }
 
-    private fun remember(jobId: String, downloadId: String) = keep(jobId, RecentAdd(downloadId, System.currentTimeMillis()))
+    private fun remember(jobId: String, downloadId: String, transferInstance: String?) =
+        keep(jobId, RecentAdd(downloadId, transferInstance, System.currentTimeMillis()))
 
     private fun keep(jobId: String, add: RecentAdd) {
         // Kept well past the Undo window: a tap that waited for the lock behind this add is still measured to the tap, so a

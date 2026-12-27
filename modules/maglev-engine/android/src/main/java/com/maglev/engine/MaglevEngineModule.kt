@@ -15,6 +15,7 @@ import com.maglev.engine.browser.PrivateProfiles
 import com.maglev.engine.share.LinkSignIn
 import com.maglev.engine.browser.HistoryWipe
 import com.maglev.engine.browser.MaglevBrowserView
+import com.maglev.engine.browser.SiteIcons
 import com.maglev.engine.browser.StreamLinkRefresh
 import com.maglev.engine.browser.TabStates
 import com.maglev.engine.browser.WebViewSupport
@@ -92,7 +93,7 @@ class MaglevEngineModule : Module() {
     }
 
     /** Like [engine] but off the serialized thread, for calls that can block for a long time. */
-    private fun io(promise: Promise, block: () -> Map<String, Any?>) {
+    private fun io(promise: Promise, block: suspend () -> Map<String, Any?>) {
         EngineHost.ioScope.launch {
             val result = try {
                 block()
@@ -225,7 +226,12 @@ class MaglevEngineModule : Module() {
     override fun definition() = ModuleDefinition {
         Name("MaglevEngine")
 
-        Events("onTelemetry", "onTorrentCompleted", "onNotificationAction", "onStorageStatus", "onFilesLeft", "onUpdateProgress", "onUpdateResult", "onBlocksChanged", "onNetworkChanged", "onFilterStatus", "onWebViewChanged", "onPasswordsChanged", "onPasswordOffer")
+        Events("onTelemetry", "onTorrentCompleted", "onNotificationAction", "onStorageStatus", "onFilesLeft", "onUpdateProgress", "onUpdateResult", "onBlocksChanged", "onNetworkChanged", "onFilterStatus", "onSiteIconsChanged", "onWebViewChanged", "onPasswordsChanged", "onPasswordOffer")
+
+        OnStartObserving("onSiteIconsChanged") {
+            SiteIcons.listener = { cleared -> sendEvent("onSiteIconsChanged", mapOf("cleared" to cleared)) }
+        }
+        OnStopObserving("onSiteIconsChanged") { SiteIcons.listener = null }
 
         // Network changes are pushed only while JS listens for them.
         OnStartObserving("onNetworkChanged") {
@@ -269,6 +275,7 @@ class MaglevEngineModule : Module() {
             context?.let { AppIconManager.applyPending(it) }
             EngineHost.emitter = null
             FilterStore.listener = null
+            SiteIcons.listener = null
             Passwords.emitter = null
             WebViewSupport.settledListener = null
             pendingPick?.resolve(mapOf("ok" to true, "cancelled" to true))
@@ -390,6 +397,13 @@ class MaglevEngineModule : Module() {
         AsyncFunction("pauseDownload") { id: String, promise: Promise ->
             engine(promise) { EngineHost.pauseDownload(id) }
         }
+        Function("backupStartPauseEpoch") { EngineHost.pauseAllsSoFar().toDouble() }
+        AsyncFunction("resumeRestoredDownload") { id: String, instance: String, firstTapPauses: Double?, promise: Promise ->
+            val pausesBefore = firstTapPauses?.toLong() ?: EngineHost.pauseAllsSoFar()
+            engine(promise) {
+                EngineHost.resumeRestoredDownload(id, instance) { EngineHost.restoreStartAllowed(pausesBefore) }
+            }
+        }
         AsyncFunction("resumeDownload") { id: String, promise: Promise ->
             engine(promise) { EngineHost.resumeDownload(id) }
         }
@@ -402,8 +416,8 @@ class MaglevEngineModule : Module() {
         AsyncFunction("retryDownload") { id: String, promise: Promise ->
             engine(promise) { EngineHost.retryDownload(id) }
         }
-        AsyncFunction("removeDownload") { id: String, deleteFiles: Boolean, promise: Promise ->
-            io(promise) { EngineHost.removeDownload(id, deleteFiles) }
+        AsyncFunction("removeDownload") { id: String, deleteFiles: Boolean, transferInstance: String, promise: Promise ->
+            EngineHost.removeFromList(id, deleteFiles, transferInstance, download = true) { promise.resolve(Json.camelize(it)) }
         }
         AsyncFunction("refreshDownloadUrl") { id: String, url: String, options: Map<String, Any?>?, promise: Promise ->
             io(promise) { EngineHost.refreshDownloadUrl(id, url, options ?: emptyMap()) }
@@ -479,8 +493,11 @@ class MaglevEngineModule : Module() {
         AsyncFunction("recheck") { id: String, promise: Promise ->
             io(promise) { EngineHost.recheckTorrent(id) }
         }
-        AsyncFunction("resumeRestoredTorrent") { id: String, instance: String, promise: Promise ->
-            engine(promise) { EngineHost.resumeRestoredTorrent(id, instance) }
+        AsyncFunction("resumeRestoredTorrent") { id: String, instance: String, firstTapPauses: Double?, promise: Promise ->
+            val pausesBefore = firstTapPauses?.toLong() ?: EngineHost.pauseAllsSoFar()
+            engine(promise) {
+                EngineHost.resumeRestoredTorrent(id, instance) { EngineHost.restoreStartAllowed(pausesBefore) }
+            }
         }
         AsyncFunction("recheckRestoredTorrent") { id: String, instance: String, promise: Promise ->
             io(promise) { EngineHost.recheckRestoredTorrent(id, instance) }
@@ -498,15 +515,15 @@ class MaglevEngineModule : Module() {
             engine(promise) { EngineHost.startQueued(rows, pausesBefore) }
         }
         // Not queued behind a running Start all: a removal made while it walks its rows must reach its next row.
-        AsyncFunction("setLeaving") { keys: List<String>, on: Boolean, promise: Promise ->
-            EngineHost.setLeaving(keys, on)
+        AsyncFunction("setLeaving") { keys: List<String>, on: Boolean, transferInstance: String, promise: Promise ->
+            EngineHost.setLeaving(keys, on, transferInstance)
             promise.resolve(null)
         }
         AsyncFunction("resumeAll") { promise: Promise ->
             engine(promise) { EngineHost.resumeAll() }
         }
-        AsyncFunction("delete") { id: String, deleteFiles: Boolean, promise: Promise ->
-            io(promise) { EngineHost.deleteTorrent(id, deleteFiles) }
+        AsyncFunction("delete") { id: String, deleteFiles: Boolean, transferInstance: String, promise: Promise ->
+            EngineHost.removeFromList(id, deleteFiles, transferInstance, download = false) { promise.resolve(Json.camelize(it)) }
         }
         AsyncFunction("setIncludedFiles") { id: String, indices: List<Int>, promise: Promise ->
             io(promise) { EngineHost.setIncludedFiles(id, indices) }
@@ -514,8 +531,8 @@ class MaglevEngineModule : Module() {
         AsyncFunction("setFilePriorities") { id: String, priorities: List<Map<String, Any?>>, promise: Promise ->
             io(promise) { EngineHost.setFilePriorities(id, priorities) }
         }
-        AsyncFunction("removeFiles") { id: String, indices: List<Int>, promise: Promise ->
-            io(promise) { EngineHost.removeFiles(id, indices) }
+        AsyncFunction("removeFiles") { id: String, files: List<Map<String, Any?>>, transferInstance: String, promise: Promise ->
+            io(promise) { EngineHost.removeFiles(id, files, transferInstance) }
         }
         AsyncFunction("reannounce") { id: String, promise: Promise ->
             io(promise) { EngineHost.reannounce(id) }
@@ -612,8 +629,8 @@ class MaglevEngineModule : Module() {
         AsyncFunction("fileHealth") { id: String, promise: Promise ->
             io(promise) { EngineHost.fileHealth(id) }
         }
-        AsyncFunction("resolveFiles") { id: String, action: String, indices: List<Int>, dir: String, promise: Promise ->
-            io(promise) { EngineHost.resolveFiles(id, action, indices, dir) }
+        AsyncFunction("resolveFiles") { id: String, action: String, indices: List<Int>, dir: String, selectionJson: String, promise: Promise ->
+            io(promise) { EngineHost.resolveFiles(id, action, indices, dir, selectionJson) }
         }
         // Continue for another app's files: treeUri is the folder the picker just gave, or null to use one allowed before.
         AsyncFunction("takeOverFiles") { id: String, treeUri: String?, promise: Promise ->
@@ -1040,8 +1057,29 @@ class MaglevEngineModule : Module() {
             if (c == null) {
                 promise.resolve(emptyMap<String, String>())
             } else {
-                com.maglev.engine.browser.SiteIcons.io.execute {
-                    promise.resolve(runCatching { com.maglev.engine.browser.SiteIcons.sync(c, bookmarks, frequent) }.getOrDefault(emptyMap()))
+                SiteIcons.io.execute {
+                    promise.resolve(runCatching { SiteIcons.sync(c, bookmarks, frequent) }.getOrDefault(emptyMap()))
+                }
+            }
+        }
+        AsyncFunction("pruneSiteIcons") { bookmarks: List<String>, frequent: List<String>?, promise: Promise ->
+            val c = context
+            if (c == null) {
+                promise.resolve(null)
+            } else {
+                SiteIcons.io.execute {
+                    runCatching { SiteIcons.pruneSaved(c, bookmarks, frequent) }
+                    promise.resolve(null)
+                }
+            }
+        }
+        AsyncFunction("getPageIcons") { hosts: List<String>, promise: Promise ->
+            val c = context
+            if (c == null) {
+                promise.resolve(emptyMap<String, String>())
+            } else {
+                SiteIcons.io.execute {
+                    promise.resolve(runCatching { SiteIcons.pageIcons(c, hosts) }.getOrDefault(emptyMap()))
                 }
             }
         }
@@ -1050,8 +1088,8 @@ class MaglevEngineModule : Module() {
             if (c == null) {
                 promise.resolve(null)
             } else {
-                com.maglev.engine.browser.SiteIcons.io.execute {
-                    runCatching { com.maglev.engine.browser.SiteIcons.clear(c) }
+                SiteIcons.io.execute {
+                    runCatching { SiteIcons.clear(c) }
                     promise.resolve(null)
                 }
             }
@@ -1110,6 +1148,7 @@ class MaglevEngineModule : Module() {
             Prop("redirectAllowPairs") { view: MaglevBrowserView, pairs: List<List<String>> -> view.setRedirectAllowPairs(pairs) }
             Prop("allImages") { view: MaglevBrowserView, value: Boolean -> view.setAllImages(value) }
             Prop("textZoom") { view: MaglevBrowserView, value: Int -> view.setTextZoom(value) }
+            Prop("showSiteIcons") { view: MaglevBrowserView, value: Boolean -> view.showSiteIcons = value }
             Prop("mediaInspection") { view: MaglevBrowserView, value: Boolean -> view.mediaInspection = value }
             Prop("privateMode") { view: MaglevBrowserView, value: Boolean -> view.setPrivateMode(value) }
             Prop("pullToRefresh") { view: MaglevBrowserView, value: Boolean -> view.setPullToRefresh(value) }
@@ -1382,8 +1421,9 @@ class MaglevEngineModule : Module() {
         }
 
         // Start all after a restore: the queue stops holding its adds and the downloads it already added are resumed.
-        AsyncFunction("videoQueueStartAll") { id: String, promise: Promise ->
-            videoWork(promise) { com.maglev.engine.videosites.PlaylistQueue.startAll(it, id) }
+        AsyncFunction("videoQueueStartAll") { id: String, firstTapPauses: Double?, promise: Promise ->
+            val pausesBefore = firstTapPauses?.toLong() ?: EngineHost.pauseAllsSoFar()
+            videoWork(promise) { com.maglev.engine.videosites.PlaylistQueue.startAll(it, id, pausesBefore) }
         }
 
         AsyncFunction("videoWorkList") { promise: Promise ->

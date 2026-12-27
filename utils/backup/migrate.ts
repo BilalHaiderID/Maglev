@@ -12,6 +12,7 @@ import {
   BACKUP_VERSION,
   ALL_BACKUP_PARTS,
   PREF_KEY_LIST,
+  PREF_KEYS,
   buildMagnet,
   isPlainObject,
   isPortableSetting,
@@ -284,7 +285,9 @@ function migrateBackup(raw: unknown): ParseResult {
   for (const key of PREF_KEY_LIST) {
     const value = prefsIn[key];
     if (!Object.hasOwn(prefsIn, key)) continue;
-    if (value === null || typeof value !== 'object') {
+    // Only the restore step may combine the two lists into a single transaction object.
+    const bookmarkList = key === PREF_KEYS.bookmarks || key === PREF_KEYS.bookmarkFolders;
+    if (value === null || typeof value !== 'object' || (bookmarkList && !Array.isArray(value))) {
       rejectedPrefs.push(key);
       continue;
     }

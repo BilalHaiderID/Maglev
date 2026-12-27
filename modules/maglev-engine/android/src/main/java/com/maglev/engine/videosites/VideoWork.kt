@@ -261,6 +261,9 @@ object VideoWork {
     /** Forgets a finished queue or a failed job. A running queue or a waiting job is refused. */
     fun dismiss(c: Context, id: String): Map<String, Any?> = synchronized(lock) {
         val item = load(c, id) ?: return@synchronized mapOf("ok" to true)
+        if (item.optBoolean("undoRetryable")) {
+            return@synchronized mapOf("ok" to false, "code" to "INVALID_STATE", "message" to "Finish Undo first.")
+        }
         // A batch that waits for Wi-Fi or is being undone is still work: Undo is never left half done by a dismiss.
         val live = (item.optString("kind") == "queue" && item.optString("state") in setOf("running", "waitingNetwork", "undoing")) ||
             (item.optString("kind") == "job" && item.optString("state") != "failed")
@@ -453,7 +456,8 @@ internal class WorkStore(
         ensureLoaded(d)
         return synchronized(stateLock) {
             val q = cache[id]
-            q != null && q.optString("kind") == "queue" && q.optString("state") != "stopped"
+            q != null && q.optString("kind") == "queue" && q.optString("state") != "stopped" &&
+                !isPostJobQueue(q)
         }
     }
 
@@ -567,9 +571,16 @@ internal class WorkStore(
     }
 }
 
+/** A post queue replaces its background job under the same ID. Both fields survive a restart. */
+internal fun isPostJobQueue(q: JSONObject): Boolean {
+    val parent = q.opt("parentJob") as? String ?: return false
+    return q.optString("kind") == "queue" && !q.optBoolean("batch") &&
+        parent.isNotEmpty() && q.optString("id") == parent
+}
+
 /** A released list on an older build may retain only its restore entry IDs. */
 internal fun hasRestoreChildren(q: JSONObject): Boolean {
-    if (q.optString("kind") != "queue" || q.optBoolean("batch")) return false
+    if (q.optString("kind") != "queue" || q.optBoolean("batch") || isPostJobQueue(q)) return false
     if (q.optBoolean("paused") || q.optBoolean("backupReleased")) return true
     val entries = q.optJSONArray("entries") ?: return false
     return (0 until entries.length()).any { index ->

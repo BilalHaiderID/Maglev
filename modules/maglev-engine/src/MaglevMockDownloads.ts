@@ -182,6 +182,7 @@ export class MockDownloads {
       .sort((a, b) => a.addedAt - b.addedAt || (a.id < b.id ? -1 : 1))
       .map((i) => ({
         id: i.id,
+        transferInstance: i.transferInstance,
         urlDisplay: i.urlDisplay,
         backupLinkWhole: !i.privateTab && !i.debridJobId && i.urlDisplay === i.url,
         name: i.name,
@@ -225,6 +226,10 @@ export class MockDownloads {
       i.debridJobId = jobId;
       i.fileKey = fileKey;
     }
+  }
+
+  instanceOf(id: string): string | undefined {
+    return this.items.get(id)?.transferInstance;
   }
 
   stateOf(id: string): DownloadSnapshot['state'] | null {
@@ -329,6 +334,7 @@ export class MockDownloads {
     const id = `dl_${(++this.seq).toString(16).padStart(idDigits, '0')}`;
     const item: Item = {
       id,
+      transferInstance: `mock-${id}`,
       url: check.url,
       urlDisplay: check.display,
       name,

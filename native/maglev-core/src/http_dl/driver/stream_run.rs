@@ -2910,8 +2910,8 @@ mod tests {
         std::fs::write(d.join(STORE_FILE), serde_json::to_vec(&file).unwrap()).unwrap();
         let m = Downloads::build(tokio::runtime::Handle::current(), None, &d, &d, None, vec![]);
 
-        // After a restart `live.two_files` is `None`. Calling `retry` on a finished download invokes `redownload`.
-        m.retry("dl_done").unwrap();
+        let instance = m.inner.lock().records["dl_done"].transfer_instance.clone().unwrap();
+        m.redownload("dl_done", &instance).unwrap();
         let snap_done = wait_for_probe_end(&m, "dl_done").await;
         assert_eq!(m.state_of("dl_done"), Some(State::NeedsLink));
         assert_eq!(snap_done["state"], "needs_link");
