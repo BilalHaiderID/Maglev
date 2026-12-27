@@ -28,7 +28,7 @@ async function scenario(video, queued, alreadyReading, blocked) {
   const ctx = {
     ...video, ...Object.fromEntries([...code.matchAll(/\bset[A-Z]\w+/g)].map(([key]) => [key, noop])),
     info: video.buildVideoSiteInfo(original, { track }), activeMode: 'audio', itemMode: false,
-    itemTiles: [], requestedPost: ref(''), requestedTrack: ref(null), needsLanguage: false, startTick: 0,
+    qualityPick: 'best', C: { qualityChanged: 'changed' }, itemTiles: [], requestedPost: ref(''), requestedTrack: ref(null), needsLanguage: false, startTick: 0,
     postPickKey: () => 'audio', postItemTiles: () => [], postChangedSince: () => false, readAt: 1, answerIsFresh: n => n === 2,
     setReadAt: n => { ctx.readAt = n; }, setTrackKey: change => { selected = typeof change === 'function' ? change(selected) : change; },
     setStartTick: change => { tick = change(tick); }, setAddError: text => { message = text; },

@@ -18,7 +18,7 @@ const callbacks = [
   between('const info = useMemo(', 'const spotlight ='),
   between('const displayed = useMemo(', '// Two tiles a row'),
   between('const audioRow = displayed.find', "// A photo's size"),
-  'Object.assign(globalThis, { info, activeMode, itemMode, picked, track, audioSave, audioFormat, durationSec });',
+  'Object.assign(globalThis, { info, activeMode, itemMode, picked, qualityPick, track, audioSave, audioFormat, durationSec });',
   between('// The check a tap waited', '// ---------- Waiting for a tap'),
   '} ({ startRead, download, render })',
 ].join('\n');
@@ -35,7 +35,7 @@ async function run(modules, { before, after, chosen = null, queued = false, runn
   const saves = [], probes = [];
   let finish, message, reads = 0;
   const ctx = {
-    ...modules, ...Object.fromEntries([...code.matchAll(/\bset[A-Z]\w+/g)].map(([name]) => [name, noop])),
+    ...modules, C: modules.OPTIONS_COPY, ...Object.fromEntries([...code.matchAll(/\bset[A-Z]\w+/g)].map(([name]) => [name, noop])),
     raw: { formats: before }, mode, modeTouched: true, support: null, tier: null, trackKey: chosen, pickKey: null,
     mp3Pick: null, formatPick: null, rungPick: null, videoPrefs: { audioFormat: 'best', audioQuality: 'best', soundLanguage: 'original' },
     requestedPost: ref(''), requestedTrack: ref(null), previousTiles: ref([]), itemTiles: [], needsLanguage: false, subsOn: false,
@@ -78,7 +78,7 @@ async function run(modules, { before, after, chosen = null, queued = false, runn
   if (review) {
     assert.deepEqual(saves, [], 'a changed or unverified sound must wait for a fresh tap');
     assert.deepEqual(probes, [], 'do not open a replacement playlist before confirmation');
-    assert.match(message, /sound track/i);
+    if (!notice) assert.match(message, /sound track/i);
     if (notice) assert.match(message, notice);
     screen.render();
     assert.deepEqual(saves, []);
@@ -110,6 +110,7 @@ async function checkSoundRefresh() {
   const renewed = { ...german, url: german.url + '?renewed' };
   const germanPlaylist = sound('german-list', 'de', -1, true);
   const unknown = sound('unknown', null, null);
+  const unnamed = { ...picture, acodec: 'mp4a.40.2', language: null };
   const combined = { ...picture, acodec: 'mp4a.40.2', language: 'de', language_preference: -1 };
   cases.push(
     ['explicit German survives reordering and a new URL', { before: [german, plain], after: [plain, renewed], expected: renewed, chosen: 'de', review: false }],
@@ -119,13 +120,22 @@ async function checkSoundRefresh() {
     ['explicit track locked', { before: [german, plain], after: [plain, { ...german, has_drm: true }], chosen: 'de' }],
     ['same language, different description', { before: [english], after: [{ ...english, format_note: 'audio description' }], notice: /English.*audio description/i }],
     ['same language, new rank', { before: [plain], after: [{ ...plain, language_preference: -1 }], chosen: 'en' }],
-    ['unlabelled on both reads', { before: [unknown], after: [{ ...unknown, url: unknown.url + '?new' }], notice: /confirm the sound track/i }],
-    ['undetermined language on both reads', { before: [{ ...unknown, language: 'und' }], after: [{ ...unknown, language: 'und' }], notice: /confirm the sound track/i }],
+    ['unlabelled on both reads', { before: [unknown], after: [{ ...unknown, url: unknown.url + '?new' }], review: false }],
+    ['undetermined language on both reads', { before: [{ ...unknown, language: 'und' }], after: [{ ...unknown, language: 'und' }], review: false, queued: true }],
+    ['a language that went away', { before: [plain], after: [{ ...plain, language: null }], notice: /confirm the sound track/i }],
+    ['a language that appeared', { before: [unknown], after: [{ ...unknown, language: 'en' }], notice: /now English/ }],
+    ['an unnamed video keeps its height', { before: [unnamed], after: [{ ...unnamed, url: unnamed.url + '?new' }], mode: 'video', review: false }],
+    ['an unnamed video changes its height', { before: [unnamed], after: [{ ...unnamed, height: 360 }], mode: 'video', notice: /quality you picked has changed/ }],
+    ['unnamed sound at another bitrate', { before: [unknown], after: [{ ...unknown, abr: 48 }], notice: /quality you picked has changed/ }],
     ['same language switches from video to audio', { before: [german, picture], after: [renewed], mode: 'video', chosen: 'de' }],
     ['same language different region', { before: [{ ...plain, language: 'pt-BR' }], after: [{ ...plain, language: 'pt-PT' }], notice: /Portuguese \(Portugal\)/ }],
     ['joined video preserves explicit sound', { before: [german, plain, picture], after: [plain, picture, renewed], expected: renewed, mode: 'video', chosen: 'de', review: false }],
     ['combined video changes language', { before: [combined], after: [{ ...combined, language: 'en' }], mode: 'video' }],
   );
+  // One address with several languages, and a row that doesn't say which: nothing confirms it, also when neither read did.
+  const shared = { audioOnly: true, audio: null, video: { url: 'https://media.test/master.m3u8', headers: {}, size: null, sharedStreamSoundConflict: true } };
+  assert.equal(modules.optionSoundIdentity(shared, 'best'), null);
+  assert.equal(modules.optionSoundIdentity({ ...shared, video: { ...shared.video, sharedStreamSoundConflict: undefined } }, 'best').label, null);
   const errors = [];
   for (const [name, scenario] of cases) {
     try { await run(modules, scenario); }

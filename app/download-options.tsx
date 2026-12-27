@@ -175,7 +175,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   // Photo and All: the places in the post you unticked (every photo and video starts ticked).
   const previousTiles = useRef<PostItemTile[] | null>(null);
   const requestedPost = useRef('');
-  const requestedTrack = useRef<string | null>(null);
+  const requestedTrack = useRef<ReturnType<typeof optionSoundIdentity>>(null);
   const [visibleItems, setVisibleItems] = useState<Set<number>>(() => new Set());
   const showItems = useCallback(({ viewableItems }: { viewableItems: { item: PostItemTile }[] }) => {
     setVisibleItems(new Set(viewableItems.map(({ item }) => item.position)));
@@ -304,6 +304,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       : null;
   const picked: VideoSiteOption | null =
     activeMode === 'audio' ? (ladderMode ? audioPicked : audioRow) : (videoRows.find((o) => optionKey(o) === pickKey) ?? defaultVideoOption(displayed, videoPrefs.streamQuality) ?? displayed[0] ?? null);
+  const qualityPick = activeMode === 'audio' && rung ? `${audioFormat}:${rung.kbps}:${rung.lossless}` : picked ? optionKey(picked) : '';
   const activeTier: SoundQuality = tier ?? defaultSoundQuality(picked, info?.audioOptions ?? []);
   const track = info?.audioTracks.find((t) => t.key === info.trackKey) ?? null;
   // A photo's size is not known before it downloads, so Photo has no space check here (the engine still has its own).
@@ -679,7 +680,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     setQueuedAdd(queued);
     if (!answerIsFresh(readAt, Date.now()) || refreshingRef.current) {
       // Keep the track the person saw at the tap, even if the refresh already started behind the form.
-      requestedTrack.current = itemMode ? null : optionSoundIdentity(picked)?.key ?? null;
+      requestedTrack.current = itemMode ? null : optionSoundIdentity(picked, qualityPick);
       queuedAfterReadRef.current = queued;
       startAfterReadRef.current = true;
       setStartAfterRead(true);
@@ -804,13 +805,17 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   // The check a tap waited for is in: start the download it asked for, on the new answer.
   useEffect(() => {
     if (startTick === 0 || !startAfterReadRef.current || refreshingRef.current || addingRef.current || !info) return;
-    // A missing language on either read cannot prove that the new sound is the one the person saw.
-    const sound = itemMode ? null : optionSoundIdentity(picked);
-    if (!itemMode && (!sound || requestedTrack.current !== sound.key)) {
+    // A sound with a name must keep it. One the site never named goes on while the same kind and quality are picked; a name
+    // that came or went is a change the person hasn't seen.
+    const asked = requestedTrack.current;
+    const sound = itemMode ? null : optionSoundIdentity(picked, qualityPick);
+    if (!itemMode && (!sound || asked?.key !== sound.key)) {
       startAfterReadRef.current = false;
       setStartAfterRead(false);
       setAddStopped(false);
-      const notice = sound ? `The sound track is now ${sound.label}.` : "We couldn't confirm the sound track.";
+      const notice = sound?.label
+        ? `The sound track is now ${sound.label}.`
+        : sound && asked && !asked.label ? C.qualityChanged : "We couldn't confirm the sound track.";
       setAddError(`${notice} Tap Download or Add to queue again to confirm.`);
       return;
     }

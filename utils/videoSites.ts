@@ -811,11 +811,19 @@ function soundIdentity(f: RawFormat): VideoSitePart['soundIdentity'] {
   return { language, rank: f.language_preference ?? null, isDescription: isDescriptionTrack(f) };
 }
 
-/** A renewed URL or different bitrate is fine. A different sound or a switch between Audio and Video needs review. */
-export function optionSoundIdentity(option: VideoSiteOption | null): { key: string; label: string } | null {
+/**
+ * What a row's sound has to match after a read again. A renewed URL or different bitrate is fine. A different sound or a
+ * switch between Audio and Video needs review. A site that names no language has nothing more to compare, so the key is then
+ * the kind of row and its quality [pick], with a null label: nothing the person saw has changed while both stay the same.
+ * Null when the row's address holds several languages and the row doesn't say which.
+ */
+export function optionSoundIdentity(option: VideoSiteOption | null, pick: string): { key: string; label: string | null } | null {
   if (!option) return null;
   const sound = (option.audio ?? option.video).soundIdentity;
-  if (!sound) return null;
+  if (!sound) {
+    if (option.video.sharedStreamSoundConflict || option.audio?.sharedStreamSoundConflict) return null;
+    return { key: JSON.stringify([option.audioOnly, null, pick]), label: null };
+  }
   return {
     key: JSON.stringify([option.audioOnly, sound.language, sound.rank, sound.isDescription]),
     label: soundLabel(languageName(sound.language), sound.isDescription, sound.rank === 10),

@@ -179,6 +179,7 @@ export const OPTIONS_COPY = {
   readThisBody: 'Maglev reads the page to find the sizes you can pick.',
   pickLanguage: 'Pick a subtitle language, or turn Save subtitles off.',
   updated: 'Updated. Tap Download again.',
+  qualityChanged: 'The quality you picked has changed.',
   video: 'Video',
   audio: 'Audio',
   /** Under a quality row whose picture this phone has no decoder for. */
