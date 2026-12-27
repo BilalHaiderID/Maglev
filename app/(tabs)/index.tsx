@@ -64,7 +64,7 @@ import { removalSummary, removalTarget, type RemovalTarget } from '../../utils/t
 import { BulkVerb, bulkSummary, splitSelection, transferSelectionKey } from '../../utils/bulkSummary';
 import { useSearchPrefs } from '../../utils/prefs/search';
 import { TransferSort, loadTransferSort, saveTransferSort, useTransferNameLines } from '../../utils/prefs/transfers';
-import { empty, messageBarCopy, notices, playCopy, transfersMenuCopy } from '../../constants/copy';
+import { PLAYLIST_COPY, empty, messageBarCopy, notices, playCopy, transfersMenuCopy } from '../../constants/copy';
 import { alreadyCount, queueNoun } from '../../utils/videoPlaylist';
 import { clipboardRoute, clipboardUsesCard } from '../../constants/clipboardCopy';
 import { dismissClip, isDismissedClip } from '../../utils/prefs/clipboard';
@@ -343,7 +343,40 @@ export default function TransfersScreen() {
     const timer = setTimeout(() => setArrival(null), ARRIVAL_HOLD_MS);
     return () => clearTimeout(timer);
   }, [arrival]);
-  const work = useVideoWork(onAllAdded);
+  const baseWork = useVideoWork(onAllAdded);
+  const accountStops = useRef(new Set<string>());
+  const [accountStopBusy, setAccountStopBusy] = useState<Record<string, boolean>>({});
+  const stopAccount = useCallback(async (id: string): Promise<void> => {
+    if (accountStops.current.has(id)) return;
+    accountStops.current.add(id);
+    setAccountStopBusy((old) => ({ ...old, [id]: true }));
+    try {
+      const result = await maglevEngine.videoQueueStopAccount(id);
+      if (!result.ok) throw new Error('Account stop failed');
+    } catch {
+      showNotice({ message: PLAYLIST_COPY.accountStopFailed, error: true,
+        actionLabel: messageBarCopy.tryAgain, onAction: () => void stopAccount(id) });
+    } finally {
+      accountStops.current.delete(id);
+      setAccountStopBusy((old) => { const next = { ...old }; delete next[id]; return next; });
+    }
+  }, [showNotice]);
+  const stopQueue = useCallback(async (id: string): Promise<void> => {
+    if (accountStops.current.has(id)) return;
+    accountStops.current.add(id);
+    setAccountStopBusy((old) => ({ ...old, [id]: true }));
+    try {
+      const result = await maglevEngine.videoQueueStop(id);
+      if (!result.ok) throw new Error('Queue stop failed');
+    } catch {
+      showNotice({ message: PLAYLIST_COPY.stopFailed, error: true,
+        actionLabel: messageBarCopy.tryAgain, onAction: () => void stopQueue(id) });
+    } finally {
+      accountStops.current.delete(id);
+      setAccountStopBusy((old) => { const next = { ...old }; delete next[id]; return next; });
+    }
+  }, [showNotice]);
+  const work = useMemo(() => ({ ...baseWork, stopAccount, stop: stopQueue, busy: { ...baseWork.busy, ...accountStopBusy } }), [baseWork, stopAccount, stopQueue, accountStopBusy]);
   undoRef.current = work.undo;
   const allWorkRows = useWorkRows(work);
   const workRows = useMemo(() => filterRows(allWorkRows, filter, query), [allWorkRows, filter, query]);

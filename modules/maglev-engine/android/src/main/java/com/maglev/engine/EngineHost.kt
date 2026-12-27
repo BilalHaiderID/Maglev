@@ -684,7 +684,7 @@ object EngineHost {
     /**
      * What sign-in for video sites needs at every start (specs/video-sites-cookies):
      * - `SignInFiles.sweep` deletes every cookies file of an earlier run and every file in `run/` no live record owns;
-     * - `SignInGrants.sweep` drops the grants of queues that aren't running (nothing else drops one a start owes);
+     * - `SignInGrants.sweep` keeps admitted live grants, parks completed ones, and drops orphan grants;
      * - once the main thread is idle (`WebViewSupport.warmWhenIdle`): `CookieManager` is created once, so a headless read on
      *   a worker thread rarely needs the main thread to start WebView (`WebViewSupport.probe`, which also records whether this
      *   phone has a working WebView at all); only when that worked are the private profiles of earlier sessions deleted;

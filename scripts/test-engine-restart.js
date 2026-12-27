@@ -925,17 +925,32 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
     /PlaylistQueue\.kick\(c\.applicationContext\)/.test(fnBody(videoWorkSrc, 'fun resume(c: Context)')) &&
     /releaseVideoHold\(it\)/.test(fnBody(host, 'fun resumeAll(')) &&
     /AsyncFunction\("videoWorkResume"\) \{ id: String\?, promise: Promise ->\s*videoWork\(promise\) \{ com\.maglev\.engine\.videosites\.VideoWork\.resumeHeld\(it, id\) \}/.test(moduleSrc));
+  const playlistStart = blockAt(queueSrc, 'private fun startLocked(c: Context, spec');
+  const playlistPublish = blockAt(playlistStart, 'synchronized(addLock)');
+  const playlistStop = blockAt(queueSrc, 'private fun stopLocked(c: Context, id: String)');
+  const playlistStopWrite = blockAt(playlistStop, 'synchronized(addLock)');
+  const stopAdmission = blockAt(playlistStop, 'synchronized(restoreAdmissionLock)');
+  ok('Stop shares the admission gate with Start all until the restored queue is saved as stopped',
+    blockAt(queueSrc, 'fun startAll(c: Context, id: String').includes('admissionLock = restoreAdmissionLock') &&
+    stopAdmission.includes('synchronized(addLock)') && stopAdmission.includes(playlistStopWrite) &&
+    playlistStopWrite.includes('q.put("state", "stopped")') && !stopAdmission.includes('closeOutSafely('));
   ok('Stop Maglev holds a new playlist queue before its first write, and a post queue keeps its job’s hold and id through the handoff',
-    /synchronized\(addLock\) \{[\s\S]*?val held = EngineHost\.holdNewVideo\(c, id, parentJob\)\s*VideoWork\.save\(c, q, sync = true\)\s*checkpoint\.markSynced\(\)\s*held\s*\}/.test(fnBody(queueSrc, 'fun start(c: Context, spec')) &&
-    /catch \(t: Throwable\) \{\s*if \(parentJob == null\) EngineHost\.unholdVideo\(c, id\)/.test(fnBody(queueSrc, 'fun start(c: Context, spec')) &&
-    /val id = parentJob \?: VideoWork\.newId\("queue"\)/.test(fnBody(queueSrc, 'fun start(c: Context, spec')) &&
+    /fun start\(c: Context, spec: [^\n]*\)\s*:\s*Map<String, Any\?>\s*=\s*synchronized\(retryLock\) \{ startLocked\(c, spec, parentJob\) \}/.test(queueSrc) &&
+    /val held = try \{\s*synchronized\(addLock\)/.test(playlistStart) &&
+    /val held = EngineHost\.holdNewVideo\(c, id, parentJob\)\s*VideoWork\.save\(c, q, sync = true\)\s*checkpoint\.markSynced\(\)\s*closeRetries\.cancel\(id\)\s*closePending\.remove\(id\)\s*held\s*\}/.test(playlistPublish) &&
+    (playlistStart.match(/VideoWork\.save\(c, q,/g) ?? []).length === 1 &&
+    /catch \(t: Throwable\) \{\s*if \(parentJob == null\) EngineHost\.unholdVideo\(c, id\)\s*return saveFailure\(t, "videos"\)/.test(playlistStart) &&
+    /val id = parentJob \?: VideoWork\.newId\("queue"\)/.test(playlistStart) &&
+    /val q = JSONObject\(\)\s*\.put\("id", id\)/.test(playlistStart) &&
+    /val parent = VideoWork\.load\(c, id\)\s*if \(parent\?\.optString\("kind"\) != "job" \|\| parent\.optString\("state"\) != "adding"\) \{\s*return Json\.failure\("INVALID_STATE",/.test(playlistPublish) &&
     /dropStaleVideoHolds\(c\)\s*com\.maglev\.engine\.videosites\.VideoWork\.resume\(c\)/.test(fnBody(host, 'private fun startEngine(')) &&
     /held\.filterTo\(HashSet\(\)\) \{ com\.maglev\.engine\.videosites\.VideoWork\.exists\(c, it\) \}/.test(fnBody(host, 'private fun dropStaleVideoHolds(')) &&
-    /if \(held\) return mapOf\("ok" to true, "id" to id\)\s*\/\/[^\n]*\n\s*BackgroundStart\.start/.test(fnBody(queueSrc, 'fun start(c: Context, spec')) &&
+    /if \(held\) return mapOf\("ok" to true, "id" to id\)\s*\/\/[^\n]*\n\s*BackgroundStart\.start/.test(playlistStart) &&
     /if \(!stopping\.get\(\) && \(parent == null \|\| parent !in held\)\) return false/.test(fnBody(host, 'fun holdNewVideo(')) &&
     /PlaylistQueue\.start\(c, spec, parentJob = id\)/.test(fnBody(jobsSrc, 'private fun addPhotos(')) &&
     /EngineHost\.unholdVideo\(c, id\)/.test(fnBody(videoWorkSrc, 'fun delete(c: Context, id: String)')) &&
-    /q\.put\("state", "stopped"\)\s*VideoWork\.save\(c, q, sync = true\)[\s\S]{0,200}EngineHost\.unholdVideo\(c, id\)/.test(fnBody(queueSrc, 'fun stop(c: Context, id: String)')));
+    /fun stop\(c: Context, id: String\): Map<String, Any\?> = synchronized\(retryLock\) \{ stopLocked\(c, id\) \}/.test(queueSrc) &&
+    /q\.put\("state", "stopped"\)\s*VideoWork\.save\(c, q, sync = true\)\s*checkpoint\.markSynced\(\)\s*\/\/[^\n]*\n\s*EngineHost\.unholdVideo\(c, id\)/.test(playlistStopWrite));
   const startQueuedSrc = fnBody(host, 'fun startQueued(');
   ok('Start all ends at its next row once Stop Maglev is tapped (stopping) or a Pause all counted, with no lock (the stop runs behind it on maglev-control); the pause a stop left for the next start is not counted as a Pause all, the stop is',
     /if \(stopping\.get\(\) \|\| pauseAlls\.get\(\) != pauseAllsBefore\) \{\s*stopped = true\s*break/.test(startQueuedSrc) &&

@@ -2801,7 +2801,7 @@ const ALL_SETTINGS: SettingEntry[] = [
   ),
   e(
     "browser-hide-small",
-    "Hide small files in Find videos",
+    "Hide small files in Found",
     "browser-more",
     "Browser · Found files and security",
     [
@@ -3256,7 +3256,7 @@ const ALL_SETTINGS: SettingEntry[] = [
     "Saved passwords",
     "passwords",
     "Browser · Passwords",
-    ["saved", "list", "show password", "copy password", "add password", "new login", "restore previous password", "old password", "edit", "delete", "search", "saved sign-ins", "sign-ins", "logins"],
+    ["saved", "list", "show password", "copy password", "add password", "new login", "restore previous password", "old password", "edit", "delete", "search", "saved sign-ins", "sign-ins", "logins", "can't read passwords"],
     "Saved in Maglev",
   ),
   e(
