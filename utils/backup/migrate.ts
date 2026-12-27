@@ -276,6 +276,7 @@ function migrateBackup(raw: unknown): ParseResult {
   const v = raw.v;
   if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) return fail('not_backup');
   if (v > BACKUP_VERSION) return fail('too_new');
+  if (Object.hasOwn(raw, 'parts') && !Array.isArray(raw.parts)) return fail('not_backup');
 
   // v1 files lack the video-site, debrid and extra pref fields; all are optional, so they read as empty. Later
   // versions add a step here, oldest first.

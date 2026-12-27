@@ -436,6 +436,33 @@ async function main() {
     const r = M.parseBackup(input);
     check(`refuses ${name}`, !r.ok && r.reason === 'not_backup' && r.message === "That isn't a Maglev backup.");
   }
+  for (const v of [1, 2]) {
+    const archive = { format: F.BACKUP_FORMAT, v, prefs: { [F.PREF_KEYS.browser]: { showFilesButton: false } } };
+    const writes = [];
+    const selectAndRestore = async (file) => {
+      const result = M.parseBackup(JSON.stringify(file));
+      if (result.ok) {
+        const selected = F.availableParts(result.backup).filter((part) => part !== 'history');
+        if (selected.length) {
+          await I.restoreBackup(result.backup, new Set(selected), {
+            applyPref: async (key) => { writes.push(key); },
+          });
+        }
+      }
+      return result;
+    };
+    for (const parts of [null, 'bookmarks', { bookmarks: true }, 0, false]) {
+      const result = await selectAndRestore({ ...archive, parts });
+      check(`v${v} refuses malformed categories without writing hidden preferences: ${JSON.stringify(parts)}`,
+        !result.ok && result.reason === 'not_backup' && writes.length === 0);
+      writes.length = 0;
+    }
+    const empty = await selectAndRestore({ ...archive, parts: [] });
+    check(`v${v} keeps an explicitly empty selection empty`, empty.ok && writes.length === 0);
+    const legacy = await selectAndRestore(archive);
+    check(`v${v} still restores archived preferences when categories are absent`,
+      legacy.ok && writes.length === 1 && writes[0] === F.PREF_KEYS.browser);
+  }
   const sparse = M.parseBackup(JSON.stringify({ format: 'maglev-backup', v: 1, torrents: [{ infoHash: 'zz' }, null, 5, { infoHash: H1.toUpperCase(), name: 'N', onlyFiles: [2, 2, 0] }], downloads: [{ url: 'file:///x' }, { url: 'https://a.example/f' }] }));
   check('bad entries are dropped, good ones normalised', sparse.ok && sparse.backup.torrents.length === 1 && sparse.backup.torrents[0].infoHash === H1 && JSON.stringify(sparse.backup.torrents[0].onlyFiles) === '[0,2]' && sparse.backup.downloads.length === 1 && sparse.backup.rejectedTorrents === 3 && sparse.backup.rejectedDownloads === 1);
   check('missing parts are empty, not errors', sparse.ok && sparse.backup.settings === null && Object.keys(sparse.backup.prefs).length === 0);
