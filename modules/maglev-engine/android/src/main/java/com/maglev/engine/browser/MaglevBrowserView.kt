@@ -547,7 +547,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     private var appDark = false
 
     internal var previewDocument = ""
-    private var challenged = false
+    private val previewChallenges = PreviewChallenges()
     @Volatile private var previewOwner: MainRequests.Navigation? = null
     private val thumbnail = PageThumbnail(::requestThumbnail) { view, document ->
         !destroyed && view === webView && tabId.isNotEmpty() && AppUpdater.inForeground &&
@@ -555,11 +555,12 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             mediaInspection && !fromPrivate() &&
             privateSession == null && documentSession == null && !privateRefused && !pageForgotten &&
             pageCommitted && loadedOnce && !loading && !navigationPending && !loadFailed && sslRefusedUrl == null &&
-            mainRequestGet && !challenged && pendingAuth == null && customView == null &&
+            mainRequestGet && pendingAuth == null && customView == null &&
             view.progress == 100 && view.url == docUrl && HttpAuthRules.sameAddress(view.url, mainRequestUrl) &&
             synchronized(tracker) {
                 val owner = mainRequests.current
                 owner != null && owner === previewOwner && owner.started &&
+                    !owner.previewChallenged && previewChallenges.allows(view.url?.let { Uri.parse(it).host }) &&
                     owner.address == view.url?.let(FoundClassifier::navigationAddress)
             } &&
             appContext.currentActivity?.window?.attributes?.flags?.and(android.view.WindowManager.LayoutParams.FLAG_SECURE) == 0
@@ -3309,7 +3310,12 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
     private fun browserClient() = object : WebViewClient() {
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String?) {
             if (currentView(view)) {
-                challenged = true
+                synchronized(tracker) {
+                    val owner = mainRequests.current
+                    owner?.previewChallenged = true
+                    previewChallenges.challenge(mainRequestUrl?.let { Uri.parse(it).host }, host)
+                    view.url?.let { shown -> previewChallenges.remember(Uri.parse(shown).host) }
+                }
                 thumbnail.refuse()
             }
             // Android supplies a host and realm, but no URL. Only handle the current top-level

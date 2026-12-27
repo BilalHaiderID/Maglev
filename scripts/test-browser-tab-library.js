@@ -51,6 +51,35 @@ test('Close archives a whole group in memory. Reopen consumes it once and Delete
   assert.deepEqual(members(store, g), tabs);
 });
 
+test('A Back close preserves the visible Undo, while a new offered close replaces it.', async () => {
+  const { store, group, loose } = await setup();
+  const g = group();
+  const before = members(store, g);
+  const undo = store.closeGroup(g);
+  store.open({ url: 'https://child.test/' });
+  store.close(store.getState().activeId, { offerUndo: false });
+  assert.equal(store.undo(undo), true);
+  assert.deepEqual(members(store, g), before);
+  assert.equal(store.undo(undo), false);
+  const stale = store.closeGroup(g);
+  const newer = store.close(loose);
+  assert.equal(store.undo(stale), false);
+  assert.equal(store.undo(newer), true);
+});
+
+test('Closing an ephemeral tab with no Undo payload preserves the existing Undo.', async () => {
+  const { store, group, m } = await setup();
+  const g = group();
+  const before = members(store, g);
+  const undo = store.closeGroup(g);
+  store.open({ url: 'https://signin.test/' });
+  const id = store.getState().activeId;
+  m.ephemeral.add(id);
+  assert.equal(store.close(id), null);
+  assert.equal(store.undo(undo), true);
+  assert.deepEqual(members(store, g), before);
+});
+
 test('Forgetting a closed group invalidates the old Undo. Undo forget restores only the library entry.', async () => {
   const { store, group, loose } = await setup();
   const g = group();

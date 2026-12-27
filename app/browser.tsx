@@ -1028,7 +1028,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
       else if (site) tabs.closeSignIn(site);
       return false;
     }
-    tabs.close(activeId);
+    tabs.close(activeId, { offerUndo: false });
     return true;
   }, [editing, leaveEditing, findOpen, closeFind, switcherOpen, linkTarget, mediaHit, prompt, popupDismiss, tabs, activeId, page?.canGoBack, view, patch]);
   useFocusEffect(

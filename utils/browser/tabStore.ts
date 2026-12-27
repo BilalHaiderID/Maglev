@@ -175,14 +175,14 @@ export function createTabStore(initialDeps: TabStoreDeps = noDeps) {
   }
 
   /** Check sign-in ownership before commit, while the screen still knows which windows disappear. */
-  function finishClose(result: CloseResult, archive: boolean): UndoTabs | null {
+  function finishClose(result: CloseResult, archive: boolean, offerUndo = true): UndoTabs | null {
     if (!result.undo) return null;
     const previous = recent;
     const closed = result.undo.closed.filter(({ tab }) => !deps.isEphemeral?.(tab.id));
     if (archive) remember(result.undo);
-    const payload = { ...result.undo, closed, previous, epoch: ++epoch };
+    const payload = { ...result.undo, closed, previous, epoch: offerUndo && closed.length ? ++epoch : epoch };
     commit(result.state);
-    return closed.length ? payload : null;
+    return offerUndo && closed.length ? payload : null;
   }
 
   /** A stale selection must not silently operate on fewer tabs than the user chose. */
@@ -299,8 +299,8 @@ export function createTabStore(initialDeps: TabStoreDeps = noDeps) {
     update(id: string, patch: { url?: string; title?: string }): void {
       if (state) commit(updateTab(state, id, patch));
     },
-    close(id: string) {
-      return state ? finishClose(closeTab(state, id, env()), false) : null;
+    close(id: string, options?: { offerUndo?: boolean }) {
+      return state ? finishClose(closeTab(state, id, env()), false, options?.offerUndo !== false) : null;
     },
     closeAll() {
       return state ? finishClose(closeAllTabs(state, env()), true) : null;
