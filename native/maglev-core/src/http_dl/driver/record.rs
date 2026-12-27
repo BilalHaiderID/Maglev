@@ -130,6 +130,10 @@ pub struct DlRecord {
     pub stats: Option<StatsTag>,
     /// Set for an HLS or DASH download: ids and counts, nothing secret.
     pub stream: Option<StreamRec>,
+    /// Old HLS order numbers do not bind the bytes to a rendition. Recheck
+    /// recovered parts whenever a new playlist is resolved, even after restart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verify_stream_prefix: bool,
     /// All bytes of a stream with separate video and audio parts (or a single file waiting for audio extraction or an
     /// MP4 rewrap) are in.
     pub mux_needed: bool,
@@ -308,6 +312,7 @@ impl Default for DlRecord {
             sound: None,
             stats: None,
             stream: None,
+            verify_stream_prefix: false,
             mux_needed: false,
             remux_to_mp4: false,
             ts_fallback: None,

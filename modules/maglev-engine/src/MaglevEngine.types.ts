@@ -1285,6 +1285,8 @@ export interface StreamVariant {
   audio: 'muxed' | 'separate' | 'none';
   /** Original HLS track IDs for this quality. Omitted when all tracks are shared. */
   audioTrackIds?: string[];
+  /** Present only when embedded and external audio share a group. */
+  mixedAudio?: { defaultId: string | null };
 }
 
 export interface StreamAudioTrack {
@@ -1416,6 +1418,8 @@ export interface DownloadOptions {
   stats?: StatsTag;
   /** Save an HLS or DASH stream. The link is the playlist. */
   stream?: StreamSelection;
+  /** Refresh only. Confirm the waiting HLS selection without replacing its saved IDs. */
+  confirmedStream?: StreamSelection;
   /**
    * A video file and an audio file from a video site, joined at the end. The link passed to
    * `addDownload` is the video file's. `size` is set only when the site states it exactly. Not with `stream`.

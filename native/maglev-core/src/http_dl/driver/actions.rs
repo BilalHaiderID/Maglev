@@ -514,7 +514,10 @@ impl Downloads {
     /// A new file can reuse a row and filename, never its old checkpoints. This download's own part goes, and anything else
     /// at its names stays, with a free name for the new one. An error, with the row as it was, while storage can't tell.
     pub(super) fn reset_partial(rec: &mut DlRecord) -> Result<(), Event> {
-        if rec.stream.is_some() {
+        if let Some(s) = rec.stream.as_mut() {
+            s.segments_done = 0;
+            s.segments_total = 0;
+            rec.verify_stream_prefix = false;
             delete_partial(rec);
         } else if !rec.keep_pending && !rec.name.is_empty() {
             let folder = Path::new(&rec.folder);
@@ -582,10 +585,6 @@ impl Downloads {
         next.mux_progress = None;
         next.notice = None;
         next.status = None;
-        if let Some(stream) = next.stream.as_mut() {
-            stream.segments_done = 0;
-            stream.segments_total = 0;
-        }
 
         // After a restart the new instance must already be waiting or ready to probe.
         let event = match &tag {
@@ -786,6 +785,9 @@ impl Downloads {
                 )
             })
             .ok_or_else(EngineError::not_found)?;
+        if opts.confirmed_stream.is_some() && (!is_stream || opts.session || opts.kept_link || opts.parts.is_some() || opts.stream.is_some()) {
+            return Err(EngineError::new(ErrorCode::InvalidState, "This choice needs the original video stream"));
+        }
         let paused = matches!(state, State::Paused(_));
         if state != State::NeedsLink && !paused && decision.is_none() {
             let msg = if matches!(state, State::Downloading | State::Queued | State::Resolving) {
@@ -820,15 +822,15 @@ impl Downloads {
         if self.network_blocked() {
             return Err(EngineError::new(ErrorCode::Blocked, BLOCKED_MSG));
         }
-        if opts.start {
-            self.started_by_hand(id);
-        }
         if is_stream {
             // A stream's segment list can't be compared while paused; it takes a new link when it needs one.
             if paused {
                 return Err(EngineError::new(ErrorCode::InvalidState, "A video stream takes a new link only when it needs one"));
             }
-            return self.refresh_stream_url(id, clean, auth, opts).await;
+            return self.refresh_stream_url(id, clean, auth, opts, current).await;
+        }
+        if opts.start {
+            self.started_by_hand(id);
         }
         if state == State::NeedsLink && other_video && !opts.restart {
             // `link_matches` takes any link for a record that never knew its size or ETag, so a link read from another
