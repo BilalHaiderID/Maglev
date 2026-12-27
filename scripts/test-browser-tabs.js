@@ -532,10 +532,14 @@ async function main() {
 
   console.log('Prefs');
   const dp = defaultBrowserPrefs();
-  check('group icons are opt-in on new installs and upgrades', dp.groupTabIcons === false &&
-    [undefined, false, 'true', 1, null].every((groupTabIcons) => normalizeBrowserPrefs({ groupTabIcons }).groupTabIcons === false));
-  const enabled = normalizeBrowserPrefs(JSON.parse(JSON.stringify({ ...dp, groupTabIcons: true })));
-  check('group icons survive a settings round trip without changing link behavior', enabled.groupTabIcons === true && !enabled.openLinksInGroup);
+  check('group icons default on for new installs and upgrades without a saved choice',
+    dp.groupTabIcons && normalizeBrowserPrefs({}).groupTabIcons &&
+    normalizeBrowserPrefs({ openLinksInGroup: true }).groupTabIcons);
+  for (const groupTabIcons of [true, false]) {
+    const saved = normalizeBrowserPrefs(JSON.parse(JSON.stringify({ ...dp, groupTabIcons })));
+    check('group icons keep ' + groupTabIcons + ' without changing how links open',
+      saved.groupTabIcons === groupTabIcons && !saved.openLinksInGroup);
+  }
   check('defaults', dp.popupPolicy === 'ask' && eq(dp.popupAllowHosts, []));
   check('normalize empty', normalizeBrowserPrefs(null).popupPolicy === 'ask' && eq(normalizeBrowserPrefs({}).popupAllowHosts, []));
   check('valid policies kept', ['ask', 'block', 'allow'].every((p) => normalizeBrowserPrefs({ popupPolicy: p }).popupPolicy === p));

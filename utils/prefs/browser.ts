@@ -243,7 +243,7 @@ export function defaultBrowserPrefs(): BrowserPrefs {
     globalPrivacyControl: true,
     openLinksFromApps: true,
     openLinksInGroup: false,
-    groupTabIcons: false,
+    groupTabIcons: true,
   };
 }
 
@@ -346,7 +346,7 @@ export function normalizeBrowserPrefs(raw: unknown): BrowserPrefs {
     globalPrivacyControl: o.globalPrivacyControl !== false,
     openLinksFromApps: o.openLinksFromApps !== false,
     openLinksInGroup: o.openLinksInGroup === true,
-    groupTabIcons: o.groupTabIcons === true,
+    groupTabIcons: o.groupTabIcons !== false,
   };
 }
 

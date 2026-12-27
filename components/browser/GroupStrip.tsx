@@ -1,7 +1,8 @@
-import React, { useCallback, useMemo, useRef } from 'react';
-import { ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import React, { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { I18nManager, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { useTheme } from '../../context/ThemeContext';
-import { ThemeColors, radius, spacing, touch, type } from '../../constants/theme';
+import { ThemeColors, contrast, radius, spacing, touch, type } from '../../constants/theme';
 import { browserTabs } from '../../constants/copy';
 import { haptic } from '../../constants/haptics';
 import { hostOf } from '../../utils/browserUrl';
@@ -18,6 +19,8 @@ const G = browserTabs.groups;
 /** A chip shows at most this many characters of the host. */
 const CHIP_CHARS = 14;
 const ICON_TARGET = 48;
+const FADE = spacing.lg;
+const FADE_STOPS = [1, 0.8, 0.45, 0.12, 0];
 
 export interface GroupStripProps {
   group: TabGroup;
@@ -46,37 +49,54 @@ export function GroupStrip({
   group, tabs, activeId, icons, experimental, activeButtonRef, onClose, onSelect, onOpenGroup, onNewTab,
 }: GroupStripProps) {
   const { colors } = useTheme();
+  const groupColor = colors.groups[group.color];
   const s = useMemo(() => makeStyles(colors), [colors]);
   const bar = useRef<React.ComponentRef<typeof View>>(null);
   useNoticeObstacle(bar, (y, h) => ({ top: y, bottom: y + h }), String(experimental));
   const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const viewport = useRef(0);
   const focused = useRef<string | null>(null);
-  const pair = useRef<{ x: number; width: number } | null>(null);
+  const offset = useRef(0);
+  const deferred = useRef(false);
+  const touchClose = useRef<{ tab: string; finger: number } | null>(null);
+  const slots = useRef(new Map<string, { index: number; x: number; width: number }>());
 
   // Host chips and icons have different scroll views. Wait for the new view's own measurements.
   const attachScroll = useCallback((node: React.ComponentRef<typeof ScrollView> | null) => {
     scroll.current = node;
     viewport.current = 0;
-    pair.current = null;
+    offset.current = 0;
+    slots.current.clear();
+    deferred.current = false;
+    touchClose.current = null;
     focused.current = null;
   }, []);
 
-  // Either layout can arrive first. Measure both targets together so the close button stays in view after rotation.
-  function reveal() {
-    if (!pair.current || !viewport.current) return;
-    // Android scrolls to keyboard focus. Leave that position alone until the user activates the focused tab.
-    if (focused.current && focused.current !== activeId && tabs.some((t) => t.id === focused.current)) return;
-    const { x, width } = pair.current;
-    scroll.current?.scrollTo({ x: Math.max(0, x - (viewport.current - width) / 2), animated: false });
-  }
+  // A new selection has the same size, so Android may not send a second layout event.
+  const reveal = useCallback(() => {
+    const slot = slots.current.get(activeId);
+    deferred.current = !!focused.current && focused.current !== activeId;
+    if (deferred.current || !slot || !viewport.current) return;
+    const left = offset.current + FADE;
+    const end = slot.x + slot.width;
+    if (slot.x >= left && end <= offset.current + viewport.current - FADE) return;
+    // A second activation may arrive before Android reports the first scroll.
+    offset.current = Math.max(0, slot.x < left ? slot.x - FADE : end + FADE - viewport.current);
+    scroll.current?.scrollTo({ x: offset.current, animated: false });
+  }, [activeId]);
+
+  useLayoutEffect(() => {
+    if (!experimental) return;
+    // Closing can move a surviving tab before Android delivers its next layout.
+    const order = new Map(tabs.map((t, i) => [t.id, I18nManager.isRTL ? tabs.length - 1 - i : i]));
+    for (const [id, slot] of slots.current) if (order.get(id) !== slot.index) slots.current.delete(id);
+    if (focused.current && !order.has(focused.current)) focused.current = null;
+  }, [experimental, tabs]);
+  useLayoutEffect(reveal, [reveal]);
+
   function measureViewport(event: LayoutChangeEvent) {
     if (viewport.current === event.nativeEvent.layout.width) return;
     viewport.current = event.nativeEvent.layout.width;
-    reveal();
-  }
-  function measurePair(event: LayoutChangeEvent) {
-    pair.current = event.nativeEvent.layout;
     reveal();
   }
 
@@ -94,10 +114,13 @@ export function GroupStrip({
       >
         {experimental ? (
           <>
-            <GroupDot group={group} size={spacing.sm} />
             <View style={s.up}>
-              <PixelIcon name="chevron-down" size={20} color={colors.text} />
+              <PixelIcon name="chevron-down" size={20} color={groupColor} />
             </View>
+            <Text style={[s.count, { color: contrast(groupColor, colors.surface) >= 4.5 ? groupColor : colors.text }]}
+              numberOfLines={1} adjustsFontSizeToFit>
+              {tabs.length}
+            </Text>
           </>
         ) : (
           <>
@@ -112,7 +135,9 @@ export function GroupStrip({
         key={experimental ? 'icons' : 'hosts'}
         ref={attachScroll}
         horizontal
-        showsHorizontalScrollIndicator={false}
+        showsHorizontalScrollIndicator={!!experimental}
+        onScroll={experimental ? (event) => { offset.current = event.nativeEvent.contentOffset.x; } : undefined}
+        scrollEventThrottle={16}
         scrollsChildToFocus
         keyboardShouldPersistTaps={experimental ? 'handled' : undefined}
         onLayout={experimental ? measureViewport : undefined}
@@ -124,25 +149,54 @@ export function GroupStrip({
           const host = isBlank(t) ? '' : hostOf(t.url);
           const title = titleOf(t);
           const label = host && host !== title ? `${title}, ${host}` : title;
-          const button = (
+          const canClose = experimental && active && !!onClose;
+          const name = experimental ? `${label}, ${index + 1} of ${tabs.length}` : label;
+          return (
             <PressableScale
               key={t.id}
-              onPress={() => {
-                if (active) return;
+              onTouchStart={experimental ? (event) => {
+                touchClose.current = canClose ? { tab: t.id, finger: event.nativeEvent.identifier } : null;
+              } : undefined}
+              onPress={(event) => {
+                if (active) {
+                  // An inactive touch must never become Close mid-gesture. Keyboard clicks have no touch id.
+                  const finger = event?.nativeEvent?.identifier;
+                  if (finger != null && (touchClose.current?.tab !== t.id || touchClose.current.finger !== finger)) return;
+                  if (canClose) onClose(t.id);
+                  return;
+                }
                 haptic('select');
                 onSelect(t.id);
               }}
               accessibilityRole="button"
-              accessibilityLabel={experimental ? `${label}, ${index + 1} of ${tabs.length}` : label}
+              accessibilityLabel={canClose ? browserTabs.switcher.closeTabLabel(name) : name}
+              onLayout={experimental ? (event) => {
+                const { x, width } = event.nativeEvent.layout;
+                slots.current.set(t.id, { index: I18nManager.isRTL ? tabs.length - 1 - index : index, x, width });
+                if (active) reveal();
+              } : undefined}
               pressableRef={experimental && active ? activeButtonRef : undefined}
               onFocus={experimental ? () => { focused.current = t.id; } : undefined}
-              onBlur={experimental ? () => { if (focused.current === t.id) focused.current = null; } : undefined}
+              onBlur={experimental ? () => {
+                if (focused.current !== t.id) return;
+                focused.current = null;
+                if (deferred.current) queueMicrotask(reveal);
+              } : undefined}
               focusRingOffset={experimental ? -2 : undefined}
               accessibilityState={{ selected: active }}
               style={experimental ? s.iconTarget : s.chipTarget}
             >
               {experimental ? (
-                <TabIcon tab={t} icons={icons} />
+                <>
+                  <View pointerEvents="none" style={[s.tile, active && s.selected]}>
+                    <TabIcon tab={t} icons={icons} />
+                  </View>
+                  {canClose ? (
+                    <View pointerEvents="none" testID="group-strip-close" style={s.close}>
+                      <PixelIcon name="close" size={16} color={colors.onAccent} />
+                    </View>
+                  ) : null}
+                </>
               ) : (
                 <View style={[s.chip, active && s.chipActive]}>
                   <Text style={[s.chipText, active && { color: colors.text }]} numberOfLines={1}>
@@ -152,18 +206,27 @@ export function GroupStrip({
               )}
             </PressableScale>
           );
-          if (!experimental) return button;
-          return (
-            <View key={t.id} style={s.pair} onLayout={active ? measurePair : undefined}>
-              {active ? <View pointerEvents="none" style={s.outline} /> : null}
-              {button}
-              {active && onClose ? (
-                <IconButton icon="close" accessibilityLabel={browserTabs.switcher.closeTabLabel(title)} onPress={() => onClose(t.id)} />
-              ) : null}
-            </View>
-          );
         })}
       </ScrollView>
+      {experimental && [true, false].map((start) => {
+        const left = start !== !!I18nManager.isRTL;
+        const id = start ? 'groupStart' : 'groupEnd';
+        return (
+          <View key={id} testID="group-strip-fade" pointerEvents="none" importantForAccessibility="no-hide-descendants"
+            style={[s.fade, start ? s.start : s.end]}>
+            <Svg width="100%" height="100%">
+              <Defs>
+                <LinearGradient id={id} x1={left ? '0' : '1'} x2={left ? '1' : '0'} y1="0" y2="0">
+                  {FADE_STOPS.map((opacity, i) => (
+                    <Stop key={i} offset={i / (FADE_STOPS.length - 1)} stopColor={colors.surface} stopOpacity={opacity} />
+                  ))}
+                </LinearGradient>
+              </Defs>
+              <Rect width="100%" height="100%" fill={`url(#${id})`} />
+            </Svg>
+          </View>
+        );
+      })}
       <IconButton icon="plus" accessibilityLabel={G.newTabInLabel(group.name)} onPress={onNewTab} />
     </View>
   );
@@ -181,11 +244,22 @@ const makeStyles = (c: ThemeColors) =>
       paddingLeft: spacing.xs,
     },
     iconBar: { height: ICON_TARGET + spacing.sm, paddingLeft: 0, paddingEnd: spacing.xs },
-    overview: { width: ICON_TARGET, height: ICON_TARGET, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.xs },
+    overview: { width: ICON_TARGET, height: ICON_TARGET, alignItems: 'center', justifyContent: 'center' },
     up: { transform: [{ rotate: '180deg' }] },
-    icons: { alignItems: 'center' },
-    pair: { flexDirection: 'row', alignItems: 'center' },
-    outline: { position: 'absolute', top: spacing.xs, bottom: spacing.xs, left: spacing.xs, right: spacing.xs, borderWidth: 1, borderRadius: radius.lg, borderColor: c.accent, backgroundColor: c.bg },
+    count: { ...type.monoBold, fontSize: type.size.sm, maxHeight: 26 },
+    icons: { alignItems: 'center', paddingHorizontal: FADE },
+    fade: { position: 'absolute', width: FADE, top: 0, bottom: 0 },
+    start: { start: ICON_TARGET },
+    end: { end: touch.min + spacing.xs },
+    tile: {
+      width: spacing.huge, height: spacing.huge, alignItems: 'center', justifyContent: 'center',
+      borderWidth: 1, borderRadius: radius.md, borderColor: c.border, backgroundColor: c.bg,
+    },
+    selected: { borderWidth: 2, borderColor: c.accent },
+    close: {
+      position: 'absolute', top: 0, end: 0, width: 18, height: 18, borderRadius: radius.sm,
+      alignItems: 'center', justifyContent: 'center', backgroundColor: c.accent,
+    },
     iconTarget: { width: ICON_TARGET, height: ICON_TARGET, alignItems: 'center', justifyContent: 'center' },
     groupButton: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, minHeight: touch.min, maxWidth: 120, paddingHorizontal: spacing.sm },
     groupName: { ...type.bodyStrong, fontSize: type.size.sm, color: c.text, flexShrink: 1 },
