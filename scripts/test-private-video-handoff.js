@@ -28,7 +28,7 @@ async function open(privateOpen, used, mode, marked = false, explicit, holder = 
     readIdRef: ref(null), limitTimer: ref(null), refreshingRef: ref(false), token: ref(0), startAfterReadRef: state.startAfter = ref(false), accountAnswerRef: ref(false), addingRef: ref(false),
     previousTiles: ref(null), modeRef: ref({ mode: 'video' }), videoPrefs: {}, router: {},
     privateReadMode: m => m, loadPlaybackSupport: async () => null, buildVideoSiteInfo: () => ({ photos: [], videoItems: [], options: [{}] }),
-    defaultVideoOption: () => ({}), postItemTiles: () => [], postChangedSince: () => false, modeChoices: () => [], activeModeOf: () => 'video',
+    defaultVideoOption: () => ({}), postItemTiles: () => [], postChangedSince: () => false, modeChoices: () => [], activeModeOf: () => 'video', optionKey: () => 'row',
     isPostLink: () => false, isMusicLink: () => false, linkKind: () => 'page', videoSiteErrorMessage: () => 'failed',
     setPostGeneration: v => { state.postGeneration = v; }, setAccountOn: v => { state.accountOn = v; }, setPhase: p => { state.phase = p; }, setRaw: () => { state.accepted = true; state.swaps = (state.swaps || 0) + 1; },
     setAccountExpired: v => { state.expired = v; }, setStartTick: () => { state.starts = (state.starts || 0) + 1; },

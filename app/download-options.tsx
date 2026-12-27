@@ -231,8 +231,8 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   // callbacks below are created once.
   const nameTouchedRef = useRef(nameTouched);
   nameTouchedRef.current = nameTouched;
-  const modeRef = useRef({ mode, touched: modeTouched });
-  modeRef.current = { mode, touched: modeTouched };
+  const modeRef = useRef({ mode, touched: modeTouched, pickKey });
+  modeRef.current = { mode, touched: modeTouched, pickKey };
   const subtitleSettingsRef = useRef(settings.subtitles);
   subtitleSettingsRef.current = settings.subtitles;
 
@@ -475,12 +475,12 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       });
       const start = defaultVideoOption(built.options, videoPrefs.streamQuality) ?? built.options[0] ?? null;
       setPickKey((k) => (k && built.options.some((o) => !o.audioOnly && optionKey(o) === k) ? k : start ? optionKey(start) : null));
-      // A post of photos only opens on Photo and one with photos and videos on All, so its name is the post's (no height in it).
-      const itemsFirst = !start || (built.photos.length > 0 && built.videoItems.length > 0);
-      // A screen that opens on Audio (the Save as setting) names the file from the sound, which carries no height.
-      const opensOnAudio = activeModeOf(modeRef.current.mode, modeChoices(built.options, built.photos.length, built.videoItems.length), modeRef.current.touched) === 'audio';
-      const nameRow = opensOnAudio ? built.options.find((o) => o.audioOnly) ?? start : start;
-      setBaseName((n) => (n && nameTouchedRef.current ? n : itemsFirst || !nameRow ? photoBaseName(built) : suggestedBaseName(built, nameRow)));
+      // The name follows what the screen shows: a post's name on Photo and All (no height in it), the sound's on Audio (no
+      // height either), else the quality you picked when this read still has it. A read again must not name a 288p file 1080p.
+      const shown = activeModeOf(modeRef.current.mode, modeChoices(built.options, built.photos.length, built.videoItems.length), modeRef.current.touched);
+      const keptRow = built.options.find((o) => !o.audioOnly && optionKey(o) === modeRef.current.pickKey) ?? start;
+      const nameRow = shown === 'photo' || shown === 'all' ? null : shown === 'audio' ? built.options.find((o) => o.audioOnly) ?? start : keptRow;
+      setBaseName((n) => (n && nameTouchedRef.current ? n : nameRow ? suggestedBaseName(built, nameRow) : photoBaseName(built)));
       setSubLangs((l) => (l.length > 0 ? l.filter((x) => built.subtitles.some((s) => s.language === x)) : defaultSubtitlePicks(built, effectiveLanguages(subtitleSettingsRef.current))));
       // The person already tapped Download for this check, so it starts now instead of asking for a second tap.
       const startNow = startAfterReadRef.current || (quiet && fromDownload && !mode);
