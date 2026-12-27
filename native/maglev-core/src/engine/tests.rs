@@ -4803,6 +4803,70 @@ fn confirm_file_removal(
     engine.remove_files(id, &files.to_string(), instance)
 }
 
+/// Only the engine creates the two descendants of user and the directory beside it.
+fn check_nested_torrent_pruning(name: &str, whole: bool) {
+    let (engine, base) = debrid_test_engine(name);
+    let folder = base.join("dl/Show");
+    let user = folder.join("user");
+    std::fs::create_dir_all(&user).unwrap();
+    assert!(!user.join("owned").try_exists().unwrap());
+    assert!(!folder.join("keep").try_exists().unwrap());
+
+    let mut torrent = b"d4:infod5:filesld6:lengthi16384e4:pathl4:user5:owned4:deep5:a.binee\
+        d6:lengthi16384e4:pathl4:keep5:b.bineed6:lengthi16384e4:pathl8:stay.bineee\
+        4:name4:Show12:piece lengthi16384e6:pieces60:".to_vec();
+    for byte in 1..=3 {
+        torrent.extend_from_slice(&sha1_of(&vec![byte; 16_384]));
+    }
+    torrent.extend_from_slice(b"ee");
+    let source = base.join("nested.torrent");
+    std::fs::write(&source, torrent).unwrap();
+    let added = engine.add_torrent(&source.to_string_lossy(), r#"{"sort":false,"paused":true}"#).unwrap();
+    let (_, hash) = MaglevEngine::parse_id(&added.id).unwrap();
+    let h = wait_added(&engine, hash).expect("nested torrent added");
+    engine.run(OP_TIMEOUT, h.wait_until_initialized()).unwrap().unwrap();
+    assert_eq!(h.output_folder(), folder.as_path());
+    let a = user.join("owned/deep/a.bin");
+    let b = folder.join("keep/b.bin");
+    let stay = folder.join("stay.bin");
+    assert!(a.is_file() && b.is_file() && stay.is_file());
+    let retained = std::fs::read(&stay).unwrap();
+    let sibling = folder.join("keep/personal.txt");
+    std::fs::write(&sibling, b"mine").unwrap();
+
+    let instance = engine.detail(&added.id).unwrap().snapshot.transfer_instance.unwrap();
+    if whole {
+        let result = engine.delete_instance(&added.id, true, &instance, false).unwrap();
+        assert_eq!(result["files_unconfirmed"], false);
+        assert!(!stay.try_exists().unwrap());
+    } else {
+        confirm_file_removal(&engine, &added.id, serde_json::json!([
+            {"index": 0, "path": "user/owned/deep/a.bin"},
+            {"index": 1, "path": "keep/b.bin"}
+        ]), &instance).unwrap();
+        assert_eq!(h.only_files().unwrap(), vec![2]);
+        assert_eq!(std::fs::read(&stay).unwrap(), retained);
+    }
+    assert!(!a.try_exists().unwrap() && !b.try_exists().unwrap());
+    assert_eq!(std::fs::read(sibling).unwrap(), b"mine");
+    assert!(user.is_dir(), "pre-existing user directory was removed");
+    let leftovers: Vec<_> = ["owned/deep", "owned"].into_iter()
+        .filter(|path| user.join(path).try_exists().unwrap()).collect();
+    engine.shutdown().unwrap();
+    std::fs::remove_dir_all(base).unwrap();
+    assert!(leftovers.is_empty(), "empty engine-created directories left under user: {leftovers:?}");
+}
+
+#[test]
+fn whole_torrent_removal_prunes_only_empty_engine_directories() {
+    check_nested_torrent_pruning("whole-nested-prune", true);
+}
+
+#[test]
+fn selected_torrent_removal_prunes_only_empty_engine_directories() {
+    check_nested_torrent_pruning("selected-nested-prune", false);
+}
+
 #[test]
 fn selected_file_removal_refuses_the_replacement_before_deleting_bytes() {
     admission_fixture("selected-files-replaced", |engine, resolved| {

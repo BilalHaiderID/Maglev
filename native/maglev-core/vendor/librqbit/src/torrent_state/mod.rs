@@ -506,19 +506,15 @@ impl ManagedTorrent {
                                 .context("bug: concurrent init semaphore was closed")?;
 
                             let check_result = init.check().await;
+                            let mut g = t.locked.write();
                             init.finish_check();
+                            if !matches!(&g.state, ManagedTorrentState::Initializing(current) if Arc::ptr_eq(current, &init)) {
+                                return Ok(());
+                            }
 
                             match check_result {
                                 Ok(paused) => {
-                                    let mut g = t.locked.write();
-                                    if let ManagedTorrentState::Initializing(_) = &g.state {
-                                    } else {
-                                        debug!(
-                                            "no need to start torrent anymore, as it switched state from initializing"
-                                        );
-                                        return Ok(());
-                                    }
-
+                                    g.failed_files = None;
                                     // MAGLEV PATCH: use the completed check, never progress bytes.
                                     // No peer writer can race the check decision before _start.
                                     if let Some(checked) = t.shared().maglev_verified.as_ref()
@@ -539,7 +535,12 @@ impl ManagedTorrent {
                                     }
 
                                     let result = anyhow::anyhow!("{:?}", err);
-                                    t.locked.write().state = ManagedTorrentState::Error(err);
+                                    // Close tentative descriptors before publishing Error. Keep the
+                                    // detached receipts, including any exclusive retry creations.
+                                    if g.failed_files.is_some() {
+                                        init.files.detach_after_failure();
+                                    }
+                                    g.state = ManagedTorrentState::Error(err);
                                     t.state_change_notify.notify_waiters();
                                     Err(result)
                                 }
@@ -568,15 +569,8 @@ impl ManagedTorrent {
                     let metadata = t.metadata.load_full().expect("TODO");
                     metadata.check_member_lengths(t.output_folder(), g.only_files.as_deref())?;
                     *t.shared.init_only_files.lock() = g.only_files.clone(); // MAGLEV PATCH (hunk 25)
-                    let files = match g.failed_files.take() {
-                        Some(mut files) => {
-                            if let Err(err) = files.init(t.shared(), &metadata) {
-                                // An earlier exclusive create may have succeeded before a later open failed.
-                                g.failed_files = Some(files);
-                                return Err(err);
-                            }
-                            files
-                        }
+                    let files = match g.failed_files.as_ref() {
+                        Some(prior) => prior.open_retry(t.shared(), &metadata)?,
                         None => t.shared.storage_factory.create_and_init(t.shared(), &metadata)?,
                     };
                     let initializing = Arc::new(TorrentStateInitializing::new(
@@ -1022,8 +1016,10 @@ async fn whole_delete_after_fatal_write_checks_original_included_files() -> anyh
         "retry_changed_before_write", "retry_long", "retry_combined", "retry_swapped", "retry_empty_long", "retry_short", "skip_long",
         "delete", "retry", "replaced", "edited", "unlinked", "retry_missing",
         "retry_added", "retry_empty", "retry_failed",
+        "check_delete", "check_swapped", "check_added", "check_created",
     ] {
-        let replaced = matches!(case, "replaced" | "edited");
+        let replaced = matches!(case, "replaced" | "edited" | "check_swapped");
+        let fail_check = case.starts_with("check_");
         let dir = tempfile::tempdir()?;
         for name in ["one", "two", "three"] {
             std::fs::write(dir.path().join(name), [1u8; 16384])?;
@@ -1036,6 +1032,10 @@ async fn whole_delete_after_fatal_write_checks_original_included_files() -> anyh
         let session = Session::new_with_opts(
             dir.path().to_owned(),
             SessionOptions {
+                fastresume: fail_check,
+                persistence: fail_check.then(|| crate::SessionPersistenceConfig::Json {
+                    folder: Some(dir.path().join("session")),
+                }),
                 listen: None,
                 dht: None,
                 disable_local_service_discovery: true,
@@ -1066,9 +1066,10 @@ async fn whole_delete_after_fatal_write_checks_original_included_files() -> anyh
             // Ensure deterministic invalidation even on coarse timestamp filesystems.
             std::fs::File::open(&first)?.set_modified(std::time::UNIX_EPOCH)?;
         }
-        let err = live.files.pwrite_all_vectored(0, u64::MAX, [
+        let err = live.files.pwrite_all_vectored(0, i64::MAX as u64 + 1, [
             std::io::IoSlice::new(b"x"), std::io::IoSlice::new(b"y")
         ]).unwrap_err();
+        assert!(err.is::<std::io::Error>() || err.is::<nix::errno::Errno>(), "{err:#}");
         handle.stop_with_error(err, &live);
         assert!(matches!(handle.stats().state, TorrentStatsState::Error));
         assert!(!held(&first) && !held(&skipped) && !held(&last), "failed files pin disk space after unlink");
@@ -1083,6 +1084,31 @@ async fn whole_delete_after_fatal_write_checks_original_included_files() -> anyh
             session.remove_for_good(handle.id().into(), false, || Ok(())).await?;
             session.stop().await;
             continue;
+        }
+        if fail_check {
+            if case == "check_added" {
+                std::fs::write(&skipped, [3u8; 16384])?;
+                session.update_only_files(&handle, &HashSet::from([0, 1, 2])).await?;
+            }
+            if case == "check_created" {
+                std::fs::remove_file(&first)?;
+            }
+            let blocked = dir.path().join("session").join(format!("{:?}.bitv.tmp", handle.info_hash()));
+            std::fs::create_dir(&blocked)?;
+            session.unpause(&handle).await?;
+            let err = timeout(Duration::from_secs(10), handle.wait_until_initialized()).await?.unwrap_err();
+            assert!(format!("{err:#}").contains("error storing initial check bitfield"), "{err:#}");
+            std::fs::remove_dir(&blocked)?;
+            assert!(!held(&first) && !held(&skipped) && !held(&last));
+            if case == "check_created" {
+                assert_eq!(std::fs::metadata(&first)?.len(), 0);
+            }
+            if case == "check_added" {
+                let rejected = session.remove_for_good(handle.id().into(), true, || panic!("revoked")).await;
+                assert!(rejected.unwrap_err().is::<StaleSelectedFile>());
+                assert_eq!(std::fs::read(&skipped)?, [3u8; 16384]);
+                session.update_only_files(&handle, &HashSet::from([0, 2])).await?;
+            }
         }
         if case == "retry_empty" {
             std::fs::remove_file(&empty)?;
@@ -1156,7 +1182,9 @@ async fn whole_delete_after_fatal_write_checks_original_included_files() -> anyh
             continue;
         }
         let foreign = if replaced { &last } else { &skipped };
-        if case != "edited" {
+        if case == "check_swapped" {
+            std::fs::rename(foreign, dir.path().join("original"))?;
+        } else if case != "edited" {
             std::fs::remove_file(foreign)?;
         }
         let replacement = if case == "edited" { vec![2; 16385] } else { vec![2; 16384] };

@@ -175,6 +175,15 @@ pub trait TorrentStorage: Send + Sync {
         false
     }
 
+    /// Open tentative handles without replacing the detached versions until checking succeeds.
+    fn open_retry(
+        &self,
+        _shared: &ManagedTorrentShared,
+        _metadata: &TorrentMetadata,
+    ) -> anyhow::Result<Box<dyn TorrentStorage>> {
+        Err(StaleSelectedFile.into())
+    }
+
     /// Checks the local bytes without opening or modifying the named file.
     fn check_selected_file(&self, _file_id: usize, _filename: &Path) -> anyhow::Result<()> {
         Err(StaleSelectedFile.into())
@@ -232,6 +241,14 @@ impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
 
     fn detach_after_failure(&self) -> bool {
         (**self).detach_after_failure()
+    }
+
+    fn open_retry(
+        &self,
+        shared: &ManagedTorrentShared,
+        metadata: &TorrentMetadata,
+    ) -> anyhow::Result<Box<dyn TorrentStorage>> {
+        (**self).open_retry(shared, metadata)
     }
 
     fn check_selected_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {

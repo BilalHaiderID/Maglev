@@ -14,7 +14,7 @@ use crate::{
 
 use crate::storage::{StorageFactory, TorrentStorage};
 
-use super::opened_file::OpenedFile;
+use super::{directories::Directories, opened_file::OpenedFile};
 
 /// The OS denied access to a selected payload, independently of session metadata.
 #[derive(Debug)]
@@ -48,6 +48,7 @@ impl StorageFactory for FilesystemStorageFactory {
         Ok(FilesystemStorage {
             output_folder: shared.options.output_folder.clone(),
             opened_files: Default::default(),
+            directories: Directories::new(shared.options.output_folder.clone()),
         })
     }
 
@@ -57,6 +58,7 @@ impl StorageFactory for FilesystemStorageFactory {
 }
 
 pub struct FilesystemStorage {
+    directories: std::sync::Arc<Directories>,
     pub(crate) output_folder: PathBuf,
     pub(crate) opened_files: Vec<OpenedFile>,
 }
@@ -71,6 +73,7 @@ impl FilesystemStorage {
                 .map(|f| f.take_clone())
                 .collect::<anyhow::Result<Vec<_>>>()?,
             output_folder: self.output_folder.clone(),
+            directories: self.directories.clone(),
         })
     }
 }
@@ -90,7 +93,7 @@ impl TorrentStorage for FilesystemStorage {
         return of.try_mark_sparse()?.pwrite_all(offset, buf);
         // MAGLEV PATCH (hunk 25): a skipped or closed file is created/opened by its path on first write.
         #[cfg(unix)]
-        return of.modify(true, |file| file.pwrite_all(offset, buf));
+        return of.pwrite_all(offset, buf);
         #[cfg(not(any(unix, windows)))]
         return of.lock_or_open(true)?.pwrite_all(offset, buf);
     }
@@ -105,7 +108,7 @@ impl TorrentStorage for FilesystemStorage {
         #[cfg(windows)]
         return of.try_mark_sparse()?.pwrite_all_vectored(offset, bufs);
         #[cfg(unix)]
-        return of.modify(true, |file| file.pwrite_all_vectored(offset, bufs));
+        return of.pwrite_all_vectored(offset, bufs);
         #[cfg(not(any(unix, windows)))]
         return of.lock_or_open(true)?.pwrite_all_vectored(offset, bufs); // MAGLEV PATCH (hunk 25)
     }
@@ -147,10 +150,15 @@ impl TorrentStorage for FilesystemStorage {
     }
 
     fn remove_selected_file(&self, file_id: usize, filename: &Path) -> anyhow::Result<()> {
-        self.opened_files
+        let removed = self.opened_files
             .get(file_id)
             .context("no such file")?
-            .remove_selected(&self.output_folder.join(filename))
+            .remove_selected(&self.output_folder.join(filename))?;
+        #[cfg(unix)]
+        if removed {
+            self.directories.prune(filename);
+        }
+        Ok(())
     }
 
     /// MAGLEV PATCH (hunk 25): see `TorrentStorage::close_file`.
@@ -170,6 +178,7 @@ impl TorrentStorage for FilesystemStorage {
                 .map(|f| f.take_clone())
                 .collect::<anyhow::Result<Vec<_>>>()?,
             output_folder: self.output_folder.clone(),
+            directories: self.directories.clone(),
         }))
     }
 
@@ -191,6 +200,30 @@ impl TorrentStorage for FilesystemStorage {
         shared: &ManagedTorrentShared,
         metadata: &TorrentMetadata,
     ) -> anyhow::Result<()> {
+        self.opened_files = self.open_members(shared, metadata)?;
+        Ok(())
+    }
+
+    fn open_retry(
+        &self,
+        shared: &ManagedTorrentShared,
+        metadata: &TorrentMetadata,
+    ) -> anyhow::Result<Box<dyn TorrentStorage>> {
+        Ok(Box::new(Self {
+            opened_files: self.open_members(shared, metadata)?,
+            output_folder: self.output_folder.clone(),
+            directories: self.directories.clone(),
+        }))
+    }
+}
+
+impl FilesystemStorage {
+    /// Exclusive creations update the detached record even if a later open or check fails.
+    fn open_members(
+        &self,
+        shared: &ManagedTorrentShared,
+        metadata: &TorrentMetadata,
+    ) -> anyhow::Result<Vec<OpenedFile>> {
         let mut files = Vec::<OpenedFile>::new();
         // MAGLEV PATCH (hunk 25): only included files are created and opened here.
         let only_files: Option<Vec<usize>> = shared.init_only_files.lock().clone();
@@ -217,7 +250,7 @@ impl TorrentStorage for FilesystemStorage {
             };
             if !only_files.as_ref().map(|o| o.contains(&idx)).unwrap_or(true) {
                 // Skipped: no 0-byte file and no handle. The first write or read opens it by path.
-                files.push(OpenedFile::new_lazy(full_path));
+                files.push(OpenedFile::new(full_path, None, self.directories.clone()));
                 continue;
             }
             // MAGLEV PATCH (hunk 27): a file deleted while the app was closed stays deleted until the user
@@ -225,13 +258,13 @@ impl TorrentStorage for FilesystemStorage {
             // An empty file is still created: it has no pieces, so no write would ever make it, and a
             // missing one would stop the copy into the chosen folder. It holds no data to protect.
             if shared.options.keep_missing_files && file_details.len > 0 && !full_path.exists() {
-                files.push(OpenedFile::new_lazy(full_path));
+                files.push(OpenedFile::new(full_path, None, self.directories.clone()));
                 continue;
             }
-            std::fs::create_dir_all(full_path.parent().context("bug: no parent")?)?;
+            self.directories.prepare(full_path.parent().context("bug: no parent")?)?;
             #[cfg(unix)]
             if shared.options.allow_overwrite && let Some(prior) = self.opened_files.get(idx) {
-                files.push(OpenedFile::new(full_path, prior.open_for_retry(file_details.len)?));
+                files.push(OpenedFile::new(full_path, Some(prior.open_for_retry(file_details.len)?), self.directories.clone()));
                 continue;
             }
             let f = if shared.options.allow_overwrite {
@@ -257,10 +290,9 @@ impl TorrentStorage for FilesystemStorage {
                     })?;
                 OpenOptions::new().read(true).write(true).open(&full_path)?
             };
-            files.push(OpenedFile::new(full_path.clone(), f));
+            files.push(OpenedFile::new(full_path, Some(f), self.directories.clone()));
         }
 
-        self.opened_files = files;
-        Ok(())
+        Ok(files)
     }
 }

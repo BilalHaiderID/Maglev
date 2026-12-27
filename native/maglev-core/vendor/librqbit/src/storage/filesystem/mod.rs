@@ -1,3 +1,4 @@
+mod directories;
 mod fs;
 mod opened_file;
 mod sparse;

@@ -303,12 +303,16 @@ retained child so the original user confirmation can still be applied to the
 same instance. One mutant removes the now-finished child in the cancellation
 worker. The other keeps the child while incorrectly reporting it removed.
 
-`TorrentErrorRetry` starts after a failed write. In `opened_file.rs`, a partial
-write can identify the original file for Retry without granting permission to
-delete it. A different file of the same size must survive. The torrent
+`TorrentErrorRetry` distinguishes two ways a write can fail in `opened_file.rs`.
+A successful short write records the file version. If the next syscall runs
+out of space without changing that version, both Retry and Delete remain
+available. If a failed operation changes bytes without confirmed progress,
+the matching version permits only Retry. In either case, a same-size
+replacement blocks both actions. The torrent
 checks lengths before reopening selected files. If another file fails to open,
 only a file created exclusively during the attempt gets a new ownership record.
-The model covers one selected or skipped file and a later failure in the batch.
+A later failure in the batch includes a failed piece check or a failure
+to save its result. The prior file records survive either failure.
 It assumes distinct file versions and ends when Retry or Delete succeeds.
 
 `SelectedFileRemoval` checks an exact file selection under the torrent's
@@ -316,3 +320,12 @@ exclusive membership admission. Its mutants accept either a same-hash
 replacement or a path different from the selected path at that index.
 `SelectedFileStop` checks that a missing-file Stop leaves a restored file
 alone, even while the transfer instance is still the same.
+
+`DirectoryCleanup` checks one candidate on the parent walk after a successful
+file unlink. The walk stops before the output root. Only an empty descendant
+with the same identity as a directory created by this engine may be removed.
+A remaining sibling keeps the creation record for the next unlink. Restart
+loses that record. Unknown, preexisting and replaced directories stay put.
+The model assumes an empty-directory removal and checks eligibility at the
+identity check. It assumes no rename between creation and the first
+identity record or between the final check and removal.
