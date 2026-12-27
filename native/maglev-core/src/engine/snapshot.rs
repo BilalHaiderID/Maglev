@@ -226,15 +226,13 @@ impl MaglevEngine {
         )
     }
 
-    fn deferred_snapshot(&self, id: &str, m: Option<&TorrentMeta>, folder: &std::path::Path) -> Snapshot {
+    fn deferred_snapshot(&self, id: &str, m: Option<&TorrentMeta>, folder: &std::path::Path, member_denied: bool) -> Snapshot {
         let m = m.cloned().unwrap_or_default();
         let name = m.pending.as_ref().and_then(|p| p.name.clone())
             .or_else(|| folder.file_name().and_then(|s| s.to_str()).map(|s| format!("Torrent in {s}")))
             .unwrap_or_else(|| "Saved torrent".into());
-        let error = ErrorInfo {
-            code: ErrorCode::MetadataTimeout,
-            message: "Couldn’t load this torrent. Retry or open its .torrent file.".into(),
-        };
+        let cause = super::control::saved_load_error(member_denied);
+        let error = ErrorInfo { code: cause.code, message: cause.message };
         let mut row = self.inactive_snapshot(id, &m, name, folder.to_string_lossy().into_owned(), 0, Some(error));
         row.state = TorrentState::Error;
         // Only a loaded torrent can say it may be shared.
@@ -344,7 +342,7 @@ impl MaglevEngine {
             }
             candidates.push(id);
         }
-        for (id, _, _) in &deferred {
+        for (id, _, _, _) in &deferred {
             if !super::add::AdmissionGuard::is_removing(self, id) {
                 if !meta.contains(id) {
                     meta.insert(id, TorrentMeta::default());
@@ -361,7 +359,7 @@ impl MaglevEngine {
         // A paused, provisional replacement can already be in the session.
         // List the Recheck until it hands off, so Pause all sees the row even
         // between handles and uses the same ID to write the user's pause.
-        for (id, folder, recheck) in &deferred {
+        for (id, folder, recheck, _) in &deferred {
             let Some(view) = recheck else { continue };
             if !self.admitting.lock().get(id).is_some_and(|count| *count > 0) {
                 continue;
@@ -397,9 +395,9 @@ impl MaglevEngine {
             out.push(self.snapshot(&id, h, &m, stats));
             seen.insert(id);
         }
-        for (id, folder, _) in deferred {
+        for (id, folder, _, member_denied) in deferred {
             if seen.insert(id.clone()) {
-                out.push(self.deferred_snapshot(&id, meta.get(&id), &folder));
+                out.push(self.deferred_snapshot(&id, meta.get(&id), &folder, member_denied));
             }
         }
         for (id, m) in meta.data.torrents.iter() {
@@ -447,7 +445,7 @@ impl MaglevEngine {
         let h = match self.find(hash) {
             Some(h) => h,
             None => {
-                if let Some((_, folder)) = self.session.deferred_folders().into_iter().find(|(key, _)| key == &id) {
+                if let Some((_, folder, member_denied)) = self.session.deferred_folders().into_iter().find(|(key, _, _)| key == &id) {
                     if !self.admitting.lock().contains_key(&id) {
                         if !meta.contains(&id) {
                             meta.insert(&id, TorrentMeta::default());
@@ -455,7 +453,7 @@ impl MaglevEngine {
                         meta.assign_instances([id.clone()]);
                     }
                     return Ok(Detail {
-                        snapshot: self.deferred_snapshot(&id, meta.get(&id), &folder),
+                        snapshot: self.deferred_snapshot(&id, meta.get(&id), &folder, member_denied),
                         files: vec![],
                         peers: vec![],
                         trackers: vec![],

@@ -11,6 +11,7 @@ pub enum ErrorCode {
     InvalidSource,
     Duplicate,
     MetadataTimeout,
+    MemberAccessDenied,
     Network,
     NotFound,
     DiskFull,
@@ -104,6 +105,7 @@ impl ErrorCode {
         match self {
             ErrorCode::InvalidSource => "INVALID_SOURCE",
             ErrorCode::Duplicate => "DUPLICATE",
+            ErrorCode::MemberAccessDenied => "MEMBER_ACCESS_DENIED",
             ErrorCode::MetadataTimeout => "METADATA_TIMEOUT",
             ErrorCode::Network => "NETWORK",
             ErrorCode::NotFound => "NOT_FOUND",
@@ -506,6 +508,8 @@ mod tests {
             serde_json::to_string(&ErrorCode::MetadataTimeout).unwrap(),
             "\"METADATA_TIMEOUT\""
         );
+        assert_eq!(serde_json::to_string(&ErrorCode::MemberAccessDenied).unwrap(), "\"MEMBER_ACCESS_DENIED\"");
+        assert_eq!(ErrorCode::MemberAccessDenied.as_str(), "MEMBER_ACCESS_DENIED");
         assert_eq!(ErrorCode::MetadataTimeout.as_str(), "METADATA_TIMEOUT");
         assert_eq!(
             serde_json::to_string(&ErrorCode::Cancelled).unwrap(),

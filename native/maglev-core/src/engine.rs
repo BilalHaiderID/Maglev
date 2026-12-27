@@ -1185,7 +1185,7 @@ impl MaglevEngine {
         if session.has_deferred_restores() {
             config_warning = Some(join_warnings(
                 config_warning.take(),
-                "Some torrents couldn’t load. Tap Retry or open the original .torrent file.".into(),
+                "Some torrents couldn’t load. Tap Retry.".into(),
             ));
         }
 

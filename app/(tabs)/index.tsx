@@ -233,7 +233,7 @@ export default function TransfersScreen() {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<any>(null);
   const [stopOpen, setStopOpen] = useState(false);
-  const [deleteChoice, setDeleteChoice] = useState<{ targets: RemovalTarget[]; debrid: DebridRow[]; bytes: number; noFiles: boolean } | null>(null);
+  const [deleteChoice, setDeleteChoice] = useState<{ targets: RemovalTarget[]; debrid: DebridRow[]; bytes: number; noFiles: boolean; keepOnly: boolean } | null>(null);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
   const [clearChoice, setClearChoice] = useState<{ targets: RemovalTarget[]; debrid: DebridRow[] } | null>(null);
   const sharePending = useRef(false);
@@ -722,12 +722,14 @@ export default function TransfersScreen() {
     [selectionMode, bulkBarHeight, styles.listContent],
   );
   const openDelete = () => {
+    const torrents = all.filter((row) => selectedIds.has(transferSelectionKey('t', row.id, row.transferInstance)));
+    const keepOnly = torrents.some((row) => row.error?.code === 'MEMBER_ACCESS_DENIED');
     const targets = [
-      ...all.filter((row) => selectedIds.has(transferSelectionKey('t', row.id, row.transferInstance))).map((row) => removalTarget('torrent', row)),
+      ...torrents.map((row) => removalTarget('torrent', row)),
       ...plainDownloads.filter((row) => selectedIds.has(transferSelectionKey('d', row.id, row.transferInstance))).map((row) => removalTarget('download', row)),
     ];
     const chosenJobs = debridRows.filter((row) => selectedIds.has(debridSelectionKey(row)));
-    if (targets.length || chosenJobs.length) setDeleteChoice({ targets, debrid: chosenJobs, bytes: selectedBytes, noFiles: selectedNoFiles });
+    if (targets.length || chosenJobs.length) setDeleteChoice({ targets, debrid: chosenJobs, bytes: selectedBytes, noFiles: selectedNoFiles, keepOnly });
   };
   const openClearFinished = () => {
     setClearChoice({
@@ -1129,7 +1131,7 @@ export default function TransfersScreen() {
           openClearFinished();
         }}
       />
-      <DeleteSheet visible={!!deleteChoice} count={deleteChoice ? deleteChoice.targets.length + deleteChoice.debrid.length : 0} bytes={deleteChoice?.bytes ?? 0} noFiles={deleteChoice?.noFiles} onClose={() => setDeleteChoice(null)} onConfirm={confirmDelete} />
+      <DeleteSheet visible={!!deleteChoice} count={deleteChoice ? deleteChoice.targets.length + deleteChoice.debrid.length : 0} bytes={deleteChoice?.bytes ?? 0} noFiles={deleteChoice?.noFiles} keepOnly={deleteChoice?.keepOnly} onClose={() => setDeleteChoice(null)} onConfirm={confirmDelete} />
       <DeleteSheet
         visible={!!removeRow}
         count={1}

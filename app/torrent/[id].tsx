@@ -177,7 +177,7 @@ export default function TorrentDetailScreen() {
   const moreRef = useRef<any>(null);
   const [fixOpen, setFixOpen] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<{ row: RemovalTarget; bytes: number; storageGone: boolean } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ row: RemovalTarget; bytes: number; storageGone: boolean; keepOnly: boolean } | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [fileSheet, setFileSheet] = useState<DetailFile | null>(null);
@@ -1779,7 +1779,7 @@ export default function TorrentDetailScreen() {
           setMoreOpen(false);
           setDeleteError(null);
           haptic('warn');
-          const target = { row: removalTarget('torrent', snap), bytes: snap.progressBytes, storageGone };
+          const target = { row: removalTarget('torrent', snap), bytes: snap.progressBytes, storageGone, keepOnly: snap.error?.code === 'MEMBER_ACCESS_DENIED' };
           afterSheetCloses(() => setDeleteTarget(target));
         }}
       />
@@ -1800,6 +1800,7 @@ export default function TorrentDetailScreen() {
         busy={deleteBusy}
         error={deleteError}
         storageGone={deleteTarget?.storageGone}
+        keepOnly={deleteTarget?.keepOnly}
         onClose={() => !deleteBusy && setDeleteTarget(null)}
         onConfirm={(deleteFiles) => void handleDelete(deleteFiles)}
       />

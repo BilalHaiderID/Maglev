@@ -111,6 +111,7 @@ struct DeferredRestore {
     folder: PathBuf,
     held: bool,
     recheck: Option<RecheckView>,
+    member_denied: bool,
 }
 
 /// Input to the engine's list while a saved torrent is changing handles.
@@ -1329,10 +1330,20 @@ impl Session {
     ) -> anyhow::Result<bool> {
         let hash = *st.info_hash();
         let key = hash.as_string();
-        self.deferred_restores.write().insert(key.clone(), DeferredRestore {
-            id, folder: st.output_folder.clone(), held, recheck: None,
-        });
-        let (add, mut opts) = st.into_add_torrent()?;
+        {
+            // Keep the last failure visible until this retry has an outcome.
+            let mut rows = self.deferred_restores.write();
+            let member_denied = manual && rows.get(&key).is_some_and(|row| row.member_denied);
+            rows.insert(key.clone(), DeferredRestore {
+                id, folder: st.output_folder.clone(), held, recheck: None, member_denied,
+            });
+        }
+        let record_failure = |err: &anyhow::Error| {
+            if let Some(row) = self.deferred_restores.write().get_mut(&key) {
+                row.member_denied = err.is::<crate::storage::filesystem::MemberAccessDenied>();
+            }
+        };
+        let (add, mut opts) = st.into_add_torrent().inspect_err(record_failure)?;
         opts.preferred_id = Some(id);
         opts.restore_deadline = Some(deadline);
         opts.restore_hash = Some(hash);
@@ -1341,33 +1352,33 @@ impl Session {
         opts.paused |= held || manual;
         opts.keep_missing_files = held;
         let add = replacement.map(AddTorrent::TorrentFileBytes).unwrap_or(add);
-        self.add_torrent(add, Some(opts)).await?;
+        self.add_torrent(add, Some(opts)).await.inspect_err(record_failure)?;
         if !manual {
             self.deferred_restores.write().remove(&key);
         }
         Ok(saved_pause)
     }
 
-    pub fn deferred_folders(&self) -> Vec<(String, PathBuf)> {
+    pub fn deferred_folders(&self) -> Vec<(String, PathBuf, bool)> {
         self.deferred_restores.read().iter()
-            .map(|(key, row)| (key.clone(), row.folder.clone())).collect()
+            .map(|(key, row)| (key.clone(), row.folder.clone(), row.member_denied)).collect()
     }
 
     /// Sample both owners under the same lock as detachment.
     pub fn with_torrent_list<R>(
         &self,
-        read: impl FnOnce(&mut dyn Iterator<Item = &ManagedTorrentHandle>, Vec<(String, PathBuf, Option<RecheckView>)>) -> R,
+        read: impl FnOnce(&mut dyn Iterator<Item = &ManagedTorrentHandle>, Vec<(String, PathBuf, Option<RecheckView>, bool)>) -> R,
     ) -> R {
         let db = self.db.read();
         let deferred = self.deferred_restores.read().iter()
-            .map(|(key, row)| (key.clone(), row.folder.clone(), row.recheck.clone()))
+            .map(|(key, row)| (key.clone(), row.folder.clone(), row.recheck.clone(), row.member_denied))
             .collect();
         read(&mut db.torrents.values(), deferred)
     }
 
-    /// Whether a deferred row came from Recheck, or None for a live or absent row.
-    pub fn deferred_is_recheck(&self, id: &str) -> Option<bool> {
-        self.deferred_restores.read().get(id).map(|row| row.recheck.is_some())
+    /// Recheck ownership and member access failure, sampled under one lock.
+    pub fn deferred_status(&self, id: &str) -> Option<(bool, bool)> {
+        self.deferred_restores.read().get(id).map(|row| (row.recheck.is_some(), row.member_denied))
     }
 
     /// A paused initialization can remain in that state after its checksum
@@ -1410,6 +1421,7 @@ impl Session {
                 id,
                 folder: saved.output_folder,
                 held: false,
+                member_denied: false,
                 recheck: Some(RecheckView { asked, all_skipped, name: handle.name() }),
             });
             db.torrents.remove(&id);
@@ -1773,7 +1785,7 @@ impl Session {
                     }
                 }
                 Ok(())
-            })?;
+            }).map_err(crate::storage::filesystem::MemberAccessDenied::classify)?;
         }
 
         let (managed_torrent, metadata) = {

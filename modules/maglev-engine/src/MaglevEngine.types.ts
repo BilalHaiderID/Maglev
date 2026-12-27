@@ -260,6 +260,7 @@ export type EngineErrorCode =
   | 'FILE_UNREADABLE'
   | 'DUPLICATE'
   | 'METADATA_TIMEOUT'
+  | 'MEMBER_ACCESS_DENIED'
   | 'CANCELLED'
   | 'NETWORK'
   | 'NOT_FOUND'
@@ -535,7 +536,7 @@ export interface Metadata {
 }
 
 export interface SnapshotError {
-  code: 'DISK_FULL' | 'PERMISSION' | 'FILES_MISSING' | 'TRACKER' | 'INTERNAL';
+  code: 'DISK_FULL' | 'PERMISSION' | 'MEMBER_ACCESS_DENIED' | 'METADATA_TIMEOUT' | 'FILES_MISSING' | 'TRACKER' | 'INTERNAL';
   message: string;
 }
 

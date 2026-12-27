@@ -3638,6 +3638,67 @@ fn startup_restore_preserves_missing_row_until_metadata_returns() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn startup_restore_denied_member_keeps_selection_and_allows_retry_or_keep() {
+    use std::os::unix::fs::PermissionsExt;
+    for keep in [false, true] {
+        let dir = std::env::temp_dir().join(format!("maglev-member-denied-{keep}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let dl = dir.join("Show");
+        std::fs::create_dir(&dl).unwrap();
+        let pieces = std::array::from_fn(|n| vec![n as u8 + 1; 16_384]);
+        let bytes = three_file_torrent(&pieces);
+        let hash = librqbit::torrent_from_bytes(&bytes).unwrap().info_hash;
+        let id = hash.as_string();
+        std::fs::write(dir.join(format!("{id}.torrent")), bytes).unwrap();
+        let row = serde_json::json!({
+            "info_hash":id, "trackers":[], "output_folder":dl, "only_files":[1], "is_paused":true
+        });
+        std::fs::write(dir.join("session.json"), serde_json::json!({"torrents":{"7":row}}).to_string()).unwrap();
+        let mut meta = MetaStore::load(&dir);
+        meta.insert(&id, TorrentMeta { added_at: 1, paused_by: Some(PAUSED_BY_USER.into()), ..Default::default() });
+        meta.save().unwrap();
+        let foreign = vec![9; 16_384];
+        let selected = dl.join("b.bin");
+        for file in [&selected, &dl.join("c.bin")] {
+            std::fs::write(file, &foreign).unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        // Privileged hosts can bypass these mode bits.
+        if std::fs::OpenOptions::new().write(true).open(&selected).is_ok() {
+            std::fs::remove_dir_all(dir).unwrap();
+            return;
+        }
+        let cfg = r#"{"listen_port":0,"enable_upnp":false,"enable_dht":false,"enable_lsd":false}"#;
+        let engine = MaglevEngine::new(cfg, dir.to_str().unwrap(), dl.to_str().unwrap()).unwrap();
+        assert_eq!(engine.list().unwrap()["torrents"][0]["error"]["code"], "MEMBER_ACCESS_DENIED");
+        assert_eq!(engine.detail(&id).unwrap().snapshot.error.unwrap().code, ErrorCode::MemberAccessDenied);
+        assert_eq!(engine.retry_saved(&id, hash, None).err().unwrap().code, ErrorCode::MemberAccessDenied);
+        assert!(engine.delete(&id, true).is_err());
+        assert!(engine.session.is_restore_deferred(&id));
+        assert_eq!(std::fs::read(&selected).unwrap(), foreign);
+        if keep {
+            engine.delete(&id, false).unwrap();
+            assert_eq!(std::fs::read(&selected).unwrap(), foreign);
+        } else {
+            std::fs::rename(&selected, dir.join("foreign.bin")).unwrap();
+            std::fs::write(&selected, &pieces[1]).unwrap();
+            engine.retry_saved(&id, hash, None).unwrap();
+            let h = engine.find(hash).unwrap();
+            engine.run(OP_TIMEOUT, h.wait_until_initialized()).unwrap().unwrap();
+            assert_eq!(h.only_files(), Some(vec![1]));
+            assert!(h.is_paused());
+            assert_eq!(std::fs::read(&selected).unwrap(), pieces[1]);
+            assert_eq!(std::fs::read(dir.join("foreign.bin")).unwrap(), foreign);
+        }
+        assert!(!engine.session.is_restore_deferred(&id));
+        assert_eq!(std::fs::read(dl.join("c.bin")).unwrap(), foreign);
+        engine.shutdown().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 #[test]
 fn startup_restore_failed_rows_are_visible_and_recoverable() {
     for cause in ["corrupt", "wrong", "storage", "forget", "replace"] {

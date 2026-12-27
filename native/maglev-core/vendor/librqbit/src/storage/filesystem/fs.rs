@@ -16,6 +16,24 @@ use crate::storage::{StorageFactory, TorrentStorage};
 
 use super::opened_file::OpenedFile;
 
+/// The OS denied access to a selected payload, independently of session metadata.
+#[derive(Debug)]
+pub struct MemberAccessDenied;
+
+impl std::fmt::Display for MemberAccessDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("selected file access denied")
+    }
+}
+
+impl MemberAccessDenied {
+    pub(crate) fn classify(err: std::io::Error) -> anyhow::Error {
+        let denied = err.kind() == std::io::ErrorKind::PermissionDenied;
+        let err = anyhow::Error::new(err);
+        if denied { err.context(Self) } else { err }
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub struct FilesystemStorageFactory {}
 
@@ -198,6 +216,7 @@ impl TorrentStorage for FilesystemStorage {
                     .read(true)
                     .write(true)
                     .open(&full_path)
+                    .map_err(MemberAccessDenied::classify)
                     .with_context(|| format!("error opening {full_path:?} in read/write mode"))?
             } else {
                 // create_new does not seem to work with read(true), so calling this twice.

@@ -17,6 +17,14 @@ pub(super) struct FileRemovalSelection {
     pub(super) files: Vec<SelectedFile>,
 }
 
+pub(super) fn saved_load_error(member_denied: bool) -> EngineError {
+    if member_denied {
+        EngineError::new(ErrorCode::MemberAccessDenied, "Maglev can't open that file. Check the file permission.")
+    } else {
+        EngineError::new(ErrorCode::MetadataTimeout, "Couldn’t load this torrent. Retry or open its .torrent file.")
+    }
+}
+
 fn longer_saved_file_error() -> EngineError {
     EngineError::new(
         ErrorCode::Permission,
@@ -101,7 +109,7 @@ impl MaglevEngine {
         if self.shutting_down.load(Ordering::SeqCst) || runtime.is_none() {
             return Err(EngineError::not_initialized());
         }
-        if self.session.deferred_is_recheck(id) == Some(true) && self.admitting.lock().contains_key(id) {
+        if matches!(self.session.deferred_status(id), Some((true, _))) && self.admitting.lock().contains_key(id) {
             return Err(membership_busy());
         }
         let mut new_meta = false;
@@ -144,7 +152,7 @@ impl MaglevEngine {
             if err.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::FileTooLarge) {
                 return longer_saved_file_error();
             }
-            EngineError::new(ErrorCode::MetadataTimeout, "Couldn’t load this torrent. Retry or open its .torrent file.")
+            saved_load_error(err.is::<librqbit::storage::filesystem::MemberAccessDenied>())
         })?;
         let h = self.find(hash).ok_or_else(EngineError::not_found)?;
         self.apply_saved_order(id, &h);
@@ -540,9 +548,9 @@ impl MaglevEngine {
     }
 
     fn reject_moving_or_deferred(&self, id: &str, allow_recheck: bool) -> Result<(), EngineError> {
-        if self.session.deferred_is_recheck(id).is_some_and(|recheck| !(allow_recheck && recheck)) {
+        if let Some((_, denied)) = self.session.deferred_status(id).filter(|(recheck, _)| !(allow_recheck && *recheck)) {
             return Err(EngineError::new(
-                ErrorCode::MetadataTimeout,
+                if denied { ErrorCode::MemberAccessDenied } else { ErrorCode::MetadataTimeout },
                 "Retry this torrent or remove it and keep the files.",
             ));
         }

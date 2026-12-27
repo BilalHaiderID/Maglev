@@ -9,8 +9,11 @@ The exact line between the three layers: what TypeScript can call, what Kotlin p
 Startup gives peer discovery for saved torrents a shared one-second budget.
 This limit applies to discovery only. Session writes and file operations must
 finish safely. A saved row that cannot load keeps its identity and settings.
-List and Detail show the existing `METADATA_TIMEOUT` error. Until the
-metadata is available, Detail has no files, peers or trackers to show.
+If checking or opening a selected member is denied during restore, List,
+Detail and Retry report `MEMBER_ACCESS_DENIED`. Retry opens the saved
+selection again. Removal offers Keep files only, including a mixed selection.
+Other deferred rows retain `METADATA_TIMEOUT`. Until the torrent loads,
+Detail has no files, peers or trackers to show.
 
 Retry allows ten seconds for discovery. Opening the matching torrent file
 can supply the metadata directly. Remove with Keep files forgets the saved
@@ -1277,6 +1280,7 @@ Rust picks the code and writes a plain-English `message`. For Rust's torrent and
 | `INVALID_SOURCE` | Rust | Not a magnet, `.torrent` or readable file. |
 | `FILE_UNREADABLE` | Kotlin | A `file://` or `content://` torrent could not be opened or copied (the other app's read grant is gone, or the path is not Maglev's to read). Add torrent says "Couldn't read this file. Pick it again." with a Pick the file button; a file that opened but is not a torrent is still `INVALID_SOURCE`. |
 | `DUPLICATE` | Rust | Already in the list; `id` names it. |
+| `MEMBER_ACCESS_DENIED` | Rust | Access to a selected file was denied during restore. |
 | `METADATA_TIMEOUT` | Rust | No one shared the torrent's info in time. |
 | `CANCELLED` | Rust | The user stopped a resolve. |
 | `NETWORK` | Rust | Can't reach the server or peers. |
@@ -1330,6 +1334,7 @@ A torrent that needs your choice (`health` `files_missing`, `files_foreign` or `
 |---|---|
 | `DUPLICATE` | "Already in Transfers" and "This torrent is already added.", with **Open it** and Back. |
 | `INVALID_SOURCE`, or a source the screen rejects before calling the engine | "That isn't a link, magnet link or torrent file." |
+| `MEMBER_ACCESS_DENIED` | "Couldn't open that file." with **Retry**. |
 | `METADATA_TIMEOUT` | "Couldn't find torrent info" with **Retry** and, for a magnet link, **Add anyway**. For a file, Back replaces Add anyway. |
 | `CANCELLED` | Nothing. The user already moved on. |
 | `NOT_INITIALIZED`, or a failed automatic restart | The engine's own reason, with **Start the downloader**. |
