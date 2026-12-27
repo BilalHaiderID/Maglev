@@ -15,6 +15,24 @@ const effect = between('// The check a tap waited', '// ---------- Waiting for a
 const code = ts.transpileModule(read + tap + '\nfunction render() {\n' + effect + '\n}\n;({ startRead, download, render })',
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
+// The answer went stale behind the form: the suggested file name follows what you picked, not the default quality.
+async function nameAfterReadAgain(video, options, { pickKey, mode = 'video', typed = null }) {
+  const ref = current => ({ current }), noop = () => {};
+  const format = height => ({ format_id: String(height), url: `https://cdn.example.test/${height}.mp4`, ext: 'mp4', protocol: 'https', vcodec: 'avc1.4d401f', acodec: 'mp4a.40.2', height, width: height * 2 });
+  let name = typed ?? 'before';
+  const ctx = {
+    ...video, ...options, ...Object.fromEntries([...code.matchAll(/\bset[A-Z]\w+/g)].map(([key]) => [key, noop])),
+    setBaseName: change => { name = change(name); }, nameTouchedRef: ref(typed !== null), modeRef: ref({ mode, touched: true, pickKey }),
+    useCallback: fn => fn, setTimeout: noop, cancelRead: noop, dropLimit: noop, msLeftOfReadLimit: () => 100,
+    url: 'https://example.test/v', since: null, file: false, privateOpen: false, router: {}, videoPrefs: { streamQuality: '1080p' },
+    loadPlaybackSupport: async () => null, token: ref(0), readIdRef: ref(null), limitTimer: ref(null), refreshingRef: ref(false), addingRef: ref(false),
+    startAfterReadRef: ref(false), accountModeRef: ref(null), accountAnswerRef: ref(false), previousTiles: ref([]), subtitleSettingsRef: ref({}),
+    maglevEngine: { videoSitesOptions: async () => ({ ok: true, readAt: 2, json: JSON.stringify({ id: '1', title: 'Clip', formats: [format(1080), format(288)] }) }) },
+  };
+  await vm.runInNewContext(code, ctx).startRead(true, null, true);
+  return name;
+}
+
 async function scenario(video, queued, alreadyReading, blocked) {
   const { read: original, track } = JSON.parse(fs.readFileSync('scripts/fixtures/video-sites/format-safety.json', 'utf8')).selectedLanguageDoesNotUseUnknownPicture;
   const fresh = structuredClone(original);
@@ -26,7 +44,7 @@ async function scenario(video, queued, alreadyReading, blocked) {
   const saves = [];
   const ref = current => ({ current }), noop = () => {};
   const ctx = {
-    ...video, ...Object.fromEntries([...code.matchAll(/\bset[A-Z]\w+/g)].map(([key]) => [key, noop])),
+    ...video, ...Object.fromEntries([...code.matchAll(/\bset[A-Z]\w+/g)].map(([key]) => [key, noop])), optionKey: () => 'row',
     info: video.buildVideoSiteInfo(original, { track }), activeMode: 'audio', itemMode: false,
     qualityPick: 'best', C: { qualityChanged: 'changed' }, itemTiles: [], requestedPost: ref(''), requestedTrack: ref(null), needsLanguage: false, startTick: 0,
     postPickKey: () => 'audio', postItemTiles: () => [], postChangedSince: () => false, readAt: 1, answerIsFresh: n => n === 2,
@@ -70,7 +88,12 @@ async function scenario(video, queued, alreadyReading, blocked) {
 }
 
 (async () => {
-  const video = await import('../utils/videoSites.ts');
+  const video = await import('../utils/videoSites.ts'), options = await import('../utils/downloadOptions.ts');
+  assert.equal(await nameAfterReadAgain(video, options, { pickKey: '288' }), 'Clip 288p');
+  assert.equal(await nameAfterReadAgain(video, options, { pickKey: null }), 'Clip 1080p');
+  assert.equal(await nameAfterReadAgain(video, options, { pickKey: '720' }), 'Clip 1080p', 'a quality that is gone falls back to the default row');
+  assert.equal(await nameAfterReadAgain(video, options, { pickKey: '288', typed: 'Mine' }), 'Mine');
+  console.log('PASS the file name follows the picked quality after the page is read again');
   for (const blocked of [false, 'locked', 'removed']) for (const queued of [false, true]) for (const running of [false, true]) {
     await scenario(video, queued, running, blocked);
     console.log('PASS', blocked || 'retained', queued ? 'queue' : 'download', running ? 'already refreshing' : 'expired at tap');
