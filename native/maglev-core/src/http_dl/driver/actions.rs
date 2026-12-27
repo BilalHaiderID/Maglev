@@ -516,31 +516,45 @@ impl Downloads {
     pub fn remove_instance(
         self: &Arc<Self>, id: &str, delete_files: bool, instance: &str, only_unfinished: bool, delete_current_file: bool,
     ) -> Result<Value, EngineError> {
-        let mut refused = crate::transfer_instance::require(None, instance);
-        let result = self.step_unsaved(id, None, None, |_| true, |rec, _| {
-            refused = crate::transfer_instance::require(rec.transfer_instance.as_deref(), instance);
-            if refused.is_err() {
-                return None;
-            }
-            if only_unfinished && matches!(rec.state, State::Finished | State::Error(_)) {
-                refused = Err(crate::transfer_instance::not_active());
-                return None;
-            }
-            if delete_files && delete_current_file && rec.state == State::Finished {
-                refused = files::delete_current_file(rec);
-                refused.as_ref().ok()?;
-                return Some(Event::Remove { delete_files: false });
-            }
-            Some(Event::Remove { delete_files })
-        });
-        let Some((_, _, changed, files_confirmed)) = result else {
-            refused?;
-            return Err(EngineError::not_found());
-        };
-        if changed {
-            self.save();
+        let _save = manager::SAVE_LOCK.lock();
+        let mut inner = self.inner.lock();
+        let rec = inner.records.get(id).ok_or_else(crate::transfer_instance::stale)?;
+        crate::transfer_instance::require(rec.transfer_instance.as_deref(), instance)?;
+        if only_unfinished && matches!(rec.state, State::Finished | State::Error(_)) {
+            return Err(crate::transfer_instance::not_active());
         }
-        Ok(json!({ "files_unconfirmed": !files_confirmed }))
+        let direct = delete_files && delete_current_file && rec.state == State::Finished;
+        let confirmed = self.remove_locked(&mut inner, id, delete_files, direct)?;
+        Ok(json!({ "files_unconfirmed": !confirmed }))
+    }
+
+    /// Hold SAVE_LOCK then inner from the identity check through the removal.
+    fn remove_locked(
+        self: &Arc<Self>, inner: &mut Inner, id: &str, delete_files: bool, direct: bool,
+    ) -> Result<bool, EngineError> {
+        let rec = inner.records.get(id).ok_or_else(EngineError::not_found)?;
+        let mut news = inner.news.clone();
+        news.remove(id);
+        let records = inner.records.values().filter(|row| row.id != id).map(persisted).collect();
+        let staged = self.stage_snapshot(records, &news).map_err(|_| {
+            EngineError::new(ErrorCode::StorageUnavailable, "Couldn't save the downloads list. Try again.")
+        })?;
+        if direct {
+            files::delete_current_file(rec)?;
+        }
+        staged.commit().map_err(|_| {
+            let message = if direct {
+                "The file is gone, but the download is still listed. Check Transfers."
+            } else {
+                "Couldn't save the downloads list. Try again."
+            };
+            EngineError::new(ErrorCode::StorageUnavailable, message)
+        })?;
+        let (_, _, _, confirmed) = self.step_locked(inner, id, None, None, |_, _| {
+            Some(Event::Remove { delete_files: delete_files && !direct })
+        }).ok_or_else(EngineError::not_found)?;
+        self.snapshot_committed(inner);
+        Ok(confirmed)
     }
 
     pub fn remove(self: &Arc<Self>, id: &str, delete_files: bool) -> Result<(), EngineError> {
@@ -566,34 +580,23 @@ impl Downloads {
     }
 
     fn cancel_unfinished_as(self: &Arc<Self>, id: &str, expected: Option<(&str, &str)>) -> Result<(), EngineError> {
-        let mut refusal = None;
-        let done = self.step_unsaved(id, None, None, |_| true, |rec, _| {
-            if let Some((job_id, token)) = expected {
-                if rec.debrid_job_id.as_deref() != Some(job_id) {
-                    refusal = Some(crate::transfer_instance::stale());
-                    return None;
-                }
-                if let Err(error) = crate::transfer_instance::require(rec.transfer_instance.as_deref(), token) {
-                    refusal = Some(error);
-                    return None;
-                }
+        let _save = manager::SAVE_LOCK.lock();
+        let mut inner = self.inner.lock();
+        let rec = inner.records.get(id).ok_or_else(EngineError::not_found)?;
+        if let Some((job_id, token)) = expected {
+            if rec.debrid_job_id.as_deref() != Some(job_id) {
+                return Err(crate::transfer_instance::stale());
             }
-            if rec.state == State::Finished {
-                refusal = Some(EngineError::new(ErrorCode::InvalidState, "This download has finished"));
-                return None;
-            }
-            Some(Event::Remove { delete_files: true })
-        });
-        if let Some((_, _, changed, confirmed)) = done {
-            if changed {
-                self.save();
-            }
-            if !confirmed && expected.is_some() {
-                return Err(EngineError::new(ErrorCode::Permission, "The transfer was removed, but some files couldn't be deleted."));
-            }
-            return Ok(());
+            crate::transfer_instance::require(rec.transfer_instance.as_deref(), token)?;
         }
-        Err(refusal.unwrap_or_else(EngineError::not_found))
+        if rec.state == State::Finished {
+            return Err(EngineError::new(ErrorCode::InvalidState, "This download has finished"));
+        }
+        let confirmed = self.remove_locked(&mut inner, id, true, false)?;
+        if !confirmed && expected.is_some() {
+            return Err(EngineError::new(ErrorCode::Permission, "The transfer was removed, but some files couldn't be deleted."));
+        }
+        Ok(())
     }
 
     pub fn set_limits(&self, id: &str, json: &str) -> Result<(), EngineError> {

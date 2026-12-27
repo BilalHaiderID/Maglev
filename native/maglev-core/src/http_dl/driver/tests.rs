@@ -3467,3 +3467,106 @@ fn finished_removal_refuses_a_directory_and_keeps_the_row() {
     assert!(dir.join("testing.bin").is_dir());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn checked_removal_refuses_unsaved_list_and_can_retry() {
+    let rt = rt();
+    let id = "dl_original";
+    for (label, state, delete) in [
+        ("keep", State::Finished, false),
+        ("delete", State::Finished, true),
+        ("waiting", State::Paused(PauseReason::Storage), false),
+        ("undo", State::Paused(PauseReason::User), true),
+    ] {
+        let dir = tmp(&format!("retire-{label}"));
+        let file = dir.join("original.bin");
+        std::fs::write(&file, b"user bytes").unwrap();
+        let d = manager(&rt, &dir, &[]);
+        put(&d, id, state, |r| r.name = "original.bin".into());
+        d.inner.lock().news.register(id, true, "h");
+        assert!(d.save());
+        let key = d.inner.lock().news.key(id).unwrap().to_owned();
+        let token = d.inner.lock().records[id].transfer_instance.clone().unwrap();
+        let stored = std::fs::read(dir.join(STORE_FILE)).unwrap();
+        d.list_write_limit_test.store(0, Ordering::Relaxed);
+        let result = d.remove_instance(id, delete, &token, false, label != "undo");
+        let err = result.expect_err("removal was acknowledged before the list was saved");
+        assert_eq!(err.code, ErrorCode::StorageUnavailable);
+        assert_eq!(std::fs::read(&file).unwrap(), b"user bytes", "{label}");
+        {
+            let inner = d.inner.lock();
+            assert_eq!(inner.records[id].state, state);
+            assert_eq!(inner.news.key(id), Some(key.as_str()));
+        }
+        assert_eq!(stored, std::fs::read(dir.join(STORE_FILE)).unwrap());
+        d.list_write_limit_test.store(u32::MAX, Ordering::Relaxed);
+        d.remove_instance(id, delete, &token, false, label != "undo").unwrap();
+        assert!(d.snapshots().is_empty());
+        let disk = parse_store(&std::fs::read(dir.join(STORE_FILE)).unwrap());
+        assert!(disk.records.is_empty());
+        assert!(disk.news.key(id).is_none());
+        if label == "delete" {
+            assert!(!file.exists());
+        } else {
+            assert_eq!(std::fs::read(&file).unwrap(), b"user bytes");
+        }
+        drop(d);
+        let reopened = manager(&rt, &dir, &[]);
+        assert!(reopened.snapshots().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn checked_removal_reports_unlink_when_the_final_list_rename_fails() {
+    let rt = rt();
+    let dir = tmp("remove-late-failure");
+    let id = "dl_original";
+    let d = manager(&rt, &dir, &[]);
+    put(&d, id, State::Finished, |r| r.name = "original.bin".into());
+    let file = dir.join("original.bin");
+    std::fs::write(&file, b"original").unwrap();
+    assert!(d.save());
+    let token = d.inner.lock().records[id].transfer_instance.clone().unwrap();
+    let store = dir.join(STORE_FILE);
+    let saved = dir.join("saved-list");
+    std::fs::rename(&store, &saved).unwrap();
+    std::fs::create_dir(&store).unwrap();
+    let err = d.remove_instance(id, true, &token, false, true).unwrap_err();
+    assert_eq!(err.code, ErrorCode::StorageUnavailable);
+    assert!(!file.exists());
+    assert_eq!(d.snapshots().len(), 1);
+    assert!(err.message.contains("file is gone"));
+    std::fs::remove_dir(&store).unwrap();
+    std::fs::rename(&saved, &store).unwrap();
+    std::fs::write(&file, b"replacement").unwrap();
+    d.remove_instance(id, false, &token, false, true).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"replacement");
+    assert!(d.snapshots().is_empty());
+    drop(d);
+    assert!(manager(&rt, &dir, &[]).snapshots().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn checked_removal_retains_a_debrid_child_when_the_list_cannot_be_saved() {
+    let rt = rt();
+    let dir = tmp("child-removal-write");
+    let d = manager(&rt, &dir, &[]);
+    let id = "dl_child";
+    put(&d, id, State::Queued, |r| r.debrid_job_id = Some("dj_1".into()));
+    assert!(d.save());
+    let token = d.inner.lock().records[id].transfer_instance.clone().unwrap();
+    let saved = std::fs::read(dir.join(STORE_FILE)).unwrap();
+    d.list_write_limit_test.store(0, Ordering::Relaxed);
+    let err = d.cancel_debrid_child("dj_1", id, Some(&token)).unwrap_err();
+    assert_eq!(err.code, ErrorCode::StorageUnavailable);
+    assert_eq!(d.inner.lock().records[id].state, State::Queued);
+    assert_eq!(saved, std::fs::read(dir.join(STORE_FILE)).unwrap());
+    d.list_write_limit_test.store(u32::MAX, Ordering::Relaxed);
+    d.cancel_debrid_child("dj_1", id, Some(&token)).unwrap();
+    assert!(d.snapshots().is_empty());
+    drop(d);
+    assert!(manager(&rt, &dir, &[]).snapshots().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -38,6 +38,8 @@ async function main() {
   assert.equal(removalOutcome({ ok: false, details: { rowRemoved: true } }), 'partial');
   assert.equal(removalOutcome({ ok: false }), 'failed');
   assert.equal(removalOutcome({ ok: false, code: 'TIMEOUT' }), 'unconfirmed');
+  assert.equal(removalOutcome({ ok: false, code: 'STORAGE_UNAVAILABLE' }), 'unconfirmed');
+  assert.equal(removalOutcome({ ok: false, code: 'STORAGE_UNAVAILABLE', details: { rowRemoved: true } }), 'partial');
   assert.match(removalSummary(['removed', 'unconfirmed']), /Removed 1.*confirm removal.*Check Transfers/);
   assert.match(removalSummary(['removed', 'partial', 'failed']), /2.*1.*file/i);
   assert.match(removalSummary(['partial', 'partial']), /2.*file.*2/i);

@@ -338,3 +338,9 @@ resolving state. Restore queues a resolving download. A failed first write
 leaves the old finished record intact. `DownloadAgainSave` checks this cut in
 `Downloads::redownload`. Its split variant writes the instance before the
 transition and restores a finished row if the process stops between saves.
+
+RemovalSave checks that removing a download changes the saved list and the live
+list together. A refused save leaves the entry available for a new decision.
+The split case shows how reporting success early brings the entry back after
+restart. File deletion is separate. If the final list rename fails after a
+successful unlink, the file is gone and the entry remains.

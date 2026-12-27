@@ -467,19 +467,35 @@ impl Downloads {
             return Err(crate::transfer_instance::not_saved());
         }
         inner.news = news;
+        inner.records.insert(id.to_string(), next);
+        self.snapshot_committed(inner);
+        Ok(())
+    }
+
+    /// The saved list and the live records now agree under both locks.
+    pub(super) fn snapshot_committed(&self, inner: &mut Inner) {
         inner.news_cache = None;
         inner.news_dirty = false;
-        inner.records.insert(id.to_string(), next);
         self.note_kept_links(kept_print(&inner.records));
-        Ok(())
     }
 
     /// The caller holds SAVE_LOCK and supplies receipts from the same snapshot as the records.
     /// Replacement and name claims already hold inner, so this writer never locks it.
     pub(super) fn write_snapshot(&self, downloads: Vec<DlRecord>, news: &crate::news::Book) -> bool {
+        match self.stage_snapshot(downloads, news).and_then(crate::meta::Staged::commit) {
+            Ok(()) => true,
+            Err(e) => {
+                warn!("could not save the downloads list: {e}");
+                false
+            }
+        }
+    }
+
+    /// A removal can flush the replacement list before attempting a user-requested unlink.
+    pub(super) fn stage_snapshot(&self, downloads: Vec<DlRecord>, news: &crate::news::Book) -> std::io::Result<crate::meta::Staged> {
         #[cfg(test)]
         if self.list_writes_test.fetch_add(1, Ordering::Relaxed) >= self.list_write_limit_test.load(Ordering::Relaxed) {
-            return false;
+            return Err(std::io::Error::other("test list write limit"));
         }
         #[derive(Serialize)]
         struct Saved<'a> {
@@ -488,19 +504,8 @@ impl Downloads {
             news: &'a crate::news::Book,
         }
         let file = Saved { file: StoreFile { version: 1, downloads }, news };
-        match serde_json::to_vec(&file) {
-            Ok(bytes) => match write_atomic(&self.store_path(), &bytes) {
-                Ok(()) => true,
-                Err(e) => {
-                    warn!("could not save the downloads list: {e}");
-                    false
-                }
-            },
-            Err(e) => {
-                warn!("could not encode the downloads list: {e}");
-                false
-            }
-        }
+        let bytes = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
+        crate::meta::stage_atomic(&self.store_path(), &bytes)
     }
 
     /// The cap on working link downloads (`max_active_downloads`, 0 = no limit). Raising it starts waiting downloads;

@@ -31,7 +31,8 @@ export function visibleTransfers<T extends Omit<RemovalTarget, 'kind'>>(kind: Tr
 export function removalOutcome(result: { ok: boolean; code?: string; details?: { rowRemoved?: boolean } }): RemovalOutcome {
   if (result.ok) return 'removed';
   if (result.details?.rowRemoved) return 'partial';
-  return result.code === 'TIMEOUT' ? 'unconfirmed' : 'failed';
+  // The file can be gone even if saving the shortened list failed.
+  return result.code === 'TIMEOUT' || result.code === 'STORAGE_UNAVAILABLE' ? 'unconfirmed' : 'failed';
 }
 
 export function removalSummary(results: readonly RemovalOutcome[]): string | null {

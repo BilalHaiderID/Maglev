@@ -55,7 +55,7 @@ use super::stream::fetch::host_lower;
 use super::stream::{PartsSpec, StreamError, StreamKind, StreamRec, StreamSpec, PART_CHUNK};
 use crate::boost;
 use crate::error::{EngineError, ErrorCode};
-use crate::meta::{ask_sync, write_atomic, Synced};
+use crate::meta::{ask_sync, Synced};
 use crate::timing::{gained, Timing};
 use crate::types::StatsTag;
 

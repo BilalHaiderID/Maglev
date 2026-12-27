@@ -558,6 +558,18 @@ impl Downloads {
         if !accepts(inner) {
             return None;
         }
+        self.step_locked(inner, id, tag, err_msg, prepare)
+    }
+
+    /// Checked removal keeps the records locked from the snapshot through the transition.
+    pub(super) fn step_locked(
+        self: &Arc<Self>,
+        inner: &mut Inner,
+        id: &str,
+        tag: Option<&str>,
+        err_msg: Option<&str>,
+        prepare: impl FnOnce(&mut DlRecord, &mut Live) -> Option<Event>,
+    ) -> Option<(State, Vec<Effect>, bool, bool)> {
         let rec = inner.records.get_mut(id)?;
         let live = inner.live.entry(id.to_string()).or_default();
         let ev = prepare(rec, live)?;
