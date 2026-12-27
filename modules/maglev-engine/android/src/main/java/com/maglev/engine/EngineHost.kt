@@ -2463,14 +2463,18 @@ object EngineHost {
      * Runs Rust's part of starting or removing the item under [key] with its Not started mark already cleared and on
      * disk. A clear after Rust's part could be lost to Android closing Maglev between the two, and the mark would come
      * back on an item that has run. [rust] is told whether the item was marked. Both steps hold one lock, so an add or
-     * Resume all can't fall between them. A call that fails puts the mark back: the item still waits.
+     * Resume all can't fall between them. Restore the mark if the operation failed or did not consume it.
      */
-    private fun clearedFirst(key: String, rust: (hadMark: Boolean) -> Map<String, Any?>): Map<String, Any?> {
+    private fun clearedFirst(
+        key: String,
+        consumeOnSuccess: (Map<String, Any?>) -> Boolean = { true },
+        rust: (hadMark: Boolean) -> Map<String, Any?>,
+    ): Map<String, Any?> {
         val c = ctx ?: return rust(false)
         return NotStarted.held {
             val had = NotStarted.clearNow(c, key)
             val res = rust(had)
-            if (had && !isOk(res)) NotStarted.restore(c, key)
+            if (had && (!isOk(res) || !consumeOnSuccess(res))) NotStarted.restore(c, key)
             res
         }
     }
@@ -2808,6 +2812,10 @@ object EngineHost {
         val c = requireCtx()
         val opts = LinkedHashMap(Json.snakeify(options) as Map<String, Any?>)
         val repair = opts.containsKey("repair_info_hash")
+        val restoreFromBackup = opts["restore_from_backup"] == true
+        if (restoreFromBackup && repair) {
+            return Json.failure("INVALID_STATE", "Couldn't restore this torrent.")
+        }
         val expected = if (repair) {
             val hash = opts["repair_info_hash"] as? String
                 ?: return Json.failure("INVALID_STATE", "Open the original .torrent file again.")
@@ -2824,6 +2832,8 @@ object EngineHost {
         if (!repair && !opts.containsKey("sort")) {
             opts["sort"] = if (explicitFolder) false else currentSortEnabled()
         }
+        // A saved backup directory describes the installed torrent. The active target is still a parent directory.
+        opts["restore_folder_exact"] = restoreFromBackup && explicitFolder
         // Capture the default path and tree together. A one-off pick imports from its own binding.
         val tree = if (!repair && !explicitFolder && c != null) {
             val target = StorageManager.activeTarget(c)
@@ -5377,10 +5387,13 @@ object EngineHost {
 
     /**
      * A finished torrent whose staged copy was freed when it stopped sharing has its files only in the user's folder,
-     * so it can't share again (turning Stop when done off doesn't change that). Resume says why, and leaves the torrent
-     * as it is: done, with its files where the user put them.
+     * so it can't share again (turning Stop when done off doesn't change that). An exact restored receipt can
+     * settle once this is confirmed. Manual Resume tells the user why the torrent stays done.
      */
-    private fun freedAtStopRefusal(id: String): Map<String, Any?>? {
+    private fun freedAtStopRefusal(
+        id: String,
+        settleConfirmed: (() -> Map<String, Any?>)? = null,
+    ): Map<String, Any?>? {
         val c = ctx ?: return null
         if (!StorageManager.freedAtStop(c, id) &&
             id !in prefs(c).getStringSet(stagedFreeWitnessKey, emptySet()).orEmpty()) return null
@@ -5395,7 +5408,8 @@ object EngineHost {
         return if (evidence == null) {
             Json.failure("FILES_MISSING", "Maglev couldn't confirm the staged files. Try Recheck.")
         } else {
-            Json.failure("FILES_MISSING", "Its files were moved to your folder when it finished, so it can't share any more.")
+            settleConfirmed?.invoke()
+                ?: Json.failure("FILES_MISSING", "Its files were moved to your folder when it finished, so it can't share any more.")
         }
     }
 
@@ -5453,6 +5467,51 @@ object EngineHost {
             stagedImportBusy(id, userRecheck = true) ?: call { NativeCore.nativeRecheck(id, true) }
         }
     }.also { pollNow() }
+
+    fun resumeRestoredTorrent(id: String, instance: String): Map<String, Any?> {
+        refreshTargetSpace().let { if (!isOk(it)) return it }
+        return admitting {
+            withTorrentStart(id) {
+                copying.changeRows {
+                    // Protect the Kotlin marks from a concurrent add or remove. Rust still checks its own row in JNI.
+                    restoreTorrentRefusal(id, instance)?.let { return@changeRows it }
+                    val key = DownloadNoticeModel.keyOfTorrent(id)
+                    val res = clearedFirst(key, consumeOnSuccess = { it["started"] == true }) {
+                        freedAtStopRefusal(id) {
+                            call { NativeCore.nativeResumeRestoredTorrent(id, instance, true) }
+                        } ?: call { NativeCore.nativeResumeRestoredTorrent(id, instance, false) }
+                    }
+                    if (isOk(res) && res["started"] == true) dropPausedByAll(key)
+                    res
+                }
+            }
+        }.also { pollNow() }
+    }
+
+    fun recheckRestoredTorrent(id: String, instance: String): Map<String, Any?> = admitting {
+        withTorrentStart(id) {
+            restoreTorrentRefusal(id, instance) ?: call { NativeCore.nativeRecheckRestoredTorrent(id, instance) }
+        }
+    }.also { pollNow() }
+
+    private fun restoreTorrentRefusal(id: String, instance: String): Map<String, Any?>? {
+        val key = DownloadNoticeModel.keyOfTorrent(id)
+        fun importing() = hostPauseAll.isImporting(key) || hostPauseAll.importIsActive(key)
+        fun preparingFiles() =
+            Json.failure("UNSUPPORTED", "Maglev is preparing this torrent's files. Try again in a moment.")
+
+        // A staged recheck can detach the handle or hide its identity while detail is being read.
+        if (importing()) return preparingFiles()
+        val detail = call { NativeCore.nativeGetDetail(id) }
+        if (importing()) return preparingFiles()
+        if (!isOk(detail)) return detail
+        val snapshot = detail["snapshot"] as? Map<*, *> ?: return cleanupBusy()
+        val foundInstance = snapshot["backup_instance_id"] as? String ?: return cleanupBusy()
+        if (instance.isEmpty() || foundInstance != instance) {
+            return Json.failure("NOT_FOUND", "This torrent is no longer here.")
+        }
+        return if (needsStagingRecovery(id, snapshot)) preparingFiles() else null
+    }
 
     /** Resume one torrent and exempt it from the rule pauses. */
     fun resumeAnyway(id: String): Map<String, Any?> {

@@ -84,6 +84,7 @@ impl MaglevEngine {
             state
         };
         let error = if moving.is_some() { None } else { error };
+        let privacy = h.maglev_private();
         Snapshot {
             id: id.to_string(),
             name: h.name().unwrap_or_else(|| "Unnamed torrent".to_string()),
@@ -128,7 +129,9 @@ impl MaglevEngine {
             all_skipped,
             main_file: main_file(h),
             resolving_secs: None,
-            private_discovery: m.private_discovery || h.maglev_private().unwrap_or(true),
+            private_discovery: m.private_discovery || privacy.unwrap_or(true),
+            metadata_known: privacy.is_some(),
+            backup_instance_id: m.backup_instance_id.clone(),
             stalled_secs: m.stalled_since_ms.map(|since| resolving_secs(since, now_ms())),
             allowed_anyway: m.allowed_anyway,
             active_secs: m.timing.active_secs(),
@@ -202,6 +205,8 @@ impl MaglevEngine {
             main_file: None,
             resolving_secs: None,
             private_discovery: e.private_discovery,
+            metadata_known: false,
+            backup_instance_id: m.backup_instance_id.clone(),
             stalled_secs: None,
             allowed_anyway: m.allowed_anyway,
             active_secs: m.timing.active_secs(),
@@ -304,6 +309,8 @@ impl MaglevEngine {
             main_file: None,
             resolving_secs: resolving,
             private_discovery: m.private_discovery,
+            metadata_known: false,
+            backup_instance_id: m.backup_instance_id.clone(),
             stalled_secs: None,
             allowed_anyway: false,
             active_secs: m.timing.active_secs(),
@@ -364,10 +371,13 @@ impl MaglevEngine {
             if seen.contains(&id) || meta.get(&id).is_some_and(|m| m.host_ticket.is_some()) {
                 continue;
             }
-            let m = meta
+            let mut m = meta
                 .get(&id)
                 .cloned()
                 .unwrap_or_else(|| default_meta(h, now));
+            if !self.owns_handle(h) || self.admitting.lock().contains_key(&id) {
+                m.backup_instance_id = None;
+            }
             out.push(self.snapshot(&id, h, &m, stats));
             seen.insert(id);
         }
@@ -417,7 +427,11 @@ impl MaglevEngine {
 
     pub fn detail(&self, id: &str) -> Result<Detail, EngineError> {
         let (id, hash) = Self::parse_id(id)?;
-        let h = match self.find(hash) {
+        self.detail_from_lookup(id, hash, self.find(hash))
+    }
+
+    pub(super) fn detail_from_lookup(&self, id: String, hash: Id20, handle: Option<Handle20>) -> Result<Detail, EngineError> {
+        let h = match handle {
             Some(h) => h,
             None => {
                 let meta = self.meta.lock();
@@ -443,7 +457,19 @@ impl MaglevEngine {
                         piece_length: 0,
                     });
                 }
-                let p = m.pending.as_ref().ok_or_else(EngineError::not_found)?;
+                let Some(p) = m.pending.as_ref() else {
+                    // The pending install can publish a handle and clear this row's pending
+                    // state after the first lookup. A live or incoming handle can be read on retry.
+                    if self.find(hash).is_some()
+                        || self.admitting.lock().get(&id).is_some_and(|count| *count > 0)
+                    {
+                        return Err(EngineError::new(
+                            ErrorCode::Unsupported,
+                            "This torrent is changing. Try again in a moment.",
+                        ));
+                    }
+                    return Err(EngineError::not_found());
+                };
                 return Ok(Detail {
                     snapshot: self.pending_snapshot(&id, m, p),
                     // A torrent held for files already in its folder lists its files, so the sheets and the checking
@@ -457,13 +483,15 @@ impl MaglevEngine {
             }
         };
         let stats = h.stats();
-        let m = self
-            .meta
-            .lock()
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| default_meta(&h, now_secs()));
-        let snapshot = self.snapshot(&id, &h, &m, &stats);
+        let m = {
+            let meta = self.meta.lock();
+            let mut row = meta.get(&id).cloned().unwrap_or_else(|| default_meta(&h, now_secs()));
+            if !self.owns_handle(&h) || self.admitting.lock().contains_key(&id) {
+                row.backup_instance_id = None;
+            }
+            row
+        };
+        let mut snapshot = self.snapshot(&id, &h, &m, &stats);
 
         let only: Option<HashSet<usize>> = h.only_files().map(|o| o.into_iter().collect());
         let first: Vec<u32> = self
@@ -592,6 +620,13 @@ impl MaglevEngine {
             peers.truncate(100);
         }
 
+        {
+            let meta = self.meta.lock();
+            if !self.owns_handle(&h) || self.admitting.lock().contains_key(&id) ||
+                meta.get(&id).and_then(|row| row.backup_instance_id.as_ref()) != snapshot.backup_instance_id.as_ref() {
+                snapshot.backup_instance_id = None;
+            }
+        }
         Ok(Detail {
             snapshot,
             files,

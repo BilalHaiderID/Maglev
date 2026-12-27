@@ -510,6 +510,37 @@ pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeRecheck(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeResumeRestoredTorrent(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: JString,
+    instance: JString,
+    staging_freed_at_stop: jboolean,
+) -> jstring {
+    let out = match (read_str(&mut env, &id), read_str(&mut env, &instance)) {
+        (Some(id), Some(instance)) => guarded(|| {
+            with_engine(|e| result_envelope(e.resume_restored(&id, &instance, staging_freed_at_stop != 0)))
+        }),
+        _ => bad_argument(),
+    };
+    reply(&mut env, &out)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeRecheckRestoredTorrent(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: JString,
+    instance: JString,
+) -> jstring {
+    let out = match (read_str(&mut env, &id), read_str(&mut env, &instance)) {
+        (Some(id), Some(instance)) => guarded(|| with_engine(|e| result_envelope(e.recheck_restored(&id, &instance)))),
+        _ => bad_argument(),
+    };
+    reply(&mut env, &out)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_maglev_engine_NativeCore_nativeDelete(
     mut env: JNIEnv,
     _class: JClass,

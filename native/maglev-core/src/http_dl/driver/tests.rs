@@ -1923,8 +1923,48 @@ fn resume_during_the_first_link_check_takes_the_start_paused_hold_away() {
     let (rt, dir) = (rt(), tmp("resume_probing"));
     let d = manager(&rt, &dir, &[]);
     put(&d, "dl_probe", State::Resolving, |r| r.start_paused = true);
-    d.resume("dl_probe").unwrap();
+    assert!(d.resume("dl_probe").unwrap().started);
     assert_eq!(d.update("dl_probe", |r, _| r.start_paused), Some(false));
+    assert!(!d.resume("dl_probe").unwrap().started);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resume_reports_only_admission_and_keeps_storage_holds_retryable() {
+    let (rt, dir) = (rt(), tmp("resume_receipt"));
+    let d = manager(&rt, &dir, &[]);
+    put(&d, "dl_failed", State::Error(DlError::Permission), |_| {});
+    put(&d, "dl_waiting", State::NeedsLink, |r| r.resume_paused = true);
+    put(&d, "dl_finished", State::Finished, |_| {});
+    put(&d, "dl_choice", State::Paused(PauseReason::User), |r| {
+        r.existing = Some(crate::http_dl::existing::Existing {
+            kind: crate::http_dl::existing::Kind::Finished,
+            own: false,
+            checked: false,
+            size: None,
+            height: None,
+            duration_secs: None,
+            tracks: vec![],
+        });
+    });
+    for id in ["dl_failed", "dl_waiting", "dl_finished", "dl_choice"] {
+        let receipt = serde_json::to_value(d.resume(id).unwrap()).unwrap();
+        assert!(receipt.get("started").is_none(), "{id}");
+        assert_eq!(receipt["held"], false, "{id}");
+    }
+    assert_eq!(d.resume("dl_removed").unwrap_err().code, ErrorCode::NotFound);
+
+    *d.space_test.lock() = Some(Space { free: 3 * GIB, total: 64 * GIB });
+    put(&d, "dl_held", State::Paused(PauseReason::User), |r| r.size = Some(3 * GIB));
+    let receipt = serde_json::to_value(d.resume("dl_held").unwrap()).unwrap();
+    assert_eq!(receipt["held"], true);
+    assert!(receipt.get("started").is_none());
+
+    *d.space_test.lock() = Some(Space { free: 10 * GIB, total: 64 * GIB });
+    put(&d, "dl_paused", State::Paused(PauseReason::User), |_| {});
+    let receipt = serde_json::to_value(d.resume("dl_paused").unwrap()).unwrap();
+    assert_eq!(receipt["held"], false);
+    assert_eq!(receipt["started"], true);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -3239,4 +3279,54 @@ async fn a_download_that_ends_gives_its_slot_to_the_next_one_at_once() {
         assert_eq!(std::fs::read(dir.join(format!("f{i}.bin"))).unwrap(), vec![b'0' + i; 5000]);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn backup_page_proof_survives_restart_only_for_a_whole_page() {
+    let dir = std::env::temp_dir().join(format!("maglev-dl-backup-page-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+    let whole = d.add("https://cdn.test/one?token=signed", r#"{"paused":true,"page_url":"https://site.test/watch?v=42","from_read":true}"#).unwrap().id;
+    let cut = d.add("https://cdn.test/two", r#"{"paused":true,"page_url":"https://site.test/watch?v=42&token=privatevalue","from_read":true}"#).unwrap().id;
+    let private = d.add("https://cdn.test/three", r#"{"paused":true,"page_url":"https://site.test/watch?v=43","from_read":true,"private_tab":true}"#).unwrap().id;
+    let get = |id: &str| d.snapshots().into_iter().find(|row| row["id"].as_str() == Some(id)).unwrap();
+    assert_eq!(get(&whole)["backup_page_whole"], true);
+    assert_eq!(get(&whole)["backup_link_whole"], false);
+    assert_eq!(get(&cut)["backup_page_whole"], false);
+    assert_eq!(get(&cut)["backup_link_whole"], true);
+    assert_eq!(get(&private)["backup_page_whole"], false);
+
+    let saved = std::fs::read_to_string(dir.join(STORE_FILE)).unwrap();
+    assert!(!saved.contains("privatevalue"));
+    drop(d);
+    let restarted = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+    let get = |id: &str| restarted.snapshots().into_iter().find(|row| row["id"].as_str() == Some(id)).unwrap();
+    assert_eq!(get(&whole)["backup_page_whole"], true);
+    assert_eq!(get(&cut)["backup_page_whole"], false);
+    assert_eq!(get(&private)["backup_page_whole"], false);
+    assert_eq!(get(&whole)["page_url"], get(&cut)["page_url"]);
+
+    let records = parse_store(saved.as_bytes()).records;
+    let whole = records.iter().find(|r| r.id == whole).unwrap();
+    let cut = records.iter().find(|r| r.id == cut).unwrap();
+    assert_eq!(whole.page_url, cut.page_url);
+    assert!(persisted(whole).backup_page_whole);
+    assert!(!persisted(cut).backup_page_whole);
+
+    let legacy = parse_store(br#"{"downloads":[{"id":"dl_old","page_url":"https://site.test/watch?v=42","from_read":true}]}"#);
+    assert_eq!(legacy.records[0].page_url, whole.page_url);
+    assert!(!persisted(&legacy.records[0]).backup_page_whole);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn refreshing_a_page_never_promotes_unknown_backup_proof() {
+    let page = "https://site.test/watch?v=42";
+    let old = DlRecord { page_url: Some(page.into()), ..DlRecord::default() };
+    assert!(!keep_page_proof(&old, page));
+
+    let fresh = DlRecord { page_url: Some(page.into()), backup_page_whole: true, ..DlRecord::default() };
+    assert!(keep_page_proof(&fresh, page));
+    assert!(!keep_page_proof(&fresh, "https://site.test/watch?v=43"));
 }

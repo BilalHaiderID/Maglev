@@ -26,6 +26,8 @@ import type {
   EngineErrorCode,
   EngineResult,
   ResumeResult,
+  RestoredTorrentResumeResult,
+  DownloadResumeResult,
   ResumeAllResult,
   StartQueuedResult,
   StartQueuedRow,
@@ -40,7 +42,7 @@ import type {
   BoostStatus,
   HealthTag,
   ResolveFilesAction,
-  ExistingFiles,
+  TorrentAddResult,
   TorrentExport,
   TrackersAdded,
   GovernanceConfig,
@@ -78,6 +80,7 @@ import type {
   BackgroundRelease,
   UpdateCheck,
   VideoQueueRequest,
+  VideoQueueStartAllResult,
   LinkQueueRequest,
   SignInMode,
   SignInUse,
@@ -198,7 +201,7 @@ const USER_ACTION_METHODS: readonly string[] = [
   // Add flow (a paste, share, search or feed add, including the preflight lookups)
   'addTorrent', 'addDownload', 'resolveMetadata', 'probeUrl', 'probeStream',
   // Torrents
-  'pause', 'resume', 'resumeAnyway', 'recheck', 'pauseAll', 'resumeAll', 'startQueued', 'delete',
+  'pause', 'resume', 'resumeAnyway', 'recheck', 'resumeRestoredTorrent', 'recheckRestoredTorrent', 'pauseAll', 'resumeAll', 'startQueued', 'delete',
   'setIncludedFiles', 'setFilePriorities', 'removeFiles', 'resolveFiles', 'takeOverFiles', 'takeOverDownload', 'cancelTakeOver', 'setHealth', 'scanFileHealth',
   'reannounce', 'addTrackers', 'removeTracker', 'moveStorage',
   // Limits
@@ -604,7 +607,7 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public addTorrent(source: string, options: AddTorrentOptions = {}) {
     // The module forwards options to Rust as JSON, so they keep their snake_case keys.
     const wire = this.usingNative ? snakeizeKeys(options) : options;
-    return this.route<EngineResult<{ id: string; infoHash: string; repaired?: true; needsChoice?: 'files_foreign'; holdReason?: 'longer'; existing?: ExistingFiles }>>('addTorrent', source, wire);
+    return this.route<EngineResult<TorrentAddResult>>('addTorrent', source, wire);
   }
   public listTorrents() {
     return this.route<
@@ -625,6 +628,12 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   }
   public recheck(id: string): Promise<EngineResult> {
     return this.route('recheck', id);
+  }
+  public resumeRestoredTorrent(id: string, backupInstanceId: string): Promise<RestoredTorrentResumeResult> {
+    return this.route('resumeRestoredTorrent', id, backupInstanceId);
+  }
+  public recheckRestoredTorrent(id: string, backupInstanceId: string): Promise<EngineResult> {
+    return this.route('recheckRestoredTorrent', id, backupInstanceId);
   }
   public pauseAll(): Promise<EngineResult> {
     return this.route('pauseAll');
@@ -935,10 +944,10 @@ export class MaglevEngineBridge implements MaglevEngineApi {
     if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as EngineResult<{}>);
     return sim.videoQueueStop(id);
   }
-  public videoQueueStartAll(id: string): Promise<EngineResult<{ started: number }>> {
+  public videoQueueStartAll(id: string): Promise<VideoQueueStartAllResult> {
     if (NativeModule) return this.callNative('videoQueueStartAll', id);
     const sim = simulatorIfAllowed();
-    if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as EngineResult<{ started: number }>);
+    if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as VideoQueueStartAllResult);
     return sim.videoQueueStartAll(id);
   }
   // Sign-in for video sites. Like the other video-site calls they skip `route`; the simulator has no account to use.
@@ -1086,10 +1095,10 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public pauseDownload(id: string): Promise<EngineResult> {
     return this.route('pauseDownload', id);
   }
-  public resumeDownload(id: string): Promise<ResumeResult> {
+  public resumeDownload(id: string): Promise<DownloadResumeResult> {
     return this.route('resumeDownload', id);
   }
-  public resumeDownloadAnyway(id: string): Promise<ResumeResult> {
+  public resumeDownloadAnyway(id: string): Promise<DownloadResumeResult> {
     return this.route('resumeDownloadAnyway', id);
   }
   public resolveExistingDownload(id: string, action: ExistingAnswer): Promise<EngineResult> {

@@ -881,7 +881,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     const queueCode = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/PlaylistQueue.kt');
     check('direct and queued photos carry their identity', gridSrc.includes('origin: postId(itemTiles[0])') &&
       /addDownload\(photo.url,.*"origin" to BatchRules.mark\(qid, eid\)/.test(queueCode));
-    check('interrupted post adds require their own exact mark', queueCode.includes('BatchRules.recoveredAdd(list, qid, eid, batch)'));
+    check('interrupted post adds require their own exact mark', queueCode.includes('BatchRules.recoveredAdd(list, qid, eid, batch || backupRestore(q))'));
     const request = DO.postPickKey('photo', two);
     const replacement = {...six.photos[0], mediaId:'new-original'};
     for (const photos of [[replacement, ...six.photos.slice(1)], [...six.photos, {...replacement, position:7}]]) {
@@ -1055,7 +1055,15 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
       pq.includes('isPhoto(q, e) && eid.startsWith("photo-")'));
     check('kotlin queue: compare the resolved item before adding a photo or video', /!batch && \(isPhoto\(q, e\)[\s\S]{0,500}matchesPostEntry\(eid, position, photo, identity\)[\s\S]{0,250}VIDEO_UNAVAILABLE[\s\S]{0,150}return[\s\S]{0,100}addPhoto\(c/.test(pq));
     check('kotlin queue: photo entries read the post without the place, then add the photo at the entry\'s place as a plain file', pq.includes('"photo")') && /isPhoto\(q, e\)\) VideoHosts\.postLink\(url\)/.test(pq) && /fun isPhoto\(q: JSONObject, e: JSONObject\): Boolean = q\.optString\("quality"\) == "photo" \|\| e\.optString\("kind"\) == "photo"/.test(pq) && /\(e\["kind"\] as\? String\)\?\.takeIf \{ it == "photo" \|\| it == "video" \}\?\.let \{ entry\.put\("kind", it\) \}/.test(pq) && /fun addPhoto[\s\S]{0,600}photoPosition\(url\) \?: 1[\s\S]{0,300}it\.position == position/.test(pq) && /internal val addLock: Any get\(\) = VideoWork\.lock/.test(pq) && /synchronized\(addLock\)[\s\S]{0,200}"running"\) return[\s\S]{0,200}EngineHost\.addDownload\(photo\.url/.test(pq));
-    check('kotlin queue: a restored queue is saved paused, its adds read the flag under the lock, and Start all clears it then resumes the added downloads', /spec\["paused"\] == true\) q\.put\("paused", true\)/.test(pq) && /private fun holdOf\(q: JSONObject\)[^\n]*optBoolean\("paused", false\)/.test(pq) && /holdOf\(fresh\)/.test(pq) && /fun startAll[\s\S]{0,500}q\.remove\("paused"\)[\s\S]{0,900}EngineHost\.resumeDownload\(d\)/.test(pq) && /videoQueueStartAll[\s\S]{0,200}PlaylistQueue\.startAll/.test(read('modules/maglev-engine/android/src/main/java/com/maglev/engine/MaglevEngineModule.kt')));
+    check('kotlin queue: restored adds use the current hold and skip refresh, and Start all releases only the queue’s own downloads',
+      /spec\["paused"\] == true\) q\.put\("paused", true\)/.test(pq) &&
+      /private fun holdOf\(q: JSONObject\)[^\n]*optBoolean\("paused", false\)/.test(pq) &&
+      /val add = extra \+ mediaAddOptions\(fresh\)/.test(pq) &&
+      /playlistExtra\(q, e\) \+ mediaAddOptions\(fresh\)/.test(pq) &&
+      /holdOf\(q\) \+ \("skipWaitingLinkRefresh" to true\)/.test(pq) &&
+      /q\.remove\("paused"\)[\s\S]{0,160}q\.put\("backupReleased", true\)/.test(pq) &&
+      /resumeOwnedDownload\(id, origin, snapshot\(\), EngineHost::resumeDownload\)/.test(pq) &&
+      /videoQueueStartAll[\s\S]{0,200}PlaylistQueue\.startAll/.test(read('modules/maglev-engine/android/src/main/java/com/maglev/engine/MaglevEngineModule.kt')));
     const flow = read(`${KT}share/QuickVideoFlow.kt`);
     check('background and card: mixed positions are independent of first video formats',
       flow.includes('private fun isMixed(): Boolean = video?.info?.mixed == true') && !flow.includes('mixed == true && hasVideo()') &&
@@ -2156,14 +2164,14 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     // A refusal as a failed download's link once tried that download again outside the lock: a queue added to wait for
     // Start all started it, and a Stop Maglev tapped meanwhile was passed by.
     const retakeSrc = fnBody(queueSrc, 'private fun retakeFailed(');
-    check('queue: the retry of a failed download found again runs under the lock on the queue as it is now, waits when Stop Maglev holds the queue, and waits for Start all in a queue added to wait',
-      /synchronized\(addLock\) \{\s*val fresh = VideoWork\.load\(c, qid\) \?: return\s*if \(fresh\.optString\("state"\) != "running"\) return/.test(retakeSrc) &&
+    check('queue: the retry of a failed download found again runs under the lock on the queue as it is now, waits when Stop Maglev holds the queue, and waits for Start all in a regular queue added to wait',
+      /synchronized\(addLock\) \{\s*val fresh = VideoWork\.load\(c, qid\) \?: return\s*if \(fresh\.optString\("state"\) != "running" \|\| backupRestore\(fresh\)\) return/.test(retakeSrc) &&
       /EngineHost\.videoAddHeld\(c, qid\) -> update\(c, qid, eid\) \{ _, y -> y\.put\("result", "waiting"\)/.test(retakeSrc) &&
       /fresh\.optBoolean\("paused", false\) -> update\([^\n]*\n[^\n]*put\("preexisting", true\)\.put\("retake", true\)/.test(retakeSrc) &&
       // The held and paused branches come first, so neither reaches the retry.
       retakeSrc.indexOf('videoAddHeld') < retakeSrc.indexOf('retryDownload') && retakeSrc.indexOf('"paused"') < retakeSrc.indexOf('retryDownload') &&
-      /retake -> EngineHost\.retryDownload\(d\)/.test(fnBody(queueSrc, 'fun startAll(')) &&
-      /e\.optBoolean\("retake", false\)/.test(queueSrc));
+      /target\.retake -> EngineHost\.retryDownload\(id\)/.test(fnBody(queueSrc, 'fun startAll(')) &&
+      /e\.optBoolean\("retake"\)/.test(queueSrc));
     // ...and its results header counts only what the queue added, with what was already in Maglev said apart.
     const PLc = (await import('../utils/videoPlaylist.ts'));
     const Sc = (await import('../constants/copy.ts')).PLAYLIST_COPY.summary;

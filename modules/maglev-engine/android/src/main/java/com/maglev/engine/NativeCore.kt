@@ -107,6 +107,8 @@ object NativeCore {
     @JvmStatic external fun nativeSetRetrying(idsJson: String): String
     /** [user]: the Recheck the user tapped (it answers missing files); false for Maglev's own check. */
     @JvmStatic external fun nativeRecheck(id: String, user: Boolean): String
+    @JvmStatic external fun nativeResumeRestoredTorrent(id: String, instance: String, stagingFreedAtStop: Boolean): String
+    @JvmStatic external fun nativeRecheckRestoredTorrent(id: String, instance: String): String
     @JvmStatic external fun nativeDelete(id: String, deleteFiles: Boolean): String
     @JvmStatic external fun nativeSetIncludedFiles(id: String, indicesJson: String): String
     @JvmStatic external fun nativeSetFilePriorities(id: String, json: String): String

@@ -479,6 +479,12 @@ class MaglevEngineModule : Module() {
         AsyncFunction("recheck") { id: String, promise: Promise ->
             io(promise) { EngineHost.recheckTorrent(id) }
         }
+        AsyncFunction("resumeRestoredTorrent") { id: String, instance: String, promise: Promise ->
+            engine(promise) { EngineHost.resumeRestoredTorrent(id, instance) }
+        }
+        AsyncFunction("recheckRestoredTorrent") { id: String, instance: String, promise: Promise ->
+            io(promise) { EngineHost.recheckRestoredTorrent(id, instance) }
+        }
         AsyncFunction("pauseAll") { promise: Promise ->
             // Counted on this thread: queued on the engine thread it would wait behind a Start all that is still going.
             EngineHost.pauseAllRequested()

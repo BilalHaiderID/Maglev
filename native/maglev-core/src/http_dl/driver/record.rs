@@ -103,6 +103,8 @@ pub struct DlRecord {
     /// whole; on disk a secret-looking query is cut off (`persisted`). Records from before this field load as None.
     #[serde(default)]
     pub page_url: Option<String>,
+    /// Evidence that the page supplied at add is still whole. Older records cannot establish this.
+    pub backup_page_whole: bool,
     /// Started from a video-site read, so the app may read `page_url` again for a fresh link on any site, not only a
     /// listed one. Downloads the browser found, plain links and records from before this field are false.
     #[serde(default)]
@@ -287,6 +289,7 @@ impl Default for DlRecord {
             allow_lan: false,
             lan_pinned: Vec::new(),
             page_url: None,
+            backup_page_whole: false,
             from_read: false,
             photo_suffix: false,
             origin: None,

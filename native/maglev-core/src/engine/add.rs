@@ -27,7 +27,7 @@ impl AdmissionGuard {
         Self { admitting: engine.admitting.clone(), id: id.to_owned() }
     }
 
-    fn is_removing(engine: &MaglevEngine, id: &str) -> bool {
+    pub(super) fn is_removing(engine: &MaglevEngine, id: &str) -> bool {
         engine.admitting.lock().get(id) == Some(&Self::REMOVING)
     }
 }
@@ -707,10 +707,16 @@ impl MaglevEngine {
         if opts.repair_info_hash.is_some() && (!check_debrid || !matches!(src, Source::File(_))) {
             return Err(stale_repair());
         }
+        if opts.restore_from_backup
+            && (!check_debrid || !opts.paused || !matches!(src, Source::Magnet(_)))
+        {
+            return Err(EngineError::new(ErrorCode::InvalidState, "Couldn't restore this torrent."));
+        }
         let now = now_secs();
         let ticket = opts.host_ticket.clone();
 
         let initial_meta = |pending: Option<PendingAdd>| TorrentMeta {
+            backup_actions_armed: true,
             private_discovery: matches!(&src, Source::Magnet(m) if m.discovery != Discovery::Normal),
             host_ticket: opts.host_ticket.clone(),
             // A magnet starts its metadata lookup now.
@@ -736,7 +742,7 @@ impl MaglevEngine {
                     return Err(EngineError::duplicate(id));
                 }
                 if self.is_known(&id, hash) {
-                    if m.discovery != Discovery::Normal {
+                    if opts.restore_from_backup || m.discovery != Discovery::Normal {
                         return Err(EngineError::duplicate(id));
                     }
                     let merged = self.merge_duplicate_trackers(&id, &m.trackers);
@@ -754,7 +760,8 @@ impl MaglevEngine {
                     category: opts.category.clone(),
                     sort_folders: (opts.sort == Some(true))
                         .then(|| self.config.lock().sort_by_type.folders.clone()),
-                    folder_exact: false,
+                    folder_exact: opts.restore_from_backup && opts.restore_folder_exact
+                        && opts.output_folder.as_deref().is_some_and(|folder| !folder.trim().is_empty()),
                     keep_missing_files: opts.keep_missing_files,
                     foreign_left: Vec::new(),
                     total_bytes: 0,
@@ -762,6 +769,7 @@ impl MaglevEngine {
                 let claim = self.claim_fresh(&id, initial_meta(Some(pending.clone())))
                     .ok_or_else(|| EngineError::duplicate(id.clone()))?;
                 self.save_fresh_ticket(&id, ticket.as_deref())?;
+                let backup_instance_id = self.meta.lock().get(&id).and_then(|row| row.backup_instance_id.clone());
                 if opts.down_limit_bps.is_some() || opts.up_limit_bps.is_some() {
                     self.remember_limits(
                         &id,
@@ -776,6 +784,7 @@ impl MaglevEngine {
                     repaired: false,
                     info_hash: id.clone(),
                     id,
+                    backup_instance_id,
                     needs_choice: None,
                     hold_reason: None,
                     existing: None,
@@ -808,6 +817,7 @@ impl MaglevEngine {
                         repaired: true,
                         info_hash: id.clone(),
                         id,
+                        backup_instance_id: None,
                         needs_choice: None,
                         hold_reason: None,
                         existing: None,
@@ -837,6 +847,7 @@ impl MaglevEngine {
                 let claim = self.claim_fresh(&id, meta)
                     .ok_or_else(|| EngineError::duplicate(id.clone()))?;
                 self.save_fresh_ticket(&id, ticket.as_deref())?;
+                let backup_instance_id = self.meta.lock().get(&id).and_then(|row| row.backup_instance_id.clone());
                 let owner = self.clone();
                 let install = async move { owner.install_fresh(claim, resolved, opts).await };
                 // Only resolution has a deadline. Once local publication starts, Android
@@ -853,6 +864,7 @@ impl MaglevEngine {
                     repaired: false,
                     info_hash: id.clone(),
                     id,
+                    backup_instance_id,
                     needs_choice: held.then(|| HEALTH_FILES_FOREIGN.to_string()),
                     hold_reason,
                     existing,
@@ -1081,6 +1093,8 @@ impl MaglevEngine {
                 host_ticket: None,
                 host_pause_epoch: None,
                 repair_info_hash: None,
+                restore_from_backup: false,
+                restore_folder_exact: false,
                 only_files: pending.only_files.clone(),
                 paused: false,
                 output_folder: pending.output_folder.clone(),
