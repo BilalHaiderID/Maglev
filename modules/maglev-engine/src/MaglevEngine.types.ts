@@ -2109,6 +2109,8 @@ export interface UpdateCheck {
 }
 export interface UpdateNetwork {
   connected: boolean;
+  /** True for Wi-Fi or Ethernet, independent of whether the link is metered. */
+  wifiOrEthernet: boolean;
   metered: boolean;
   vpn: boolean;
 }
