@@ -29,7 +29,7 @@ use reqwest::header::{
 };
 use reqwest::redirect;
 
-use super::client::{Client, Proto};
+use super::client::{self, Client, Proto};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::runtime::Handle;
@@ -1898,6 +1898,9 @@ fn build_one(proxy: Option<&str>, scope: LanScope, loopback_direct: bool, proto:
         .redirect(policy)
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(45))
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(60))
+        .http2_adaptive_window(true)
         // Every connection, redirects included, goes through the address check. A proxy resolves names itself.
         .dns_resolver(Arc::new(GuardedResolver { scope }))
         .user_agent(USER_AGENT_DEFAULT);
@@ -1994,8 +1997,8 @@ pub struct Downloads {
     inner: Mutex<Inner>,
     blocked: Mutex<Vec<String>>,
     proxy: Mutex<Option<String>>,
-    /// One client per proxy and local-network scope (a handful at most).
-    clients: Mutex<HashMap<(Option<String>, LanScope), Client>>,
+    /// Clients keyed by proxy, local-network scope and loopback policy.
+    clients: Mutex<client::RecentCache<(Option<String>, LanScope, bool), Client>>,
     /// Links that aren't downloads yet whose server was too busy to say who wants a sign-in, and until when it is left
     /// alone. In memory only: a link can hold a secret.
     busy_links: Mutex<HashMap<String, Instant>>,

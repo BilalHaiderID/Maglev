@@ -16,6 +16,7 @@
 //! `Request::try_clone`, `Response::{status, headers}`; ALPN `h2` + `http/1.1` with the `http2` feature.
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
@@ -43,8 +44,38 @@ impl Proto {
 
 type Build = Arc<dyn Fn(Proto) -> Result<reqwest::Client, String> + Send + Sync>;
 
-/// Hosts remembered at most; past this the memory starts again (every host then starts on HTTP/1.1 again).
+/// Hosts remembered at most; least recently used entries are evicted individually.
 const MEMO_MAX: usize = 256;
+
+/// A small bounded cache that keeps recently used connection pools and protocol choices warm.
+pub(super) struct RecentCache<K, V> {
+    entries: HashMap<K, (V, u64)>,
+    clock: u64,
+}
+
+impl<K, V> Default for RecentCache<K, V> {
+    fn default() -> Self { Self { entries: HashMap::new(), clock: 0 } }
+}
+
+impl<K: Eq + Hash + Clone, V> RecentCache<K, V> {
+    pub(super) fn get(&mut self, key: &K) -> Option<&V> {
+        let (value, used) = self.entries.get_mut(key)?;
+        self.clock = self.clock.saturating_add(1);
+        *used = self.clock;
+        Some(value)
+    }
+
+    pub(super) fn insert(&mut self, key: K, value: V, limit: usize) {
+        if limit == 0 { return; }
+        if !self.entries.contains_key(&key) && self.entries.len() >= limit {
+            if let Some(oldest) = self.entries.iter().min_by_key(|(_, (_, used))| *used).map(|(key, _)| key.clone()) {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.clock = self.clock.saturating_add(1);
+        self.entries.insert(key, (value, self.clock));
+    }
+}
 
 /// The download client. Cheap to clone; clones share connections and the protocol memory.
 #[derive(Clone)]
@@ -58,7 +89,7 @@ struct Inner {
     h2: OnceLock<Option<reqwest::Client>>,
     /// `None` for a plain client (tests): no fallback, everything over `h1`.
     build: Option<Build>,
-    memo: Arc<Mutex<HashMap<String, Proto>>>,
+    memo: Arc<Mutex<RecentCache<String, Proto>>>,
     /// Tests only: also try the other client over plain http, where both speak HTTP/1.1.
     any_scheme: bool,
 }
@@ -96,7 +127,7 @@ impl Client {
         Client::build_with(Arc::new(build), Arc::default(), true)
     }
 
-    fn build_with(build: Build, memo: Arc<Mutex<HashMap<String, Proto>>>, any_scheme: bool) -> Result<Client, String> {
+    fn build_with(build: Build, memo: Arc<Mutex<RecentCache<String, Proto>>>, any_scheme: bool) -> Result<Client, String> {
         let h1 = build(Proto::H1)?;
         Ok(Client { inner: Arc::new(Inner { h1, h2: OnceLock::new(), build: Some(build), memo, any_scheme }) })
     }
@@ -108,6 +139,11 @@ impl Client {
             Some(b) => Client::build_with(b.clone(), self.inner.memo.clone(), self.inner.any_scheme),
             None => Ok(self.clone()),
         }
+    }
+
+    /// Whether two handles share the same connection pools.
+    pub(crate) fn shares_pool(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
     }
 
     /// A request to send with `execute` (or `redirect::send_following`).
@@ -169,10 +205,7 @@ impl Client {
             Ok(r) if !refused(&r) => {
                 info!("{} refused {:?} ({}); {:?} answered {}", host_key(&url), first, status, other, r.status().as_u16());
                 let mut memo = self.inner.memo.lock();
-                if memo.len() >= MEMO_MAX {
-                    memo.clear();
-                }
-                memo.insert(host_key(&url), other);
+                memo.insert(host_key(&url), other, MEMO_MAX);
                 Ok(r)
             }
             _ => Ok(resp),
@@ -202,5 +235,39 @@ pub(crate) fn refused_by(status: u16, h: &reqwest::header::HeaderMap) -> bool {
                 && text(h.get(CONTENT_TYPE)).contains("text/html")
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::{host_key, Client, Proto, RecentCache, MEMO_MAX};
+    use reqwest::Url;
+
+    #[test]
+    fn protocol_memory_retains_recent_hosts_at_capacity() {
+        let client = Client::new();
+        let host = |i| Url::parse(&format!("https://host{i}.example/")).unwrap();
+        for i in 0..MEMO_MAX {
+            client.inner.memo.lock().insert(host_key(&host(i)), Proto::H2, MEMO_MAX);
+        }
+        assert_eq!(client.first_proto(&host(0)), Proto::H2);
+        client.inner.memo.lock().insert(host_key(&host(MEMO_MAX)), Proto::H2, MEMO_MAX);
+        assert_eq!(client.first_proto(&host(0)), Proto::H2);
+        assert_eq!(client.first_proto(&host(1)), Proto::H1);
+        assert_eq!(client.first_proto(&host(2)), Proto::H2);
+    }
+
+    #[test]
+    fn bounded_cache_keeps_recent_entries_and_replaces_existing_keys() {
+        let mut cache = RecentCache::default();
+        cache.insert(1, "one", 2);
+        cache.insert(2, "two", 2);
+        assert_eq!(cache.get(&1), Some(&"one"));
+        cache.insert(3, "three", 2);
+        assert_eq!(cache.get(&2), None);
+        assert_eq!(cache.get(&1), Some(&"one"));
+        cache.insert(1, "updated", 2);
+        assert_eq!(cache.get(&1), Some(&"updated"));
+        assert_eq!(cache.get(&3), Some(&"three"));
     }
 }

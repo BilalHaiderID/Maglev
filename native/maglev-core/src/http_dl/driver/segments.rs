@@ -3140,7 +3140,7 @@ mod tests {
         // The name leads to the test server.
         let here = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let client = librqbit::maglev_tls::client_builder().no_proxy().resolve(host, here).build().unwrap();
-        d.clients.lock().insert((None, LanScope::for_host(host, false, &[])), Client::plain(client));
+        d.clients.lock().insert((None, LanScope::for_host(host, false, &[]), true), Client::plain(client), 16);
         d.add(&format!("http://{host}:{port}/videoplayback"), r#"{"segments":4,"name":"big.bin"}"#).unwrap();
         wait_for(&d, "finished").await;
         assert_eq!(std::fs::read(dir.join("big.bin")).unwrap(), *data);
