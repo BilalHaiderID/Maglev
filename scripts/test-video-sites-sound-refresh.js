@@ -16,7 +16,7 @@ const callbacks = [
   between('const download = async (queued = false)', '// The check a tap waited'),
   'function render() {',
   between('const info = useMemo(', 'const spotlight ='),
-  between('const displayed = useMemo(', '// Two tiles a row'),
+  between('const selectedTier = ', '// Two tiles a row'),
   between('const audioRow = displayed.find', "// A photo's size"),
   'Object.assign(globalThis, { info, activeMode, itemMode, picked, qualityPick, track, audioSave, audioFormat, durationSec });',
   between('// The check a tap waited', '// ---------- Waiting for a tap'),
@@ -30,13 +30,13 @@ const sound = (id, language, rank, stream = false) => ({
 });
 const picture = { ...sound('picture', null, null), height: 720, vcodec: 'avc1.4d401f', acodec: 'none', ext: 'mp4', url: 'https://media.test/v.mp4' };
 
-async function run(modules, { before, after, chosen = null, queued = false, running = false, mode = 'audio', review = true, expected, notice }) {
+async function run(modules, { before, after, tier = null, chosen = null, queued = false, running = false, mode = 'audio', review = true, expected, notice }) {
   const noop = () => {}, ref = current => ({ current });
   const saves = [], probes = [];
   let finish, message, reads = 0;
   const ctx = {
     ...modules, C: modules.OPTIONS_COPY, ...Object.fromEntries([...code.matchAll(/\bset[A-Z]\w+/g)].map(([name]) => [name, noop])),
-    raw: { formats: before }, mode, modeTouched: true, support: null, tier: null, trackKey: chosen, pickKey: null,
+    raw: { formats: before }, mode, modeTouched: true, support: null, tier, trackKey: chosen, pickKey: null,
     mp3Pick: null, formatPick: null, rungPick: null, videoPrefs: { audioFormat: 'best', audioQuality: 'best', soundLanguage: 'original' },
     requestedPost: ref(''), requestedTrack: ref(null), previousTiles: ref([]), itemTiles: [], needsLanguage: false, subsOn: false,
     useCallback: f => f, useEffect: f => f(), useMemo: f => f(), setTimeout: noop, cancelRead: noop, dropLimit: noop,
@@ -129,6 +129,10 @@ async function checkSoundRefresh() {
     ['unnamed sound at another bitrate', { before: [unknown], after: [{ ...unknown, abr: 48 }], notice: /quality you picked has changed/ }],
     ['same language switches from video to audio', { before: [german, picture], after: [renewed], mode: 'video', chosen: 'de' }],
     ['same language different region', { before: [{ ...plain, language: 'pt-BR' }], after: [{ ...plain, language: 'pt-PT' }], notice: /Portuguese \(Portugal\)/ }],
+    ['joined video keeps the picked intermediate bitrate after refresh', {
+      before: [{ ...plain, abr: 96, url: plain.url + '?old' }, { ...plain, abr: 48 }, plain, picture], after: [plain, { ...plain, abr: 48 }, picture, { ...plain, abr: 96, url: plain.url + '?fresh' }],
+      expected: { ...plain, url: plain.url + '?fresh' }, mode: 'video', tier: 'kbps-96', review: false,
+    }],
     ['joined video preserves explicit sound', { before: [german, plain, picture], after: [plain, picture, renewed], expected: renewed, mode: 'video', chosen: 'de', review: false }],
     ['combined video changes language', { before: [combined], after: [{ ...combined, language: 'en' }], mode: 'video' }],
   );
