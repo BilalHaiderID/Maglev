@@ -16,6 +16,7 @@ import {
   isBlank,
   nextGroupColor,
   pickerGroups,
+  startPageOnly,
   switcherOrder,
   type SwitcherEntry,
   type Tab,
@@ -48,7 +49,7 @@ export interface TabSwitcherProps {
   onClose: (id: string) => void;
   /** A new tab, in `groupId` when given ("+" on a group page). */
   onNewTab: (groupId?: string, replacement?: Tab) => void;
-  onCloseAll: (section: Section, onUndo: () => void) => Tab | undefined;
+  onCloseAll: (section: Section, onUndo: () => void) => void;
   /** Live document ids are tied to this render's tab records, never restored by address. */
   previewDocuments?: ReadonlyMap<Tab, string>;
   /** Leaves the switcher without choosing. */
@@ -102,10 +103,9 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
   const columns = library ? 1 : grid.columns;
   const recent = library && prefs.saveHistory && !prefs.privateBrowsing ? groups.recent ?? [] : [];
   const closed = shownEntries(recent.map(({ group, tabs }) => ({ kind: 'group', group, tabs })), section, query);
-  // The browser keeps one blank tab to return to. It is not a search result of the close operation.
-  const [replacement, setReplacement] = useState<Tab>();
-  const openCount = state.tabs.length === 1 && state.tabs[0] === replacement ? 0 : state.tabs.length;
-  const newLooseTab = () => onNewTab(undefined, openCount ? undefined : replacement);
+  const replacement = startPageOnly(state);
+  const openCount = replacement ? 0 : state.tabs.length;
+  const newLooseTab = () => onNewTab(undefined, replacement);
   const open = openCount ? shownEntries(entries, section, query) : [];
   const results = [...open, ...closed];
   const groupCount = entries.filter(e => e.kind === 'group').length;
@@ -499,11 +499,10 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
           <ListRow icon="trash" title={closeLabel} destructive onPress={() => {
             setMenu(null);
             haptic('warn');
-            setReplacement(onCloseAll(section, () => {
+            onCloseAll(section, () => {
               setSection(section);
               setQuery(query);
-              setReplacement(undefined);
-            }));
+            });
             setQuery('');
           }} />
         </> : <>

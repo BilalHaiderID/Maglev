@@ -85,7 +85,7 @@ Paths are shortened: `KT/` is `modules/maglev-engine/android/src/main/java/com/m
 | Settings search | `app/(tabs)/settings.tsx` | `utils/settingsIndex.ts`, `components/settings/settingsFocus.tsx` | No named states. | none | `test-settings-search`, `test-settings-focus`, `test-settings-coverage`; `settings-screens.yaml` |
 | What's new after an update | none (`components/HighlightSheet.tsx` in `app/_layout.tsx`), `app/settings/whats-new.tsx` | `utils/highlights.ts`, `constants/highlights.ts` | No named states. Shown once per version, only on a plain launch. | none | `test-highlights`, `test-whats-new-layout`, `test-release-notes` |
 | About, tips, bug report, logs, voluntary star ticket | `app/settings/about.tsx`, `app/settings/tips.tsx`, `app/settings/licenses.tsx` | `utils/crashLog.ts`, `utils/star.ts`, `components/tips/tipsLogic.ts` | Legacy star preferences suppress support reminders. | none | `test-about-extras`, `test-crash-safety`, `test-debug-log`, `test-star-prompt`; `tips-deck.yaml` |
-| Optional reminders | `app/settings/notifications.tsx` | `components/NewsSync.tsx`, `utils/news.ts`, `NewsPolicy.kt`, `NewsStore.kt`, `news.rs` | Off by default. Two consecutive refusals lock reminders for this install. | [news-reminders](../specs/news-reminders/) | `test-star-prompt`, Kotlin policy and Rust receipt tests |
+| Optional reminders | `app/settings/notifications.tsx` | `components/NewsSync.tsx`, `utils/news.ts`, `NewsPolicy.kt`, `NewsStore.kt`, `news.rs` | On by default for a new reminder store; saved choices remain unchanged. Two consecutive refusals lock reminders for this install. | [news-reminders](../specs/news-reminders/) | `test-star-prompt`, Kotlin policy and Rust receipt tests |
 
 46 rows. Twenty-two have a model.
 

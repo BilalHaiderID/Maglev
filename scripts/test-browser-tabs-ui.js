@@ -18,6 +18,11 @@ const store = read('utils/browser/tabStore.ts');
 const shared = read('utils/browser/tabData.ts');
 const opener = read('utils/browser/openBrowser.ts');
 const sw = read('components/browser/TabSwitcher.tsx');
+check('link grouping goes directly from LinkMenu to the tab store without a setup sheet',
+  scr.includes('const openLinkInGroup = useCallback(') && scr.includes('tabs.openInGroup(activeIdRef.current, url)') &&
+  scr.includes('? openLinkInGroup : undefined') && !scr.includes('<GroupSheet'));
+check('the group strip uses the same plain plus as the group page',
+  read('components/browser/GroupStrip.tsx').includes('icon="plus" color={colors.textFaint} accessibilityLabel={G.newTabInLabel(group.name)}'));
 const preview = read('components/browser/TabPreviewCard.tsx');
 const menu = read('components/browser/LinkMenu.tsx');
 const card = read('components/browser/PopupCard.tsx');
@@ -70,7 +75,7 @@ check('per-tab state is keyed by tab id (page, found, dismissed, blocked)', /new
 check('a tab that sleeps or closes loses its page state', /!live\.has\(id\)\) tabData\.delete\(id\)/.test(scr));
 
 console.log('tab state and saving');
-check('first open restores through loadTabs and restoreTabs, else one blank tab', /deps\.load\(\)/.test(store) && /restoreTabs\(/.test(store) && /createTabsState\(/.test(store) && /load: loadTabs/.test(hook));
+check('first open restores through loadTabs and restoreTabs, else the empty start page', /deps\.load\(\)/.test(store) && /restoreTabs\(/.test(store) && /emptyBrowser\(/.test(store) && /load: loadTabs/.test(hook));
 check('state is module-level and read with useSyncExternalStore', /let state: TabsState \| null/.test(store) && /export const tabStore = createTabStore\(\)/.test(store) && /useSyncExternalStore\(tabStore\.subscribe/.test(hook));
 check('the hook holds no per-instance tab state', !/useState|useRef/.test(hook));
 check('page changes are saved with scheduleSave, group changes at once', /deps\.scheduleSave\(rows, activeId, groups\)/.test(store) && /scheduleSave: scheduleSaveTabs/.test(hook) && /deps\.saveNow\(rows, activeId, groups\)/.test(store) && /saveNow: .*saveTabsNow/.test(hook));

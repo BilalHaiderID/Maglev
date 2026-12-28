@@ -389,7 +389,7 @@ globalThis.__fake = { Platform: { OS: 'android' }, native };
     check('missing native setter never reports success', await b.setNewsEnabled(false).then(() => false, () => true));
     const { MaglevMockEngine } = await import('../modules/maglev-engine/src/MaglevMockEngine.ts');
     const mock = new MaglevMockEngine();
-    check('mock needs explicit opt-in', !(await mock.newsState()).enabled && (await mock.setNewsEnabled(true)).enabled && !(await mock.setNewsEnabled(false)).enabled);
+    check('mock starts enabled and preserves an explicit opt-out', (await mock.newsState()).enabled && !(await mock.setNewsEnabled(false)).enabled && !(await mock.newsState()).enabled && (await mock.setNewsEnabled(true)).enabled);
   }
 
   // Reminder reads and passive storage probes must both leave a stopped engine alone.
