@@ -45,6 +45,13 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     /if \(share && cached\?\.holder == holder && cached\.url == clean\)[\s\S]*?sharedPlaylist = null[\s\S]*?cached\.at in 0 until 60_000L/.test(playlistSites) &&
     /const readId = handoff \?\? newReadId\(\)/.test(playlistPicker));
 
+  const playlistQueue = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/PlaylistQueue.kt');
+  check('only a definite same-site account retry can prefer a live queue grant',
+    /knownSite == SignInSites\.siteOf\(x\.optString\("url"\)\)/.test(playlistQueue) &&
+    /accountRetrySite = e\.optString\("accountRetrySite"\)/.test(playlistQueue) &&
+    /retrySite == linkSite[\s\S]*?Need\.Grant\(read\.queueId, grantOnly = true\)/.test(playlistSites) &&
+    /e\.code != SignInCodes\.NEEDS_LOGIN \|\| SignInGrants\.allows\(context, retrySite, need\)/.test(playlistSites));
+
   const V = await import('../utils/videoSites.ts');
   const { defaultVideoOption } = V;
 

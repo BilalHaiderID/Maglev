@@ -571,6 +571,7 @@ object PlaylistQueue {
                 if (again.isEmpty()) return@synchronized false
                 for (x in again) {
                     x.put("result", "waiting")
+                    x.remove("accountRetrySite")
                     x.remove("code"); x.remove("site"); x.remove("source")
                 }
                 if (list.none { it.optString("result") == "listStopped" }) {
@@ -1023,6 +1024,12 @@ object PlaylistQueue {
                     val listStoppedForAccount = if (q.optBoolean("batch")) sites?.optString(BatchRules.siteOf(x.optString("url"))) == SIGN_MISSING else stoppedForAccount
                     if ((r == "failed" && x.optString("code") in NEEDS_ACCOUNT) || (r == "listStopped" && listStoppedForAccount)) {
                         x.put("result", "waiting")
+                        val knownSite = x.optString("site")
+                        // Only a refused entry on its own site can skip the anonymous attempt.
+                        if (r == "failed" && x.optString("code") in setOf(VideoSites.NEEDS_LOGIN, SIGN_MISSING) &&
+                            knownSite.isNotEmpty() && knownSite == SignInSites.siteOf(x.optString("url"))
+                        ) x.put("accountRetrySite", knownSite)
+                        else x.remove("accountRetrySite")
                         x.remove("code"); x.remove("site"); x.remove("source")
                     }
                 }
@@ -1826,7 +1833,7 @@ object PlaylistQueue {
             // A photo reads its post without the place, so the read cache answers every photo of one post after the first.
             val readUrl = if (isPhoto(q, e)) VideoHosts.postLink(url) else url
             VideoSites.read(c, readUrl, holder, failedCopy, null, q.optString("signIn", VideoSites.SIGN_IN_AUTO), qid,
-                privateRead = q.optBoolean("noSite"))
+                privateRead = q.optBoolean("noSite"), accountRetrySite = e.optString("accountRetrySite").ifEmpty { null })
         } catch (x: VideoSites.VideoSitesException) {
             // The probe sends a link that names a file here only when that file is JSON or a script ([ReaderSites.afterCheck]).
             // Before the page was really read, that isn't saved as the media: the entry fails and Try again asks once more.

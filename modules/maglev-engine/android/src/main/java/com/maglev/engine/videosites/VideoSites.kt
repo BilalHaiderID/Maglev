@@ -618,6 +618,7 @@ object VideoSites {
         val fresh: Boolean = false,
         val postGeneration: String = SignInGrants.postGeneration(),
         val inheritedAccount: Need.Handoff? = null,
+        val accountRetrySite: String? = null,
     ) {
         val holders = HashSet<String>()
         // Consent belongs to one holder, even if other callers joined the same read.
@@ -839,6 +840,7 @@ object VideoSites {
     fun read(
         context: Context, url: String, holder: String = newHolder(), fresh: Boolean = false, takeOver: String? = null,
         signIn: String? = null, queueId: String? = null, privateRead: Boolean = false, retainForOptions: Boolean = false, accountGeneration: String? = null,
+        accountRetrySite: String? = null,
     ): Answer {
         val completedPrivate = takeOver?.startsWith(COMPLETED_PRIVATE_PREFIX) == true
         val clean = try { validateFor(holder, url) } catch (e: VideoSitesException) {
@@ -859,7 +861,8 @@ object VideoSites {
             "-"
         }
         val key = joinKey(clean, mode, queueId, startSource) + (if (memoryOnly) "\u0000private" else "") +
-            (accountGeneration?.let { "\u0000account-$it" } ?: "")
+            (accountGeneration?.let { "\u0000account-$it" } ?: "") +
+            (accountRetrySite?.let { "\u0000retry-$it" } ?: "")
         // Only a post's own link: a video in it is read by its place, once.
         val listTicket = queueId?.takeIf { memoryOnly && mode == SIGN_IN_AUTO && VideoHosts.photoPosition(clean) == null }?.let { listAnswers.ticket(it, clean) }
         val read: Read
@@ -924,7 +927,7 @@ object VideoSites {
                     }
                     read = Read(clean, id, readKey, if (restartWithAccount) SIGN_IN_ON else mode, queueId, fresh || restartWithAccount,
                         postGeneration = inherited?.postGeneration ?: cardAccountRequests[holder]?.postGeneration ?: SignInGrants.postGeneration(),
-                        inheritedAccount = inherited)
+                        inheritedAccount = inherited, accountRetrySite = accountRetrySite)
                     if (memoryOnly) read.cache.makePrivate()
                     readsByKey[readKey] = read
                     starts = true
@@ -1154,6 +1157,19 @@ object VideoSites {
         if (read.mode == SIGN_IN_ON) {
             val site = asked(read.url) ?: linkSite ?: throw VideoSitesException(SignInCodes.BAD_SITE, SignInCodes.BAD_SITE)
             return account(site, read.inheritedAccount ?: Need.Explicit)
+        }
+        val retrySite = read.accountRetrySite
+        if (read.mode == SIGN_IN_AUTO && !read.accountOut && read.queueId != null && retrySite != null && retrySite == linkSite) {
+            // A saved hint is never authority. Recheck this queue's revocable grant for this exact site.
+            val need = Need.Grant(read.queueId, grantOnly = true)
+            if (SignInGrants.allows(context, retrySite, need)) {
+                try {
+                    return account(retrySite, need)
+                } catch (e: VideoSitesException) {
+                    // The cookie writer uses NEEDS_LOGIN if the grant was withdrawn since the first check.
+                    if (e.code != SignInCodes.NEEDS_LOGIN || SignInGrants.allows(context, retrySite, need)) throw e
+                }
+            }
         }
         try {
             return plain()
