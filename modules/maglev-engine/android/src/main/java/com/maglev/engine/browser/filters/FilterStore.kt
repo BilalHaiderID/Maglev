@@ -919,6 +919,7 @@ object FilterStore {
         }
         var stale = false
         var discardStaging = false
+        var obsolete = emptyList<File>()
         var outcome = "live"
         synchronized(lock) {
             if (e != epoch) {
@@ -975,8 +976,8 @@ object FilterStore {
                 failedFirst = failedFirst - staged.keys
                 retry = retry - staged.keys
                 if (marked) saveMarksLocked()
-                // By name: at start the generation before is not the one in use.
-                root(c).listFiles()?.forEach { if (it.name.startsWith("gen-") && it != promoted.dir) it.deleteRecursively() }
+                // Collect the old names under the lock. The next promotion can only allocate a higher number.
+                obsolete = root(c).listFiles().orEmpty().filter { it.name.startsWith("gen-") && it != promoted.dir }
                 if (behind) {
                     // Switched during the first compile: that engine is live, now build the switches.
                     startCompileLocked("rebuild", floor = false, base = promoted)
@@ -994,6 +995,7 @@ object FilterStore {
             return "stale"
         }
         if (discardStaging) staging.deleteRecursively()
+        obsolete.forEach { it.deleteRecursively() }
         emit()
         return outcome
     }

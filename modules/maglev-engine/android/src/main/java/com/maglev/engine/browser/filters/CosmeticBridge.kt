@@ -63,6 +63,7 @@ class CosmeticBridge(
     private val worldIdCalls = Window(MAX_ID_CALLS, WINDOW_MS)
     private val topIdCalls = Window(MAX_ID_CALLS, WINDOW_MS)
     private val caches = ReplyCaches()
+    @Volatile private var worldSession: Any? = null
 
     /**
      * Registers the start script, the JavaScript interface and, where the WebView has isolated worlds, the world and its
@@ -79,7 +80,11 @@ class CosmeticBridge(
             start = WebViewCompat.addDocumentStartJavaScript(webView, CosmeticScripts.start(withHider = !world, once = false), rules)
             if (world) {
                 val w = WebViewCompat.getExecutionWorld(webView, CosmeticScripts.WORLD_NAME)
-                WebViewCompat.addWebMessageListener(webView, CosmeticScripts.WORLD_OBJECT, rules, w) { _, m, _, main, r -> onWorldMessage(m, main, r) }
+                val session = Any()
+                worldSession = session
+                WebViewCompat.addWebMessageListener(webView, CosmeticScripts.WORLD_OBJECT, rules, w) { _, m, _, main, r ->
+                    onWorldMessage(session, m, main, r)
+                }
                 listener = true
                 WebViewCompat.addJavaScriptOnEvent(webView, CosmeticScripts.isolated(), WebViewCompat.INJECTION_EVENT_DOCUMENT_START, rules, w)
             }
@@ -88,10 +93,16 @@ class CosmeticBridge(
             // A WebView that claims the feature and refuses it: the page falls back to the late script. A start script
             // that did register is taken out again first, or the page would get it at document start and the late one
             // from onPageStarted too, and run every scriptlet twice (the late script's guard can't see the early one).
+            stopWorld()
             Log.w(TAG, "start script not registered: ${t.message}")
             try { start?.remove() } catch (_: Throwable) {}
             if (listener) try { WebViewCompat.removeWebMessageListener(webView, CosmeticScripts.WORLD_OBJECT) } catch (_: Throwable) {}
         }
+    }
+
+    /** Discards queued messages when the attached WebView goes away. Call on the UI thread. */
+    fun stopWorld() {
+        worldSession = null
     }
 
     /** Forgets every address private pages asked for. Call when a private page or its WebView goes. */
@@ -243,10 +254,12 @@ class CosmeticBridge(
 
     /** The isolated world's questions: `{t:"init", url, borrowed}` and `{t:"ids", n, classes, ids, exceptions, frame}`. */
     private fun onWorldMessage(
+        session: Any,
         message: WebMessageCompat,
         isMainFrame: Boolean,
         reply: JavaScriptReplyProxy,
     ) {
+        if (worldSession !== session) return
         val data = message.data ?: return
         if (data.length > MAX_ARG_CHARS * 3) return
         val m = try { JSONObject(data) } catch (_: Exception) { return }
@@ -256,8 +269,9 @@ class CosmeticBridge(
         val worker = if (top) topWorldWorker else frameWorldWorker
         try {
             worker.execute {
+                if (worldSession !== session) return@execute
                 val answer = answerWorldMessage(m, isMainFrame)
-                mainHandler.post { reply.postMessage(answer) }
+                mainHandler.post { if (worldSession === session) reply.postMessage(answer) }
             }
         } catch (_: RejectedExecutionException) {
             val again = JSONObject(ASK_AGAIN).put("t", type)

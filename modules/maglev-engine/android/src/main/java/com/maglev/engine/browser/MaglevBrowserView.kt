@@ -1994,6 +1994,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
     private fun tearDown(w: WebView) {
         cancelHttpAuth()
+        cosmetic.stopWorld()
         thumbnail.cancel()
         passwordPage.gone()
         archiveHandoff.clear()
