@@ -1091,6 +1091,27 @@ const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 
 #[test]
+fn resolving_existing_file_respects_storage_admission() {
+    let (rt, dir) = (rt(), tmp("existing_admission"));
+    let d = manager(&rt, &dir, &[]);
+    *d.space_test.lock() = Some(Space { free: 1536 * MIB, total: 64 * GIB });
+    put(&d, "dl_a", State::Paused(PauseReason::User), |r| {
+        r.name = "a.bin".into();
+        r.size = Some(GIB);
+        r.existing = Some(crate::http_dl::existing::Existing {
+            kind: crate::http_dl::existing::Kind::Finished, own: false, checked: false,
+            size: Some(GIB), height: None, duration_secs: None, tracks: vec![],
+        });
+    });
+    d.resolve_existing("dl_a", "again").unwrap();
+    assert_eq!(d.state_of("dl_a"), Some(State::Paused(PauseReason::Storage)));
+    assert_eq!(tag_of(&d, "dl_a").as_deref(), Some("storage_full"));
+    assert!(d.inner.lock().live.get("dl_a").map(|l| l.task.is_none()).unwrap_or(true));
+    assert_eq!(d.update("dl_a", |r, _| (r.existing.is_none(), r.held)), Some((true, 0)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_resume_in_the_band_under_the_reserve_stays_paused_as_storage_full_and_writes_nothing() {
     let (rt, dir) = (rt(), tmp("resume_band"));
     let d = manager(&rt, &dir, &[]);

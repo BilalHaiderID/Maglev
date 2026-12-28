@@ -1516,7 +1516,7 @@ impl Downloads {
             }
             let prior_bytes: u64 = runs.iter().enumerate().filter(|(i, _)| *i != ti).map(|(_, r)| r.bytes).sum();
             runs[ti].needs_sync = true;
-            return match self.stream_body_with_base(c.id, resp, &file, 0, None, clock, prior_bytes).await {
+            let end = match self.stream_body_with_base(c.id, resp, &file, 0, None, clock, prior_bytes).await {
                 Streamed::Done(pos) => {
                     let _ = tokio::task::block_in_place(|| file.set_len(pos));
                     runs[ti].bytes = pos;
@@ -1546,6 +1546,10 @@ impl Downloads {
                     TrackEnd::Stalled
                 }
                 Streamed::Stopped => TrackEnd::Stopped,
+            };
+            return match end {
+                TrackEnd::Done | TrackEnd::Stalled => self.end_track(c, runs, end),
+                _ => end,
             };
         }
 
@@ -2148,6 +2152,40 @@ mod tests {
             }),
             ..DlRecord::default()
         }
+    }
+
+    #[test]
+    fn completed_whole_file_track_is_saved_before_the_next_track() {
+        use super::super::tests::{gap_download, STALE_URL};
+        let (rt, dir, d, first_file) = gap_download("whole_track_checkpoint");
+        let second_file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("second.part")).unwrap();
+        let (port, _) = rt.block_on(serve_file(128 * 1024, 5, true));
+        let ctx = d.req_ctx("dl_a").unwrap();
+        let item = stream::Segment { url: format!("http://127.0.0.1:{port}/file.mp4"), range: None, key: None, whole_file: true };
+        let tracks = [
+            TrackPlan { role: stream::TrackRole::Video, items: vec![item.clone()], fmp4: true },
+            TrackPlan { role: stream::TrackRole::Audio, items: vec![item], fmp4: true },
+        ];
+        let c = StreamCtx { id: "dl_a", ctx: &ctx, folder: &dir, name: "a.bin", url: STALE_URL, est: None, tracks: &tracks };
+        let mut runs = vec![
+            TrackRun { needs_sync: false, file: Arc::new(first_file), done: 0, bytes: 0, last_len: 0 },
+            TrackRun { needs_sync: false, file: Arc::new(second_file), done: 0, bytes: 0, last_len: 0 },
+        ];
+        let budget = Arc::new(stream::ByteBudget::new(1024));
+        let mut room = Room::new(1);
+        let mut keys = HashMap::new();
+        let mut clock = StallClock::new(Instant::now());
+        let mut boost = None;
+        let mut window = Window(VecDeque::new());
+        let mut lanes = Default::default();
+        let end = rt.block_on(d.run_track(&c, 0, &mut runs, &mut keys, &mut clock, &mut boost, 1, &mut window, &budget, &mut room, &mut lanes));
+        assert!(matches!(end, TrackEnd::Done));
+        let side = Sidecar::load(&sidecar_path(&dir, "a.bin")).unwrap().stream.unwrap();
+        assert_eq!((side.tracks[0].done, side.tracks[0].bytes), (1, 128 * 1024));
+        assert_eq!((side.tracks[1].done, side.tracks[1].bytes), (0, 0));
+        assert_eq!(plan::resume_point(Some(&side.tracks[0]), 1, runs[0].file.metadata().unwrap().len()), (1, 128 * 1024));
+        rt.shutdown_background();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
