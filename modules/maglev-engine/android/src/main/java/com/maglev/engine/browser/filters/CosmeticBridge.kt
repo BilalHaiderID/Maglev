@@ -245,7 +245,7 @@ class CosmeticBridge(
         exceptions: String?,
         fromWorld: Boolean,
         top: Boolean = false,
-        asker: BridgePage = page(),
+        asker: BridgePage? = null,
     ): String {
         if (classes == null || ids == null || exceptions == null) return EMPTY
         val exceptionCap = if (fromWorld) MAX_REPLY_CHARS else MAX_ARG_CHARS
@@ -253,7 +253,8 @@ class CosmeticBridge(
         val calls = if (!fromWorld) idCalls else if (top) topIdCalls else worldIdCalls
         if (!calls.take()) return ASK_AGAIN
         // The hider only exists on a page that got a non-empty answer, but a page can call this directly.
-        if (asker.host == null || !asker.blocking(asker.host)) return EMPTY
+        val source = asker ?: page()
+        if (source.host == null || !source.blocking(source.host)) return EMPTY
         val r = FilterStore.hiddenIds(classes, ids, exceptions) ?: return EMPTY
         val out = JSONArray()
         var chars = 0
