@@ -1305,11 +1305,6 @@ object VideoSites {
         if (acct != null) request.addOption("--cookies", acct.path)
         request.addOption("--socket-timeout", 20)
         val youtube = SignInSites.siteOf(read.url) == SignInSites.YOUTUBE
-        // The wrapper enables its extractor cache only when given this option.
-        // Private and account-backed reads keep the wrapper's memory-only behavior.
-        if (youtube && acct == null && !read.memoryOnly) {
-            request.addOption("--cache-dir", java.io.File(context.cacheDir, "youtube-player").absolutePath)
-        }
         var logRun = false
         val resp = try {
             // The read lock keeps a swap of the yt-dlp file away while this runs, so the version checked for the JavaScript
@@ -1332,7 +1327,16 @@ object VideoSites {
                 try {
                     // Leaving the page can race the swap lock, engine probe or start callback.
                     if (read.killing) throw VideoSitesException(CANCELLED, "Stopped.")
-                    YoutubeDL.execute(request, read.processId, null)
+                    // The wrapper enables its extractor cache only when given this option.
+                    val dir = if (youtube && acct == null && !read.memoryOnly &&
+                        !runCatching { LinkSignIn.heldBack(context) }.getOrDefault(true) && playerCache.acquire()
+                    ) playerCacheDir(context) else null
+                    try {
+                        if (dir != null) request.addOption("--cache-dir", dir.absolutePath)
+                        YoutubeDL.execute(request, read.processId, null)
+                    } finally {
+                        if (dir != null) playerCache.release(dir)
+                    }
                 } finally {
                     ReadTiming.mark(id, host, "process", ranAt)
                 }
@@ -1707,6 +1711,9 @@ object VideoSites {
     private fun accountCacheFile(context: Context, url: String, source: SignInSource): java.io.File =
         java.io.File(SignInFiles.readsDir(context), digest(url + "\u0000" + source.wire))
 
+    private val playerCache = PlayerCache()
+    private fun playerCacheDir(context: Context) = java.io.File(context.cacheDir, "youtube-player")
+
     private val publicReads = VideoReadCache()
     private val accountReads = VideoReadCache()
 
@@ -1766,6 +1773,7 @@ object VideoSites {
             sharedPlaylist = null
         }
         listAnswers.clear()
+        playerCache.clear(playerCacheDir(context))
         try {
             cacheDir(context).listFiles()?.forEach { it.delete() }
         } catch (t: Throwable) {

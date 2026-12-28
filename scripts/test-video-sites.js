@@ -38,7 +38,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
   const playlistCard = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickVideoFlow.kt');
   const playlistPicker = read('app/choose-videos.tsx');
   check('public YouTube reads opt into the wrapper cache without account or private data',
-    /if \(youtube && acct == null && !read\.memoryOnly\)[\s\S]*?request\.addOption\("--cache-dir"/.test(playlistSites));
+    /if \(youtube && acct == null && !read\.memoryOnly &&[\s\S]*?LinkSignIn\.heldBack\(context\)[\s\S]*?request\.addOption\("--cache-dir"/.test(playlistSites) && /playerCache\.clear\(playerCacheDir\(context\)\)/.test(playlistSites));
   check('only an anonymous first playlist page can transfer from Quick Share to its picker',
     /if \(!held && how == SIGN_AUTO\) VideoSites\.holdPlaylistPage/.test(playlistCard) &&
     /if \(answer\.signIn\.used \|\| answer\.keepsCookies\) return null/.test(playlistSites) &&
