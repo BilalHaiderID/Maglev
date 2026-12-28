@@ -52,10 +52,35 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
   check('private playlist pages preserve privacy and explicit sign-in choices',
     /val held = queueId == null && runCatching \{ LinkSignIn\.heldBack\(context\) \}[\s\S]*?val mode = if \(privateRead && requestedMode == SIGN_IN_AUTO\) SIGN_IN_OFF else requestedMode/.test(playlistSites) &&
     /if \(privateRead\) out\.put\("private_read", true\)/.test(playlistSites) &&
-    /raw\?\.private_read === true[\s\S]*?privateUrl\.current = url[\s\S]*?modeRef\.current = 'off'/.test(playlistPicker) &&
+    /raw\?\.private_read === true\) rememberPrivatePage\(\)/.test(playlistPicker) &&
     /if \(privateRead\) read\.cache\.makePrivate\(\)/.test(playlistSites) &&
     /if \(modeRef\.current !== 'on'\) modeRef\.current = 'off'/.test(playlistPicker) &&
     /const privateQueue = privateOpen \|\| privateUrl\.current === url/.test(playlistPicker));
+  check('the picker remounts for a different URL and carries native privacy into failures',
+    /<PickerView key=\{url\}/.test(playlistPicker) &&
+    (playlistPicker.match(/res\.details\?\.private_read === true\) rememberPrivatePage\(\)/g) ?? []).length === 2 &&
+    /privateLink=\{privatePage\}/.test(playlistPicker) &&
+    /if \(!privatePage \|\| getBrowserPrefs\(\)\.privateBrowsing\) openBrowser/.test(playlistPicker));
+  {
+    const ts = require('typescript');
+    const vm = require('node:vm');
+    const start = playlistPicker.indexOf('    const button = (step: VideoSiteErrorStep)');
+    const end = playlistPicker.indexOf('    const hideBrowser', start);
+    const js = ts.transpileModule(playlistPicker.slice(start, end), {}).outputText;
+    const actions = [];
+    const prefs = { privateBrowsing: true };
+    const browserAction = vm.runInNewContext(js + "\nbutton('browser')", {
+      prefs, privatePage: true, getBrowserPrefs: () => prefs, url: 'https://example.test/private',
+      signInCopy: { openInBrowser: 'Browser' }, BROWSER_ACTION_ACCESSIBILITY_LABEL: 'Open in browser',
+      C: { back: 'Back' }, onClose: () => actions.push('close'), router: {},
+      openBrowser: (_, { url }) => actions.push(url),
+    });
+    browserAction.onPress();
+    prefs.privateBrowsing = false;
+    browserAction.onPress();
+    check('a private playlist cannot open in a browser that left private mode',
+      actions.length === 1 && actions[0] === 'https://example.test/private');
+  }
   check('returning a signed-in cached answer rechecks the current grant',
     /cachedAccount\(context, read\.url, source, site\)\?\.let \{ cached ->[\s\S]*?if \(SignInGrants\.allows\(context, site, need\)\) return cached[\s\S]*?throw VideoSitesException\(SignInCodes\.NEEDS_LOGIN/.test(playlistSites));
 
@@ -522,7 +547,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     quickText.includes('const val OPEN_IN_BROWSER = "Browser"'));
   check('media error screens share the Browser label and still open the link',
     ['add-download', 'choose-videos', 'download-options'].every(name =>
-      /label: signInCopy\.openInBrowser, accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL, onPress: \(\) => openBrowser\(router,/.test(read('app/' + name + '.tsx'))));
+      /label: signInCopy\.openInBrowser,\s*accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL,\s*onPress:[\s\S]{0,170}openBrowser\(router,/.test(read('app/' + name + '.tsx'))));
   // "Media" until Maglev knows what a link is: only a video site's link is called a video, and only a music site's a song.
   {
     const PIN = 'https://pin.it/abc', PAGE = 'https://example.com/a', CLIP = 'https://youtu.be/dQw4w9WgXcQ', SONG = 'https://www.jiosaavn.com/song/a/b';

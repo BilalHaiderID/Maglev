@@ -16,7 +16,7 @@ import { SignInErrorBlock } from '../components/videoSites/SignInBlock';
 import { BROWSER_ACTION_ACCESSIBILITY_LABEL, isSignInCode, privateReadMode } from '../utils/signIn';
 import { ChipGroup } from '../components/settings/SettingsParts';
 import { Checkbox } from '../components/detail/Checkbox';
-import { useBrowserPrefs } from '../utils/prefs/browser';
+import { getBrowserPrefs, useBrowserPrefs } from '../utils/prefs/browser';
 import { isMusicLink, isPostLink, isVideoSiteErrorCode, videoSiteErrorAction, videoSiteErrorMessage, type VideoSiteErrorDetails, type VideoSiteErrorStep } from '../utils/videoSites';
 import { openBrowser } from '../utils/browser/openBrowser';
 import {
@@ -56,7 +56,7 @@ export default function ChooseVideosScreen() {
   const ticket = params.playlistRead;
   const playlistRead = typeof ticket === 'string' && /^playlist-share-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(ticket)
     ? ticket : undefined;
-  return <PickerView playlistRead={playlistRead} privateOpen={params.private === '1'} url={url} onClose={close} leave={leave} inFront={inFront} />;
+  return <PickerView key={url} playlistRead={playlistRead} privateOpen={params.private === '1'} url={url} onClose={close} leave={leave} inFront={inFront} />;
 }
 
 // ---------- Picker ----------
@@ -138,6 +138,11 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
   const privateUrl = useRef<string | undefined>(undefined);
   const [privatePageUrl, setPrivatePageUrl] = useState<string>();
   const privatePage = privateOpen || privatePageUrl === url;
+  const rememberPrivatePage = useCallback(() => {
+    privateUrl.current = url;
+    setPrivatePageUrl(url);
+    if (modeRef.current !== 'on') modeRef.current = 'off';
+  }, [url]);
   const read = useCallback(async (asked?: SignInMode) => {
     const privateList = privateOpen || privateUrl.current === url;
     const mode = privateReadMode(asked, privateList);
@@ -167,6 +172,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     if (readIdRef.current === readId) readIdRef.current = null;
     if (mine !== token.current) return;
     if (!res.ok) {
+      if (res.details?.private_read === true) rememberPrivatePage();
       setErrorCode(res.code ?? null);
       setErrorDetails(res.details ?? null);
       setError(videoSiteErrorMessage(res.code, res.details, isPostLink(url), isMusicLink(url)));
@@ -176,11 +182,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     let info;
     try {
       const raw = JSON.parse(res.json);
-      if (raw.private_read === true) {
-        privateUrl.current = url;
-        setPrivatePageUrl(url);
-        if (modeRef.current !== 'on') modeRef.current = 'off';
-      }
+      if (raw.private_read === true) rememberPrivatePage();
       info = buildVideoPlaylistInfo(raw);
     } catch {
       info = null;
@@ -218,7 +220,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
       }
     }
     setPhase('ready');
-  }, [url, stopRead, privateOpen, playlistRead]);
+  }, [url, stopRead, privateOpen, playlistRead, rememberPrivatePage]);
 
   useEffect(() => {
     void read();
@@ -261,14 +263,11 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     if (readIdRef.current === readId) readIdRef.current = null;
     if (mine !== token.current) return;
     setLoadingMore(false);
+    if (!res.ok && res.details?.private_read === true) rememberPrivatePage();
     let info;
     try {
       const raw = res.ok ? JSON.parse(res.json) : null;
-      if (raw?.private_read === true) {
-        privateUrl.current = url;
-        setPrivatePageUrl(url);
-        if (modeRef.current !== 'on') modeRef.current = 'off';
-      }
+      if (raw?.private_read === true) rememberPrivatePage();
       info = raw ? buildVideoPlaylistInfo(raw) : null;
     } catch {
       info = null;
@@ -418,15 +417,25 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     // The buttons are the code's own steps, as on Add a link: a site that blocks the reader or a page Maglev can't read
     // offers Maglev's browser, Try again only shows where a second read can work, and Update now where the message names it.
     const steps = videoSiteErrorAction(errorCode ?? undefined);
-    const button = (step: VideoSiteErrorStep) =>
-      step === 'browser'
-        ? { label: signInCopy.openInBrowser, accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL, onPress: () => openBrowser(router, { url }, 'replace') }
-        : step === 'close'
-          ? { label: C.back, onPress: onClose }
-          : step === 'update'
-            ? { label: videoSitesCopy.add.updateNow, onPress: () => void updateReader() }
-            : { label: C.tryAgain, onPress: () => void read() };
+    const button = (step: VideoSiteErrorStep) => {
+      if (step === 'close' || (step === 'browser' && privatePage && !prefs.privateBrowsing)) {
+        return { label: C.back, onPress: onClose };
+      }
+      if (step === 'browser') {
+        return {
+          label: signInCopy.openInBrowser,
+          accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL,
+          onPress: () => {
+            if (!privatePage || getBrowserPrefs().privateBrowsing) openBrowser(router, { url }, 'replace');
+          },
+        };
+      }
+      return step === 'update'
+        ? { label: videoSitesCopy.add.updateNow, onPress: () => void updateReader() }
+        : { label: C.tryAgain, onPress: () => void read() };
+    };
     // A code with its own title says it; the rest keep the playlist's.
+    const hideBrowser = steps.primary === 'browser' && privatePage && !prefs.privateBrowsing;
     const ownTitle = errorCode ? videoReadErrorTitle(errorCode, isPostLink(url), isMusicLink(url)) : null;
     return (
       <Screen title={C.title} onBack={onClose} scroll>
@@ -437,7 +446,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
           title={ownTitle && ownTitle !== videoReadErrorTitle(null, isPostLink(url), isMusicLink(url)) ? ownTitle : C.readFailedTitle}
           body={error}
           primary={button(steps.primary)}
-          secondary={steps.secondary ? button(steps.secondary) : steps.primary === 'close' ? undefined : { label: C.back, onPress: onClose }}
+          secondary={hideBrowser ? undefined : steps.secondary ? button(steps.secondary) : steps.primary === 'close' ? undefined : { label: C.back, onPress: onClose }}
         />
       </Screen>
     );
