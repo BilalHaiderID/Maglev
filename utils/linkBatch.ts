@@ -71,23 +71,25 @@ function hashOf(raw: string, bare = false): string | null {
  * Counts once and trims by index: a line of a link and thousands of `)` must stay linear.
  */
 function trimLink(raw: string): string {
-  let opens = 0;
-  let closes = 0;
-  for (const ch of raw) {
-    if (ch === '(') opens++;
-    else if (ch === ')') closes++;
-  }
   let end = raw.length;
+  let extraClosers: number | undefined;
   while (end > 0) {
     const last = raw[end - 1];
-    if ('.,;:!?\'"]}'.includes(last)) {
-      end--;
-    } else if (last === ')' && closes > opens) {
-      closes--;
-      end--;
-    } else {
+    if (last === ')') {
+      // Count only when needed, and only once even for a long run of ')'.
+      if (extraClosers === undefined) {
+        extraClosers = 0;
+        for (const ch of raw) {
+          if (ch === '(') extraClosers--;
+          else if (ch === ')') extraClosers++;
+        }
+      }
+      if (extraClosers <= 0) break;
+      extraClosers--;
+    } else if (!'.,;:!?\'"]}'.includes(last)) {
       break;
     }
+    end--;
   }
   return raw.slice(0, end);
 }
@@ -161,11 +163,6 @@ function magnetName(magnet: string): string | null {
   return null;
 }
 
-function lastSegment(url: string): string {
-  const path = url.replace(/^[a-z]+:\/\/[^/?#]*/i, '').split(/[?#]/)[0];
-  return safeDecode(path.slice(path.lastIndexOf('/') + 1));
-}
-
 /** One entry for a piece of text, or null when it isn't a link Maglev lists. */
 function describe(raw: string): Omit<FoundLink, 'times'> | null {
   const url = trimLink(raw);
@@ -180,7 +177,7 @@ function describe(raw: string): Omit<FoundLink, 'times'> | null {
   if (!parseDownloadUrl(url).ok) return null;
   const key = batchKey(url);
   const path = url.replace(/^https?:\/\/[^/?#]*/i, '').split(/[?#]/)[0];
-  const file = lastSegment(url);
+  const file = safeDecode(path.slice(path.lastIndexOf('/') + 1));
   if (isPlaylistUrl(url)) return { url, key, kind: 'playlist', name: null, ticked: false };
   if (isOwnNetworkHost(hostOf(url))) return { url, key, kind: 'own_network', name: null, ticked: false };
   // A private search result's file link says so itself, whatever its address looks like.
