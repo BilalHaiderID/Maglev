@@ -92,7 +92,7 @@ class QuickVideoFlow(
             val withAccount: Boolean get() = !accountSite.isNullOrBlank()
         }
         /** [unavailable] entries are private or removed; [noLink] ones came without an address. */
-        class Playlist(val title: String, val count: Int, val shown: Int, val unavailable: Int, val noLink: Int, val truncated: Boolean, val handoff: VideoSites.Answer?) : Result()
+        class Playlist(val title: String, val count: Int, val shown: Int, val unavailable: Int, val noLink: Int, val truncated: Boolean, var handoff: VideoSites.Answer?, val readAt: Long) : Result()
         /** [site] and [source] are the error's `details`; [snap] is what Maglev knows about [site]'s sign-in, for the block. */
         class Failed(
             val code: String, val site: String? = null, val source: String? = null, val snap: SignInSources.Snapshot? = null,
@@ -562,7 +562,7 @@ class QuickVideoFlow(
         val current = playlist
         val link = url
         launchLink("choose-videos", link) { held ->
-            val handoff = if (!held && playlist === current) current?.handoff?.let { VideoSites.holdPlaylistPage(link, it) } else null
+            val handoff = if (!held && playlist === current) current?.handoff?.let { VideoSites.holdPlaylistPage(link, it, current.readAt) } else null
             if (handoff == null) "" else "&playlistRead=" + Uri.encode(handoff)
         }
     }
@@ -632,8 +632,9 @@ class QuickVideoFlow(
                 val how = modeFor(mode, held)
                 if (list) {
                     val answer = VideoSites.readPlaylist(app, link, 1, h, how)
+                    val readAt = android.os.SystemClock.elapsedRealtime()
                     val handoff = answer.takeIf { !held && how == SIGN_AUTO && !it.signIn.used && !it.keepsCookies }
-                    playlistResult(answer.json, handoff)
+                    playlistResult(answer.json, handoff, readAt)
                 } else {
                     val explicit = fresh && how == SIGN_ON
                     val answer = VideoSites.read(app, link, h, fresh, null, how, privateRead = held, retainForOptions = explicit && held)
@@ -693,7 +694,7 @@ class QuickVideoFlow(
         return Result.Failed(e.code, site, e.source, snap, ok)
     }
 
-    private fun playlistResult(json: String, handoff: VideoSites.Answer?): Result {
+    private fun playlistResult(json: String, handoff: VideoSites.Answer?, readAt: Long): Result {
         val o = JSONObject(json)
         val entries = o.optJSONArray("entries")
         val shown = entries?.length() ?: 0
@@ -703,7 +704,14 @@ class QuickVideoFlow(
         val truncated = o.optBoolean("truncated")
         val unavailable = if (truncated) 0 else (count - shown - noLink).coerceAtLeast(0)
         return Result.Playlist(o.optString("title").trim(), count, shown, unavailable, noLink, truncated,
-            handoff.takeUnless { o.optBoolean("private_read") })
+            handoff.takeUnless { o.optBoolean("private_read") }, readAt)
+    }
+
+    private fun expirePlaylistPreview(result: Result.Playlist) {
+        if (result.handoff == null) return
+        val remaining = VideoSites.playlistHandoffRemaining(result.readAt)
+        if (remaining == 0L) result.handoff = null
+        else ui.postDelayed({ result.handoff = null }, remaining)
     }
 
     /** `ReadAnswers` for the card's read. A read the card no longer waits for, or a killed one, changes nothing. */
@@ -734,6 +742,7 @@ class QuickVideoFlow(
             }
             is Result.Playlist -> {
                 playlist = r
+                expirePlaylistPreview(r)
                 phase = Phase.PLAYLIST
                 // A playlist is no video either: a file the server named, or may still name, comes first.
                 if (via == "page" && host.readOver(says = true)) return

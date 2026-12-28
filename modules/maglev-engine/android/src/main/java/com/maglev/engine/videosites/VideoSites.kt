@@ -2331,17 +2331,22 @@ object VideoSites {
     // Quick Share can hand its first anonymous page directly to its picker.
     private var sharedPlaylist: SharedPlaylist? = null
 
-    internal fun holdPlaylistPage(url: String, answer: Answer): String? {
+    internal fun playlistHandoffRemaining(readAt: Long): Long =
+        (PLAYLIST_HANDOFF_MS - (android.os.SystemClock.elapsedRealtime() - readAt)).coerceIn(0L, PLAYLIST_HANDOFF_MS)
+
+    internal fun holdPlaylistPage(url: String, answer: Answer, readAt: Long): String? {
         if (answer.signIn.used || answer.keepsCookies) return null
+        val remaining = playlistHandoffRemaining(readAt)
+        if (remaining == 0L) return null
         val holder = "playlist-share-" + java.util.UUID.randomUUID().toString()
         synchronized(readsLock) {
-            sharedPlaylist = SharedPlaylist(holder, url.trim(), answer, android.os.SystemClock.elapsedRealtime())
+            sharedPlaylist = SharedPlaylist(holder, url.trim(), answer, readAt)
         }
         limitTimer.schedule({
             synchronized(readsLock) {
                 if (sharedPlaylist?.holder == holder) sharedPlaylist = null
             }
-        }, PLAYLIST_HANDOFF_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }, remaining, java.util.concurrent.TimeUnit.MILLISECONDS)
         return holder
     }
 
@@ -2366,12 +2371,12 @@ object VideoSites {
         val first = start.coerceAtLeast(1)
         val requestedMode = modeOf(signIn)
         val ticket = first == 1 && queueId == null && holder.startsWith("playlist-share-")
-        val held = queueId == null && requestedMode == SIGN_IN_AUTO &&
-            runCatching { LinkSignIn.heldBack(context) }.getOrDefault(true)
-        val mode = if (held) SIGN_IN_OFF else requestedMode
-        val share = ticket && mode == SIGN_IN_AUTO
+        val held = queueId == null && runCatching { LinkSignIn.heldBack(context) }.getOrDefault(true)
+        val privateRead = held || holder.startsWith("playlist-private-")
+        val mode = if (privateRead && requestedMode == SIGN_IN_AUTO) SIGN_IN_OFF else requestedMode
+        val share = ticket && !privateRead && mode == SIGN_IN_AUTO
         val read = Read(clean, "maglev-read-${readSeq.incrementAndGet()}", "", mode, queueId, fresh = true)
-        if (holder.startsWith("playlist-private-")) read.cache.makePrivate()
+        if (privateRead) read.cache.makePrivate()
         synchronized(readsLock) {
             claimLocked(holder)
             val cached = sharedPlaylist
@@ -2403,7 +2408,7 @@ object VideoSites {
                         }
                         val use = useOf(context, clean, a, resp)
                         val out = trimPlaylist(raw, first)
-                        if (held) out.put("private_read", true)
+                        if (privateRead) out.put("private_read", true)
                         if (first == 1 && out.getJSONArray("entries").length() == 0) {
                             // Songs were there but came without an address: "private or removed" would be untrue.
                             if (out.getInt("no_link") > 0) {

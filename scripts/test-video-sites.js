@@ -40,19 +40,21 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
   check('public YouTube reads opt into the wrapper cache without account or private data',
     /if \(youtube && acct == null && !read\.memoryOnly &&[\s\S]*?LinkSignIn\.heldBack\(context\)[\s\S]*?request\.addOption\("--cache-dir"/.test(playlistSites) && /playerCache\.clear\(playerCacheDir\(context\)\)/.test(playlistSites));
   check('only an anonymous first playlist page can transfer from Quick Share to its picker',
-    /playlist === current\) current\?\.handoff\?\.let \{ VideoSites\.holdPlaylistPage/.test(playlistCard) &&
+    /playlist === current\) current\?\.handoff\?\.let \{ VideoSites\.holdPlaylistPage\(link, it, current\.readAt\)/.test(playlistCard) &&
     /answer\.takeIf \{ !held && how == SIGN_AUTO && !it\.signIn\.used && !it\.keepsCookies \}/.test(playlistCard) &&
     /if \(answer\.signIn\.used \|\| answer\.keepsCookies\) return null/.test(playlistSites) &&
     /if \(ticket && cached\?\.holder == holder\)[\s\S]*?sharedPlaylist = null[\s\S]*?if \(share && cached\.url == clean[\s\S]*?cached\.at in 0 until PLAYLIST_HANDOFF_MS/.test(playlistSites) &&
+    /playlistHandoffRemaining\(result\.readAt\)/.test(playlistCard) &&
     /const readId = handoff \?\? newReadId\(privateList\)/.test(playlistPicker));
   check('a transferred playlist expires or is cleared by its holder without disturbing later tickets',
-    /limitTimer\.schedule\(\{\s*synchronized\(readsLock\) \{\s*if \(sharedPlaylist\?\.holder == holder\) sharedPlaylist = null\s*\}\s*\}, PLAYLIST_HANDOFF_MS/.test(playlistSites) &&
+    /limitTimer\.schedule\(\{\s*synchronized\(readsLock\) \{\s*if \(sharedPlaylist\?\.holder == holder\) sharedPlaylist = null\s*\}\s*\}, remaining/.test(playlistSites) &&
     /fun cancel\(holder: String\)[\s\S]*?if \(sharedPlaylist\?\.holder == holder\) \{\s*sharedPlaylist = null/.test(playlistSites));
-  check('a private transition keeps a playlist read and its following pages in anonymous mode',
-    /val held = queueId == null && requestedMode == SIGN_IN_AUTO[\s\S]*?val mode = if \(held\) SIGN_IN_OFF else requestedMode/.test(playlistSites) &&
-    /if \(held\) out\.put\("private_read", true\)/.test(playlistSites) &&
+  check('private playlist pages preserve privacy and explicit sign-in choices',
+    /val held = queueId == null && runCatching \{ LinkSignIn\.heldBack\(context\) \}[\s\S]*?val mode = if \(privateRead && requestedMode == SIGN_IN_AUTO\) SIGN_IN_OFF else requestedMode/.test(playlistSites) &&
+    /if \(privateRead\) out\.put\("private_read", true\)/.test(playlistSites) &&
     /raw\?\.private_read === true[\s\S]*?privateUrl\.current = url[\s\S]*?modeRef\.current = 'off'/.test(playlistPicker) &&
-    /holder\.startsWith\("playlist-private-"\)\) read\.cache\.makePrivate\(\)/.test(playlistSites) &&
+    /if \(privateRead\) read\.cache\.makePrivate\(\)/.test(playlistSites) &&
+    /if \(modeRef\.current !== 'on'\) modeRef\.current = 'off'/.test(playlistPicker) &&
     /const privateQueue = privateOpen \|\| privateUrl\.current === url/.test(playlistPicker));
   check('returning a signed-in cached answer rechecks the current grant',
     /cachedAccount\(context, read\.url, source, site\)\?\.let \{ cached ->[\s\S]*?if \(SignInGrants\.allows\(context, site, need\)\) return cached[\s\S]*?throw VideoSitesException\(SignInCodes\.NEEDS_LOGIN/.test(playlistSites));

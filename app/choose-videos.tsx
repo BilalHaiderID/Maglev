@@ -177,7 +177,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
       const raw = JSON.parse(res.json);
       if (raw.private_read === true) {
         privateUrl.current = url;
-        modeRef.current = 'off';
+        if (modeRef.current !== 'on') modeRef.current = 'off';
       }
       info = buildVideoPlaylistInfo(raw);
     } catch {
@@ -262,7 +262,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
       const raw = res.ok ? JSON.parse(res.json) : null;
       if (raw?.private_read === true) {
         privateUrl.current = url;
-        modeRef.current = 'off';
+        if (modeRef.current !== 'on') modeRef.current = 'off';
       }
       info = raw ? buildVideoPlaylistInfo(raw) : null;
     } catch {
