@@ -96,7 +96,7 @@ impl Downloads {
                         && r.base_folder.as_deref() == Some(base_folder.as_str())
                         && same_link(r, &url_str, &r.folder)))
                     && same_stream(r)
-                    && r.extract_audio == opts.extract_audio
+                    && (r.extract_audio && !r.auto_extract_audio) == opts.extract_audio
                     && r.audio_convert.as_ref().map(|c| c.format.as_str()) == opts.audio_format.as_deref().filter(|_| convert_ext.is_some())
             }) {
                 let mut e = EngineError::duplicate(existing.id.clone());

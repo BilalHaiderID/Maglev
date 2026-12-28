@@ -2082,6 +2082,7 @@ impl Downloads {
         id: &str,
         probed_name: &str,
         content_type: Option<&str>,
+        auto_extract_audio: bool,
     ) -> Result<(), ProbeFail> {
         let snap = self.inner.lock().records.get(id).and_then(|r| {
             r.sort_pending.then(|| {
@@ -2105,7 +2106,7 @@ impl Downloads {
             sort_cat.as_deref(),
             Some(effective_name),
             content_type,
-            extract_audio,
+            extract_audio || auto_extract_audio,
             is_stream,
         );
         if type_folder.is_some() || sub.is_some() {

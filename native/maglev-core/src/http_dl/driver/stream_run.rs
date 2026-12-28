@@ -511,9 +511,15 @@ impl Downloads {
     ) -> Result<Resolved, ResolveFail> {
         if spec.kind != StreamKind::Parts {
             // An audio save (`.m4a`, or `.mp3` made from it) takes only the sound of the stream.
-            let audio = self.update(id, |r, _| r.extract_audio).unwrap_or(false);
-            let resolved = stream::resolve_for_mode(ctx, url, spec, audio).await?;
-            return Ok(if audio { resolved.audio_only() } else { resolved });
+            let (extract, auto_extract) = self
+                .update(id, |r, _| (r.extract_audio, r.auto_extract_audio))
+                .unwrap_or_default();
+            let resolved = stream::resolve_for_mode(ctx, url, spec, extract && !auto_extract).await?;
+            // An automatic audio save must still find a compatible single sound track when resolved again.
+            if auto_extract && !resolved.is_tagged_aac_audio_only() {
+                return Err(StreamError::Unsupported.into());
+            }
+            return Ok(if extract { resolved.audio_only() } else { resolved });
         }
         // A relink brings its own two links, which are stored only once the link is accepted.
         match new_parts.cloned().or_else(|| self.update(id, |_, l| l.two_files.clone()).flatten()) {
@@ -537,9 +543,14 @@ impl Downloads {
         let base = plan::base_name(requested.as_deref(), &url);
         // An audio save is named for what it ends as: `.mp3` when converted, else `.m4a` (the sound copied out of the
         // stream without re-encoding, with or without tags). Left as `.ts` it would not play as a sound file in most apps.
-        let (extract, convert) = self
-            .update(id, |r, _| (r.extract_audio, r.audio_convert.as_ref().and_then(|c| convert_ext(Some(c.format.as_str())))))
-            .unwrap_or((false, None));
+        let (extract, first_probe, convert) = self
+            .update(id, |r, _| {
+                (r.extract_audio, r.name.is_empty(), r.audio_convert.as_ref().and_then(|c| convert_ext(Some(c.format.as_str()))))
+            })
+            .ok_or(ProbeFail::Net)?;
+        let auto_extract = first_probe && !extract && resolved.is_tagged_aac_audio_only();
+        let extract = extract || auto_extract;
+        let resolved = if auto_extract { resolved.audio_only() } else { resolved };
         // A video stream of one MPEG-TS track is rewrapped into an MP4 after the download, so it is named `.mp4` from
         // the start. A `.ts` plays in few gallery and chat apps; the rewrap keeps every byte of picture and sound.
         let rewrap = !extract && resolved.remuxable_ts(st.kind);
@@ -553,7 +564,7 @@ impl Downloads {
         let total_items = resolved.total_items();
         // An estimate larger than the whole volume is no size at all: it is not stored, so no space check refuses on it.
         let est = plan::usable_est(resolved.est_bytes, self.estimate_volume_total());
-        self.finalize_pending_sort(id, &wanted, None)?;
+        self.finalize_pending_sort(id, &wanted, None, auto_extract)?;
         // Maglev's own parts or finished file of this same video, when the add came from a site read.
         let shape: Vec<(String, usize)> = resolved
             .tracks
@@ -597,6 +608,10 @@ impl Downloads {
                     rec.held = on_disk.min(rec.size.unwrap_or(u64::MAX));
                 }
                 rec.remux_to_mp4 = rewrap;
+                if auto_extract {
+                    rec.extract_audio = true;
+                    rec.auto_extract_audio = true;
+                }
             } else if rec.remux_to_mp4 && !rewrap {
                 // The name is fixed at the first probe. A later probe (a new link, a restart) that no longer finds one
                 // MPEG-TS track has bytes that already end as the `.mp4` the name says, with no rewrap.
@@ -2683,6 +2698,32 @@ mod tests {
         }
         let text = String::from_utf8_lossy(&buf).into_owned();
         let path = text.split_whitespace().nth(1).unwrap_or("/").to_string();
+        let audio_manifest = match path.as_str() {
+            "/sound.m3u8" => Some(r#"#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="French",LANGUAGE="fr-CA"
+#EXT-X-STREAM-INF:BANDWIDTH=96000,CODECS="mp4a.40.2",AUDIO="a"
+index.m3u8
+"#),
+            "/sound.mpd" | "/unknown.mpd" => {
+                let codec = if path == "/sound.mpd" { "mp4a.40.2" } else { "opus" };
+                let mpd = format!(r#"<MPD type="static" mediaPresentationDuration="PT2S"><Period>
+<AdaptationSet mimeType="audio/mp4" lang="fr-CA">
+<SegmentTemplate timescale="1" duration="2" media="seg0.ts"/>
+<Representation id="a" bandwidth="96000" codecs="{codec}"/>
+</AdaptationSet></Period></MPD>"#);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/dash+xml\r\nConnection: close\r\n\r\n", mpd.len());
+                sock.write_all(head.as_bytes()).await?;
+                sock.write_all(mpd.as_bytes()).await?;
+                return sock.shutdown().await;
+            }
+            _ => None,
+        };
+        if let Some(m3u8) = audio_manifest {
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/vnd.apple.mpegurl\r\nConnection: close\r\n\r\n", m3u8.len());
+            sock.write_all(head.as_bytes()).await?;
+            sock.write_all(m3u8.as_bytes()).await?;
+            return sock.shutdown().await;
+        }
         if path == "/choice.m3u8" || path.split('?').next() == Some("/shuffled.m3u8") {
             let en = r#"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="g",NAME="English",LANGUAGE="en",URI="english.m3u8""#;
             let hi = r#"#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="g",NAME="Hindi",LANGUAGE="hi",URI="hindi.m3u8""#;
@@ -2847,6 +2888,61 @@ mod tests {
             }
         });
         (port, st)
+    }
+
+    async fn assert_tagged_audio_save(kind: &str, manifest: &str, tagged_aac: bool) {
+        let d = dir(&format!("auto-audio-{manifest}"));
+        let (port, _) = serve_hls(false).await;
+        let m = Downloads::build(tokio::runtime::Handle::current(), None, &d, &d, None, vec![]);
+        let url = format!("http://127.0.0.1:{port}/{manifest}");
+        let probe = m.probe_stream(&url, "{}").await.unwrap();
+        let opts = json!({"name":"Interview.mp4","stream":{"kind":kind,"variantId":probe.variants[0].id}}).to_string();
+        let added = m.add(&url, &opts).unwrap();
+        let start = Instant::now();
+        let snap = loop {
+            let snap = m.snapshots().pop().unwrap();
+            match snap["state"].as_str() {
+                Some("finished") => break snap,
+                Some("verifying") if snap["mux_needed"] == true => break snap,
+                Some("verifying") => {}
+                Some("queued" | "resolving" | "downloading") => {}
+                _ => panic!("stream failed: {snap}"),
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "stream timed out: {snap}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(snap["extract_audio"], tagged_aac);
+        assert_eq!(snap["remux_to_mp4"], false);
+        if tagged_aac {
+            assert_eq!(snap["state"], "verifying");
+            assert_eq!(snap["name"], "Interview.m4a");
+            assert_eq!(snap["mux_needed"], true);
+            assert_eq!(snap["mux_language"], "fr-CA");
+            assert!(std::fs::read(d.join("Interview.m4a.part")).unwrap().starts_with(&piece(0)));
+            assert_eq!(m.add(&url, &opts).unwrap_err().code, ErrorCode::Duplicate);
+        } else {
+            assert_eq!(snap["state"], "finished");
+            assert_eq!(snap["name"], "Interview.mp4");
+            assert_eq!(snap["mux_needed"], false);
+        }
+        assert_eq!(snap["id"], added.id);
+        m.shutdown();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tagged_aac_hls_waits_for_m4a_extraction() {
+        assert_tagged_audio_save("hls", "sound.m3u8", true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tagged_aac_dash_waits_for_m4a_extraction() {
+        assert_tagged_audio_save("dash", "sound.mpd", true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tagged_non_aac_dash_keeps_its_original_delivery() {
+        assert_tagged_audio_save("dash", "unknown.mpd", false).await;
     }
 
     fn boost_on(tag: &str) {
