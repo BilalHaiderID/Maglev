@@ -53,7 +53,10 @@ export default function ChooseVideosScreen() {
   const url = typeof params.url === 'string' ? params.url.trim() : '';
   if (queueId) return <QueueView id={queueId} onClose={close} />;
   // One way to leave for the whole screen, so Back and a playlist that has started can't both close it.
-  return <PickerView playlistRead={typeof params.playlistRead === 'string' ? params.playlistRead : undefined} privateOpen={params.private === '1'} url={url} onClose={close} leave={leave} inFront={inFront} />;
+  const ticket = params.playlistRead;
+  const playlistRead = typeof ticket === 'string' && /^playlist-share-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(ticket)
+    ? ticket : undefined;
+  return <PickerView playlistRead={playlistRead} privateOpen={params.private === '1'} url={url} onClose={close} leave={leave} inFront={inFront} />;
 }
 
 // ---------- Picker ----------
