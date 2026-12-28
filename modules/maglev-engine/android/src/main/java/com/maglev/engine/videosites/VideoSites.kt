@@ -72,7 +72,7 @@ object VideoSites {
      * cookies, now in [ReadCookies] (memory only). Such an answer is never cached: a later read served from the cache
      * would hand out links whose cookies are gone, and the site would refuse them.
      */
-    class Answer(val json: String, val signIn: SignInUse, val keepsCookies: Boolean = false)
+    class Answer(val json: String, val signIn: SignInUse, val keepsCookies: Boolean = false, val cachedAt: Long? = null)
 
     private const val COMPLETED_PRIVATE_PREFIX = "options-private-completed-"
 
@@ -736,8 +736,6 @@ object VideoSites {
 
     /** How long a read answer stays usable for a download: site links expire. */
     const val FRESH_MS = 10 * 60 * 1000L
-    /** Cache files older than this are deleted. */
-    private const val CACHE_KEEP_MS = 30 * 60 * 1000L
     /** How often a kill is repeated until the read's `execute` returns. */
     private const val KILL_RETRY_MS = 200L
 
@@ -979,7 +977,7 @@ object VideoSites {
             }
             listTicket?.let { listAnswers.keep(it, answer, System.currentTimeMillis()) }
             if (answer.signIn.used && (explicitGeneration != null || (memoryOnly && mode == SIGN_IN_ON))) {
-                return Answer(answer.json, answer.signIn.copy(explicit = explicitGeneration != null, postGeneration = read.postGeneration), answer.keepsCookies)
+                return Answer(answer.json, answer.signIn.copy(explicit = explicitGeneration != null, postGeneration = read.postGeneration), answer.keepsCookies, answer.cachedAt)
             }
             return answer
         } finally {
@@ -1442,7 +1440,7 @@ object VideoSites {
         }
         val text = PhotoReader.mixInto(JSONObject(answer.json), photos).toString()
         if (!answer.signIn.used && !answer.keepsCookies) cacheAnswer(context, read, text)
-        return Answer(text, answer.signIn, answer.keepsCookies)
+        return Answer(text, answer.signIn, answer.keepsCookies, answer.cachedAt)
     }
 
     /**
@@ -1538,10 +1536,20 @@ object VideoSites {
         return SignInUse(true, site, acct.use.source.wire, stale)
     }
 
+    internal class CachedRead(val json: String, val at: Long) {
+        companion object {
+            fun from(entry: JSONObject, url: String, now: Long): CachedRead? {
+                val at = entry.optLong("readAt")
+                if (entry.optString("url") != url || at <= 0 || now - at !in 0 until FRESH_MS) return null
+                val json = entry.optString("json")
+                return if (json.isEmpty()) null else CachedRead(json, at)
+            }
+        }
+    }
+
     /** A read with sign-in off can be private. Keep its short handoff cache separate and in memory only. */
-    private class OffAnswer(val json: String, val at: Long)
-    private val offAnswers = object : LinkedHashMap<String, OffAnswer>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, OffAnswer>?): Boolean = size > 4
+    private val offAnswers = object : LinkedHashMap<String, CachedRead>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedRead>?): Boolean = size > 4
     }
 
     // The bridge asks for the age synchronously on the same worker after read() returns. Keep only the time
@@ -1550,14 +1558,12 @@ object VideoSites {
 
     /** Called under readsLock. A handoff keeps the original expiry, even across a second visit to Options. */
     private fun cachedAnswer(context: Context, url: String, mode: String): Answer? {
-        val json = if (mode == SIGN_IN_OFF) {
+        val entry = if (mode == SIGN_IN_OFF) {
             val now = System.currentTimeMillis()
             offAnswers.entries.removeAll { now - it.value.at !in 0 until FRESH_MS }
-            val entry = offAnswers[url] ?: return null
-            privateReadAt.set(entry.at)
-            entry.json
-        } else cached(context, url) ?: return null
-        return Answer(json, SignInUse(false, SignInSites.siteOf(url) ?: "", null, false))
+            (offAnswers[url] ?: return null).also { privateReadAt.set(it.at) }
+        } else cachedEntry(context, url) ?: return null
+        return Answer(entry.json, SignInUse(false, SignInSites.siteOf(url) ?: "", null, false), cachedAt = entry.at)
     }
 
     /**
@@ -1696,21 +1702,17 @@ object VideoSites {
     private fun accountCacheFile(context: Context, url: String, source: SignInSource): java.io.File =
         java.io.File(SignInFiles.readsDir(context), digest(url + "\u0000" + source.wire))
 
-    private fun sweepOld(dir: java.io.File?, now: Long) {
-        dir?.listFiles()?.forEach { if (now - it.lastModified() > CACHE_KEEP_MS) it.delete() }
-    }
+    private val publicReads = VideoReadCache()
+    private val accountReads = VideoReadCache()
 
     /** The cached read of [url] when it is less than [FRESH_MS] old, else null. Also sweeps entries over 30 minutes old. */
-    fun cached(context: Context, url: String): String? = try {
+    fun cached(context: Context, url: String): String? = cachedEntry(context, url)?.json
+
+    private fun cachedEntry(context: Context, url: String): CachedRead? = try {
         val now = System.currentTimeMillis()
-        sweepOld(cacheDir(context), now)
+        publicReads.sweep(cacheDir(context), now)
         val f = cacheFile(context, url)
-        if (!f.isFile) {
-            null
-        } else {
-            val o = JSONObject(f.readText())
-            if (o.optString("url") == url && now - o.optLong("readAt") in 0 until FRESH_MS) o.optString("json").ifEmpty { null } else null
-        }
+        if (f.isFile) CachedRead.from(JSONObject(f.readText()), url, now) else null
     } catch (t: Throwable) {
         null
     }
@@ -1718,17 +1720,14 @@ object VideoSites {
     /** The cached read of [url] made with your account from [source], when it is less than [FRESH_MS] old. */
     private fun cachedAccount(context: Context, url: String, source: SignInSource, site: String): Answer? = try {
         val now = System.currentTimeMillis()
-        sweepOld(SignInFiles.readsDir(context), now)
+        accountReads.sweep(SignInFiles.readsDir(context), now)
         val f = accountCacheFile(context, url, source)
         if (!f.isFile) {
             null
         } else {
             val o = JSONObject(f.readText())
-            val json = o.optString("json")
-            if (o.optString("url") == url && json.isNotEmpty() && now - o.optLong("readAt") in 0 until FRESH_MS) {
-                Answer(json, SignInUse(true, o.optString("site").ifEmpty { site }, source.wire, false))
-            } else {
-                null
+            CachedRead.from(o, url, now)?.let {
+                Answer(it.json, SignInUse(true, o.optString("site").ifEmpty { site }, source.wire, false), cachedAt = it.at)
             }
         }
     } catch (t: Throwable) {
@@ -1769,16 +1768,6 @@ object VideoSites {
         SignInFiles.clearReadCache(context)
     }
 
-    private fun writeCache(f: java.io.File, body: JSONObject) {
-        try {
-            val tmp = java.io.File(f.path + ".tmp")
-            tmp.writeText(body.toString())
-            if (!tmp.renameTo(f)) tmp.delete()
-        } catch (t: Throwable) {
-            // A cache miss only costs a second read.
-        }
-    }
-
     /** All plain answers, including photo and Spotlight fallbacks, follow the same storage rule. */
     private fun cacheAnswer(context: Context, read: Read, text: String, keepsCookies: Boolean = false) {
         if (read.killing || read.accountOut) return
@@ -1786,7 +1775,7 @@ object VideoSites {
         if (read.mode == SIGN_IN_OFF) {
             synchronized(readsLock) {
                 if (keepsCookies) offAnswers.remove(read.url)
-                else offAnswers[read.url] = OffAnswer(text, System.currentTimeMillis())
+                else offAnswers[read.url] = CachedRead(text, System.currentTimeMillis())
             }
         } else {
             read.cache.stage { if (!keepsCookies) store(context, read.url, text) }
@@ -1795,7 +1784,7 @@ object VideoSites {
 
     private fun store(context: Context, url: String, json: String) {
         try {
-            writeCache(cacheFile(context, url), JSONObject().put("url", url).put("readAt", System.currentTimeMillis()).put("json", json))
+            publicReads.write(cacheFile(context, url), JSONObject().put("url", url).put("readAt", System.currentTimeMillis()).put("json", json).toString())
         } catch (t: Throwable) {
             // A cache miss only costs a second read.
         }
@@ -1803,9 +1792,9 @@ object VideoSites {
 
     private fun storeAccount(context: Context, url: String, source: SignInSource, site: String, json: String) {
         try {
-            writeCache(
+            accountReads.write(
                 accountCacheFile(context, url, source),
-                JSONObject().put("url", url).put("readAt", System.currentTimeMillis()).put("site", site).put("json", json),
+                JSONObject().put("url", url).put("readAt", System.currentTimeMillis()).put("site", site).put("json", json).toString(),
             )
         } catch (t: Throwable) {
             // A cache miss only costs a second read.

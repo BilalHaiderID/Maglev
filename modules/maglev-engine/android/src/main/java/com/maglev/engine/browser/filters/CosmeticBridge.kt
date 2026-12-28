@@ -276,13 +276,22 @@ class CosmeticBridge(
             else if (!asker.privatePage) onTruncated?.invoke("script", script.length, MAX_SCRIPT_CHARS)
         }
         val calls = isolatedCalls(raw.optJSONArray("script_calls"))
-        if (calls.length() > 0) {
+        val base = out.toString()
+        val s = if (calls.length() > 0) {
             val encoded = calls.toString()
-            if (encoded.length <= MAX_SCRIPT_CHARS && out.toString().length + encoded.length + 20 < MAX_REPLY_CHARS) {
-                out.put("script_calls", calls)
-            } else if (!asker.privatePage) onTruncated?.invoke("script_calls", encoded.length, MAX_SCRIPT_CHARS)
-        }
-        val s = out.toString()
+            if (encoded.length <= MAX_SCRIPT_CHARS && base.length + encoded.length + 20 < MAX_REPLY_CHARS) {
+                // Both values are already JSON. Replace the closing brace of the nonempty object.
+                buildString(base.length + encoded.length + 17) {
+                    append(base, 0, base.length - 1)
+                    append(",\"script_calls\":")
+                    append(encoded)
+                    append('}')
+                }
+            } else {
+                if (!asker.privatePage) onTruncated?.invoke("script_calls", encoded.length, MAX_SCRIPT_CHARS)
+                base
+            }
+        } else base
         // Over the size cap: send nothing rather than half a list that hides the wrong things.
         if (s.length > MAX_REPLY_CHARS) {
             if (!asker.privatePage) onTruncated?.invoke("reply", s.length, MAX_REPLY_CHARS)

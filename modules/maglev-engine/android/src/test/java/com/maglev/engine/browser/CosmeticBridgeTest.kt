@@ -224,6 +224,27 @@ class CosmeticBridgeTest {
         assertEquals(CosmeticBridge.MAX_SCRIPT_CALLS, cut.getJSONArray("script_calls").length())
     }
 
+    @Test fun shapedCallsKeepEscapedDataAndRespectReplyLimit() {
+        val page = BridgePage("site.example", "https", privatePage = false) { true }
+        val bridge = CosmeticBridge(page = { page })
+        val call = JSONObject().put("name", "removeAttr").put("args", JSONArray().put("a\"b\\c"))
+        val raw = JSONObject().put("hide", JSONArray().put(".a\"b")).put("script_calls", JSONArray().put(call))
+        val result = JSONObject(bridge.shape(raw, page))
+        assertEquals(".a\"b", result.getJSONArray("css").getString(0))
+        assertEquals("a\"b\\c", result.getJSONArray("script_calls").getJSONObject(0).getJSONArray("args").getString(0))
+        // The stylesheet fits on its own. Dropping the calls must preserve the complete stylesheet.
+        val limit = CosmeticBridge.MAX_REPLY_CHARS
+        val empty = JSONObject().put("hide", JSONArray().put(""))
+        val selector = "x".repeat(limit - bridge.shape(empty, page).length)
+        raw.put("hide", JSONArray().put(selector))
+        val atLimit = bridge.shape(raw, page)
+        assertEquals(limit, atLimit.length)
+        assertFalse(JSONObject(atLimit).has("script_calls"))
+        assertEquals(selector, JSONObject(atLimit).getJSONArray("css").getString(0))
+        val huge = JSONObject().put("hide", JSONArray().put(selector + "x"))
+        assertEquals(CosmeticBridge.EMPTY, bridge.shape(huge, page))
+    }
+
     @Test fun theCallsGoToTheIsolatedWorldOnly() {
         val json = JSONObject().put("css", JSONArray()).put("generichide", true).put("script", "run()").put("script_calls", calls("removeAttr")).toString()
         val a = UrlAnswer(json, stylesGiven = true, notYet = false)

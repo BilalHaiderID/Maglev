@@ -1400,8 +1400,7 @@ check('both worlds send that address, and Maglev takes the rules from it alone',
   assert(/lookUp\(address, uri\.host\.orEmpty\(\)/.test(answer) && /FilterStore\.cosmetic\(url\)/.test(bridge), 'the rules are those of the address that was sent');
   assert(!/asker\.host/.test(answer), 'the page the view shows says nothing about whose rules a frame gets');
   assert(/CHECKS_ONLY = """\{"css":\[\],"procedural":\[\],"exceptions":\[\],"generichide":true\}"""/.test(bridge), 'the safety-only reply has generichide true and no css or script');
-  assert(/MAX_SCRIPT_CALLS/.test(bridge) && /out\.put\("script_calls", calls\)/.test(bridge), 'structured script_calls are forwarded within caps');
-  assert(/out\.toString\(\)\.length \+ encoded\.length \+ 20 < MAX_REPLY_CHARS/.test(bridge), 'script_calls never push reply past MAX_REPLY_CHARS');
+  // CosmeticBridgeTest exercises forwarding, escaping and the reply size limit on the actual bridge.
 });
 
 check('script_calls stays optional and lossless, and names only the scriptlets the isolated world has a copy of', () => {

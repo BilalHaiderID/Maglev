@@ -1436,8 +1436,7 @@ object EngineHost {
             telemetryGate.offer { number ->
                 forceEmit = false
                 lastEmitAt = nowMs
-                @Suppress("UNCHECKED_CAST")
-                val body = LinkedHashMap(Json.camelize(withFileMissing(res)) as Map<String, Any?>)
+                val body = Json.camelMap(withFileMissing(res))
                 body["serviceBlocked"] = serviceBlocked
                 body["seq"] = number.toDouble()
                 emit("onTelemetry", body)
