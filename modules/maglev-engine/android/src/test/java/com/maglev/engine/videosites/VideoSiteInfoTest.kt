@@ -112,6 +112,7 @@ class VideoSiteInfoTest {
         ]}""")
         val info = VideoSiteInfo.build(read)
         assertEquals(listOf("audio-en"), info.options.map { it.id })
+        assertEquals("en", VideoSiteInfo.addOptions(info, info.options.single(), "https://media.test/watch", null)["audioLanguage"])
         assertEquals(listOf("en"), info.audioSources.map { it.id })
     }
 

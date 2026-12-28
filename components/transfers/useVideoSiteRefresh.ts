@@ -128,7 +128,7 @@ async function readAgain(d: DownloadSnapshot, refreshDownloadUrl: RefreshUrl, up
     if (option.stream) {
       // A stream download keeps its quality, sound track and audio choice in the engine; it only needs the new
       // playlist. Same segment count goes on from the next missing segment, otherwise the engine starts it over.
-      return offer(refreshDownloadUrl, d.id, option.video.url, { headers: engineHeaders(option.video), pageUrl, fromRead: true, ...videoOf(info) });
+      return offer(refreshDownloadUrl, d.id, option.video.url, { ...audioLanguageOption(option), headers: engineHeaders(option.video), pageUrl, fromRead: true, ...videoOf(info) });
     }
     const parts = partsOption(option);
     // `fromRead`: this link came from a read, so Kotlin adds the cookies that read set (the engine ignores the mark here).

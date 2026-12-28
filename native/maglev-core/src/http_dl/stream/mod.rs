@@ -370,6 +370,11 @@ fn default_chunks() -> u32 {
 }
 
 impl StreamRec {
+    /// Separate site files and standalone HLS media playlists have no manifest rendition to consult.
+    pub fn uses_site_language(&self) -> bool {
+        self.kind == StreamKind::Parts || (self.kind == StreamKind::Hls && self.variant_id.starts_with("hm1"))
+    }
+
     pub fn spec(&self) -> StreamSpec {
         StreamSpec { kind: self.kind, variant_id: self.variant_id.clone(), audio_id: self.audio_id.clone() }
     }

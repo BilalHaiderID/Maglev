@@ -403,6 +403,9 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
   const tagged = fixture('youtube');
   for (const f of tagged.formats) f.language = f.vcodec === 'none' ? 'gu' : 'en';
   const joined = V.buildVideoSiteInfo(tagged).options.find((o) => o.audio);
+  const solo = { stream: 'hls', video: { soundIdentity: { language: 'es' } } };
+  check('a shared playlist cannot identify its own sound', !V.audioLanguageOption({ ...solo, video: { ...solo.video, sharedStreamSoundConflict: true } }).audioLanguage);
+  check("single site playlist keeps the selected language", V.audioLanguageOption(solo).audioLanguage === "es");
   check('joined video takes Gujarati from the selected audio', joined && V.audioLanguageOption(joined).audioLanguage === 'gu');
   const parts = V.partsOption(top);
   check('parts: video and audio links with exact sizes', parts && parts.video.url === top.video.url && parts.audio.url === top.audio.url && parts.video.size === 257619653 && parts.audio.size === 10271496);

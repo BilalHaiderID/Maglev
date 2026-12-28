@@ -583,7 +583,7 @@ impl Downloads {
         next.split_off = false;
         next.boost_off = false;
         next.mux_needed = false;
-        if next.stream.is_some() {
+        if next.stream.as_ref().is_some_and(|s| !s.uses_site_language()) {
             next.mux_language = None;
         }
         next.mux_progress = None;

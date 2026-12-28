@@ -1402,8 +1402,7 @@ impl Downloads {
             r.held = held;
             r.size = Some(held);
             r.mux_needed = mux;
-            // Separate files carry the site's language on the record, without a manifest.
-            if !r.stream.as_ref().is_some_and(|s| s.kind == StreamKind::Parts) {
+            if !r.stream.as_ref().is_some_and(|s| s.uses_site_language()) {
                 r.mux_language = mux_language(resolved.audio_language.as_deref());
             }
             r.mux_progress = None;

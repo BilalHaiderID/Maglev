@@ -398,7 +398,8 @@ object VideoSiteInfo {
         val headers = LinkedHashMap<String, String>()
         f.optJSONObject("http_headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
         val conflict = if (hlsSoundTarget(f) in soundConflicts) StreamSoundConflict(identifiedLanguage(f.opt("language"))) else null
-        return Part(streamUrlOf(f) ?: "", headers, null, conflict)
+        val language = if (conflict == null) identifiedLanguage(f.opt("language")) else null
+        return Part(streamUrlOf(f) ?: "", headers, null, conflict, language)
     }
 
     /** A stream's size is never stated: the bitrate (audio gives `abr`) times the length, or null when either is unknown. */

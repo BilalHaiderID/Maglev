@@ -1363,10 +1363,11 @@ async fn only_a_single_ts_track_video_stream_waits_to_be_rewrapped_into_mp4() {
     let dir = tmpdir("rewrap-audio");
     let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
     let url = format!("http://127.0.0.1:{port}/ts.m3u8");
-    let opts = r#"{"name":"Clip","extract_audio":true,"stream":{"kind":"hls","variant_id":"v0"}}"#.replace("v0", &crate::http_dl::stream::plan::media_variant_id(&url));
+    let opts = r#"{"name":"Clip","audio_language":"es","extract_audio":true,"stream":{"kind":"hls","variant_id":"v0"}}"#.replace("v0", &crate::http_dl::stream::plan::media_variant_id(&url));
     d.add(&url, &opts).unwrap();
     let snap = wait_state(&d, "verifying").await;
     assert_eq!(snap["name"], "Clip.m4a");
+    assert_eq!(snap["mux_language"], "es");
     assert_eq!((snap["mux_needed"].clone(), snap["remux_to_mp4"].clone()), (true.into(), false.into()));
     d.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
