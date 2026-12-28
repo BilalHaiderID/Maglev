@@ -137,6 +137,9 @@ pub struct DlRecord {
     /// All bytes of a stream with separate video and audio parts (or a single file waiting for audio extraction or an
     /// MP4 rewrap) are in.
     pub mux_needed: bool,
+    /// Kept with the downloaded tracks so a process restart or a failed join needs no new playlist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mux_language: Option<String>,
     /// An HLS stream of one MPEG-TS track: once its bytes are in, Kotlin rewraps `<name>.part` into the MP4 `<name>`
     /// (no re-encoding). When that can't be done the bytes are kept and the download finishes as a `.ts` file instead
     /// (`finish_mux`). Set once, when the first probe picks the name; records from before this field load as false
@@ -314,6 +317,7 @@ impl Default for DlRecord {
             stream: None,
             verify_stream_prefix: false,
             mux_needed: false,
+            mux_language: None,
             remux_to_mp4: false,
             ts_fallback: None,
             extract_audio: false,

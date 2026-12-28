@@ -5193,9 +5193,12 @@ object EngineHost {
                     job,
                     mux = { v, a, o ->
                         if (c == null) {
-                            StreamMuxer.mux(v, a, o)
+                            StreamMuxer.mux(v, a, o, audioLanguage = job.audioLanguage)
                         } else {
-                            val r = StreamMuxer.mux(c, job.id, v, a, o, com.maglev.engine.videosites.VideoEmbed.finisher(c, job.id))
+                            val r = StreamMuxer.mux(
+                                c, job.id, v, a, o, com.maglev.engine.videosites.VideoEmbed.finisher(c, job.id),
+                                audioLanguage = job.audioLanguage,
+                            )
                             Log.i(TAG, "join ${job.id}: ${r.bytes / 1024} KiB via ${r.route} (${r.reason}), mux ${r.muxMs} ms, copy ${r.copyMs} ms")
                         }
                     },
@@ -5206,17 +5209,17 @@ object EngineHost {
                     },
                     remux = { src, o ->
                         if (c == null) {
-                            StreamMuxer.remux(src, o)
+                            StreamMuxer.remux(src, o, audioLanguage = job.audioLanguage)
                         } else {
-                            val r = StreamMuxer.remux(c, job.id, src, o, com.maglev.engine.videosites.VideoEmbed.finisher(c, job.id))
+                            val r = StreamMuxer.remux(c, job.id, src, o, com.maglev.engine.videosites.VideoEmbed.finisher(c, job.id), audioLanguage = job.audioLanguage)
                             Log.i(TAG, "rewrap ${job.id}: ${r.bytes / 1024} KiB via ${r.route} (${r.reason}), mux ${r.muxMs} ms, copy ${r.copyMs} ms")
                         }
                     },
                     extract = { src, o ->
                         if (c == null) {
-                            StreamMuxer.extractAudio(src, o)
+                            StreamMuxer.extractAudio(src, o, audioLanguage = job.audioLanguage)
                         } else {
-                            val r = StreamMuxer.extractAudio(c, job.id, src, o)
+                            val r = StreamMuxer.extractAudio(c, job.id, src, o, audioLanguage = job.audioLanguage)
                             Log.i(TAG, "extractAudio ${job.id}: ${r.bytes / 1024} KiB via ${r.route} (${r.reason}), mux ${r.muxMs} ms, copy ${r.copyMs} ms")
                         }
                     },
@@ -5230,7 +5233,7 @@ object EngineHost {
                     convert = convert@{ src, o, spec ->
                         if (spec.format == "m4a") {
                             joinTries.begin(job.id) { muxTracker.isWaiting(job.id) }
-                            return@convert saveM4a(c, job.id, src, o, spec)
+                            return@convert saveM4a(c, job.id, src, o, spec, job.audioLanguage)
                         }
                         val opus = spec.format == "opus"
                         if (c == null) throw StreamMuxer.MuxException(if (opus) OpusRoute.FAILED else Mp3Route.FAILED)
@@ -5288,7 +5291,7 @@ object EngineHost {
      * decoder runs, so it doesn't wait for the conversion slot. Without tags it saves the sound as before tags existed.
      * True when the downloaded part itself was moved into place (see [M4aRoute.Report.moved]).
      */
-    private fun saveM4a(c: Context?, id: String, src: File, o: File, spec: AudioConvert): Boolean {
+    private fun saveM4a(c: Context?, id: String, src: File, o: File, spec: AudioConvert, audioLanguage: String?): Boolean {
         // No context, no temp-file route: fail as MP3 and Opus do, rather than write the real name in place.
         if (c == null) throw StreamMuxer.MuxException(StreamMuxer.failedMessage(true))
         // Only a picture Maglev made for this download is read; anything else is ignored.
@@ -5298,7 +5301,7 @@ object EngineHost {
         val r = M4aRoute.convert(
             c, id, src, o,
             M4aRoute.Spec(spec.title, spec.artist, spec.album, spec.track, cover, com.maglev.engine.videosites.LyricsStaging.forEmbed(c, id), spec.trackTotal),
-            spec.asIs,
+            spec.asIs, audioLanguage,
             isCancelled = { !muxTracker.isWaiting(id) },
             onProgress = { p -> NativeCore.nativeMuxProgress(id, p) },
         )

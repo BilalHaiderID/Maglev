@@ -75,7 +75,7 @@ async function save(privateOpen, activeMode, accountOn = false) {
     privateOpen, activeMode, tier: null, url, info: { thumbnail: url + '/cover', title: 'Track', artist: 'Artist', lyricsCaptions: 'en' },
     picked: { video: { url }, ext: 'mp4' }, itemMode: false, addingRef: {}, needsLanguage: false, requestedPost: {},
     refreshingRef: {}, startAfterReadRef: {}, readAt: 1, postPickKey: noop, answerIsFresh: () => true,
-    partsOption: () => activeMode === 'video' ? {} : null, audioSave: { ext: 'm4a', audioFormat: 'm4a' },
+    audioLanguageOption: () => ({}), partsOption: () => activeMode === 'video' ? {} : null, audioSave: { ext: 'm4a', audioFormat: 'm4a' },
     audioFormat: 'm4a', fetchCover: async () => 'cover', coverPath: x => x, dropCover: noop, itemTiles: [],
     engineHeaders: noop, spotlight: null, statsOption: stats => ({ stats }), audioFormatOf: noop, videoFormat: noop,
     durationSec: null, baseName: 'Track', sanitizeFileName: x => x, saveOptions: noop, save: { remember: noop },

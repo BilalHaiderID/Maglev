@@ -28,6 +28,7 @@ pub struct Dash {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioSet {
     pub index: usize,
+    pub manifest_id: Option<String>,
     pub lang: Option<String>,
     pub label: Option<String>,
     pub reps: Vec<DashRep>,
@@ -43,6 +44,8 @@ impl AudioSet {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DashRep {
     pub id: String,
+    pub representation_id: String,
+    pub lang: Option<String>,
     pub bandwidth: u64,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -334,6 +337,8 @@ fn build_rep(
     };
     Ok(DashRep {
         id,
+        representation_id: rep_id.to_owned(),
+        lang: inherited(&nodes[..2], "lang").map(str::to_string),
         bandwidth,
         width: parse_u32(inherited(&nodes[..2], "width")),
         height: parse_u32(inherited(&nodes[..2], "height")),
@@ -483,6 +488,7 @@ pub fn parse(text: &str, base: &str) -> Result<Dash, StreamError> {
         if set_kind == Kind::Audio && !set_reps.is_empty() {
             audio.push(AudioSet {
                 index: ai,
+                manifest_id: adapt.attribute("id").map(str::to_owned),
                 lang: adapt.attribute("lang").map(str::to_string),
                 label: child(adapt, "Label").and_then(|l| l.text()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
                 reps: set_reps,

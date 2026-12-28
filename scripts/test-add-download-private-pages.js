@@ -131,7 +131,7 @@ async function scenario({ privateAtStart = true, slow = false, direct = false, p
       picked: { video: { url: 'https://example.test/audio' }, ext: 'm4a' },
       itemMode: false, addingRef: { current: false }, needsLanguage: false, requestedPost: {}, activeMode: 'audio', itemTiles: [],
       refreshingRef: { current: false }, startAfterReadRef: {}, readAt: Date.now(), privateOpen, accountOn: false,
-      postPickKey: () => 'audio', answerIsFresh: () => true, partsOption: () => null, audioSave: { ext: 'm4a', audioFormat: 'm4a' }, audioFormat: 'm4a',
+      postPickKey: () => 'audio', answerIsFresh: () => true, audioLanguageOption: () => ({}), partsOption: () => null, audioSave: { ext: 'm4a', audioFormat: 'm4a' }, audioFormat: 'm4a',
       fetchCover: async () => { coverCalls++; return '/tmp/cover'; }, coverPath: x => x, dropCover: noop,
       engineHeaders: () => ({}), spotlight: null, url: 'https://example.test/song', statsOption: () => ({}), audioFormatOf: () => 'm4a',
       durationSec: null, baseName: 'Audio', sanitizeFileName: x => x, saveOptions: () => ({}), save: { target: null, remember: noop },

@@ -112,6 +112,7 @@ class VideoSiteInfoTest {
         ]}""")
         val info = VideoSiteInfo.build(read)
         assertEquals(listOf("audio-en"), info.options.map { it.id })
+        assertEquals("en", VideoSiteInfo.addOptions(info, info.options.single(), "https://media.test/watch", null)["audioLanguage"])
         assertEquals(listOf("en"), info.audioSources.map { it.id })
     }
 
@@ -180,6 +181,18 @@ class VideoSiteInfoTest {
         val conversion = AudioAdd.Choice(prefs, null, video.copy(audioOnly = true))
         assertEquals(big, conversion.needBytes)
         assertEquals(null, conversion.outputBytes)
+    }
+
+    @Test fun joinedSoundKeepsItsOwnLanguage() {
+        val read = fixture("youtube")
+        val formats = read.getJSONArray("formats")
+        for (i in 0 until formats.length()) {
+            val f = formats.getJSONObject(i)
+            f.put("language", if (f.optString("vcodec") == "none") "gu" else "en")
+        }
+        val info = VideoSiteInfo.build(read)
+        val row = info.options.first { it.audio != null }
+        assertEquals("gu", VideoSiteInfo.addOptions(info, row, "https://www.youtube.com/watch?v=x", null)["audioLanguage"])
     }
 
     @Test fun youTubeMatchesTheAppPick() {

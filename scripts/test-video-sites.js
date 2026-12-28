@@ -400,6 +400,13 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
   check('base name falls back to the site and id, then Video', V.suggestedBaseName({ ...ig, title: '', id: 'abc' }, ig.options[0]) === 'Instagram abc' && V.suggestedBaseName({ ...ig, title: '', id: '', site: '' }, ig.options[0]) === 'Video');
   const hdr = V.engineHeaders({ url: 'https://a.test', size: null, headers: { 'user-agent': 'UA', Referer: 'https://r.test', Accept: 'x', 'Sec-Fetch-Mode': 'navigate' } });
   check('only the headers the engine understands are sent', JSON.stringify(hdr) === JSON.stringify({ 'User-Agent': 'UA', Referer: 'https://r.test' }), hdr);
+  const tagged = fixture('youtube');
+  for (const f of tagged.formats) f.language = f.vcodec === 'none' ? 'gu' : 'en';
+  const joined = V.buildVideoSiteInfo(tagged).options.find((o) => o.audio);
+  const solo = { stream: 'hls', video: { soundIdentity: { language: 'es' } } };
+  check('a shared playlist cannot identify its own sound', !V.audioLanguageOption({ ...solo, video: { ...solo.video, sharedStreamSoundConflict: true } }).audioLanguage);
+  check("single site playlist keeps the selected language", V.audioLanguageOption(solo).audioLanguage === "es");
+  check('joined video takes Gujarati from the selected audio', joined && V.audioLanguageOption(joined).audioLanguage === 'gu');
   const parts = V.partsOption(top);
   check('parts: video and audio links with exact sizes', parts && parts.video.url === top.video.url && parts.audio.url === top.audio.url && parts.video.size === 257619653 && parts.audio.size === 10271496);
   check('parts: a single file has none', V.partsOption(x.options[0]) === null && V.partsOption(aud) === null);

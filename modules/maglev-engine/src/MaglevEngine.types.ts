@@ -1456,6 +1456,8 @@ export interface DownloadOptions {
   mp3Bitrate?: number;
   /** Written into the MP3, Opus or M4A file as its title and artist (the song's artists, else the uploader), when not empty. */
   audioTitle?: string;
+  /** Language of the selected site audio, used when writing MP4 or M4A. */
+  audioLanguage?: string;
   audioArtist?: string;
   /** Written into the MP3, Opus or M4A file as its album and track number (1 to 65535), when given. */
   audioAlbum?: string;

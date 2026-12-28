@@ -2003,6 +2003,12 @@ export function engineHeaders(p: VideoSitePart): { Cookie?: string; Referer?: st
   return out;
 }
 
+/** Only the selected sound format describes a join. A master playlist resolves its own audio in the engine. */
+export function audioLanguageOption(option: VideoSiteOption): { audioLanguage?: string } {
+  const language = (option.audio ?? option.video).soundIdentity?.language;
+  return language && !option.video.sharedStreamSoundConflict ? { audioLanguage: language } : {};
+}
+
 /** `options.parts` of `addDownload`, or null for a single file. */
 export function partsOption(option: VideoSiteOption): { video: { url: string; size?: number }; audio: { url: string; size?: number } } | null {
   if (!option.audio) return null;
