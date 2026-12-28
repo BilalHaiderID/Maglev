@@ -22,7 +22,7 @@ object CosmeticScripts {
     const val WORLD_NAME = "maglev"
 
     /**
-     * The hider. `host` is `{ask(kind, payload, cb), sheet(cssText)}`; `r` is the answer for the frame:
+     * The hider. `host` is `{ask(kind, payload, cb), hide(selectors)}`; `r` is the answer for the frame:
      * `{css, procedural, exceptions, generichide}`. `ask("ids", {classes, ids, exceptions}, cb)` calls `cb(selectors)`, or `cb(null)`
      * when the allowance for such questions is used up (model: specs/filter-lists/HiderQuestions.tla). `blankFrame` is the
      * document to work on when it isn't this script's own ([BLANK_FRAMES]).
@@ -57,7 +57,7 @@ object CosmeticScripts {
       if (c.length || n.length) {
         host.ask('ids', { classes: c, ids: n, exceptions: exceptions }, function (sel) {
           if (!sel) askLater(c, n);
-          else if (sel.length) host.sheet(rulesOf(sel));
+          else if (sel.length) host.hide(sel);
         });
       }
       if (newC.length || newI.length) later();
@@ -293,25 +293,55 @@ object CosmeticScripts {
     /** Adds CSS to the document, or to that of a blank frame in it: a constructed stylesheet, or a `<style>` element where those aren't available. */
     private const val SHEET = """
   var pageDocument = document;
-  function addSheet(css, blankFrame) {
-    if (!css) return;
+  function adoptSheet(css, blankFrame) {
     var document = blankFrame || pageDocument;
-    try {
-      // A document takes only sheets made in its own window.
-      var s = blankFrame ? new blankFrame.defaultView.CSSStyleSheet() : new CSSStyleSheet();
-      s.replaceSync(css);
-      document.adoptedStyleSheets = document.adoptedStyleSheets.concat([s]);
-      return;
-    } catch (e) {}
+    // A document takes only sheets made in its own window.
+    var s = blankFrame ? new blankFrame.defaultView.CSSStyleSheet() : new CSSStyleSheet();
+    if (css) s.replaceSync(css);
+    document.adoptedStyleSheets = document.adoptedStyleSheets.concat([s]);
+    return s;
+  }
+  function addStyle(css, document) {
     var st = document.createElement('style');
     st.textContent = css;
     var add = function () { var h = document.head || document.documentElement; if (h) { h.appendChild(st); return true; } return false; };
     if (!add()) { var w = new MutationObserver(function () { if (add()) w.disconnect(); }); w.observe(document, { childList: true }); }
+    return st;
   }
+  function addSheet(css, blankFrame) {
+    if (!css) return;
+    try { adoptSheet(css, blankFrame); }
+    catch (e) { addStyle(css, blankFrame || pageDocument); }
+  }
+  function ruleOf(selector) { return selector + '{display:none!important}'; }
   function rulesOf(list) {
     var out = [];
-    for (var i = 0; i < list.length; i++) out.push(list[i] + '{display:none!important}');
+    for (var i = 0; i < list.length; i++) out.push(ruleOf(list[i]));
     return out.join('\n');
+  }
+  function genericSheet(blankFrame) {
+    var document = blankFrame || pageDocument;
+    var sheet = null, style = null, applied = new Set();
+    return function (selectors) {
+      var fresh = selectors.filter(function (sel) {
+        if (applied.has(sel)) return false;
+        applied.add(sel);
+        return true;
+      });
+      if (!fresh.length) return;
+      if (!sheet && !style) {
+        try { sheet = adoptSheet('', blankFrame); }
+        catch (e) { style = addStyle('', document); }
+      }
+      if (sheet) {
+        // Append only new rules. Unsupported selectors must leave the rest of the batch intact.
+        for (var i = 0; i < fresh.length; i++) {
+          try { sheet.insertRule(ruleOf(fresh[i]), sheet.cssRules.length); } catch (e) {}
+        }
+      } else {
+        style.appendChild(document.createTextNode(rulesOf(fresh) + '\n'));
+      }
+    };
   }
 """
 
@@ -464,7 +494,7 @@ object CosmeticScripts {
             append(
                 """
     if ((r.procedural && r.procedural.length) || !r.generichide) Hider({
-      sheet: addSheet,
+      hide: genericSheet(),
       ask: function (kind, payload, cb) {
         try { var a = JSON.parse(b.hiddenIds(JSON.stringify(payload.classes), JSON.stringify(payload.ids), JSON.stringify(payload.exceptions))); cb(a.again ? null : a.selectors || []); } catch (e) {}
       }
@@ -497,7 +527,7 @@ object CosmeticScripts {
         if (styles === null) styles = rulesOf(m.css || []);
         addSheet(styles, doc);
         if ((m.procedural && m.procedural.length) || m.generichide === false) {
-          Hider({ sheet: function (css) { addSheet(css, doc); }, ask: ask }, m, doc);
+          Hider({ hide: genericSheet(doc), ask: ask }, m, doc);
         }
       });
     }
@@ -694,7 +724,7 @@ object CosmeticScripts {
         started = true;
         if (m.css && m.css.length) addSheet(rulesOf(m.css));
         if ((m.procedural && m.procedural.length) || m.generichide === false) {
-          Hider({ sheet: addSheet, ask: askIds }, m);
+          Hider({ hide: genericSheet(), ask: askIds }, m);
         }
         // An answer without this one means that blocking is off here.
         if (typeof m.generichide === 'boolean') tendBlankFrames(rulesForFrames, askIdsForFrame);

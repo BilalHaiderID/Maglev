@@ -1018,7 +1018,7 @@ function hidden(r, elements, turns = 6) {
   const body = /private const val HIDER_BODY = """([\s\S]*?)"""/.exec(read(`${BROWSER}/filters/CosmeticScripts.kt`));
   assert(body, 'HIDER_BODY missing');
   vm.runInContext(`(function () { ${body[1]}\nHider(host, r); })()`, vm.createContext({
-    r, host: { ask: (kind, payload) => log.asked.push(JSON.parse(JSON.stringify(payload))), sheet: () => {} },
+    r, host: { ask: (kind, payload) => log.asked.push(JSON.parse(JSON.stringify(payload))), hide: () => {} },
     document: { documentElement: root, readyState: 'complete', querySelectorAll: () => elements },
     setTimeout: (f) => log.timers.push(f), clearTimeout: () => {},
     MutationObserver: class { constructor(cb) { log.observers.push(cb); } observe() {} disconnect() {} },
@@ -1061,9 +1061,8 @@ function askingHider(names, { room, late = true }) {
     r: { generichide: false },
     host: {
       ask: (kind, payload, cb) => { p.asked.push({ at: p.now, classes: [...payload.classes] }); const yes = room(p.now); reply(() => cb(yes ? payload.classes.map((c) => '.' + c) : null)); },
-      sheet: (css) => p.sheets.push(...css),
+      hide: (selectors) => p.sheets.push(...selectors),
     },
-    rulesOf: (list) => list,
     document: { documentElement: root, readyState: 'complete', querySelectorAll: () => [] },
     setTimeout: p.setTimeout,
     clearTimeout: p.clearTimeout,
@@ -1122,7 +1121,7 @@ function isolatedWorld(answers, { callsThrow = false, address = 'https://shop.te
   vm.runInContext(`(function () { ${body[1]} })()`, vm.createContext({
     h, JSON, frameAddress: () => address, location: { href },
     setTimeout: (f, ms) => { log.waits.push(ms); f(); },
-    addSheet: (css) => log.sheets.push(css), rulesOf: (list) => list.join(','), tendBlankFrames: () => {},
+    addSheet: (css) => log.sheets.push(css), rulesOf: (list) => list.join(','), tendBlankFrames: () => {}, genericSheet: () => {},
     Hider: (host, r) => { log.hiders.push(r); log.order.push('hider'); },
     runIsolatedCalls: (calls) => { log.order.push('calls'); if (callsThrow) throw new Error('storage'); log.calls.push(JSON.parse(JSON.stringify(calls))); },
   }));
@@ -1421,7 +1420,7 @@ function hiderPage(filters, { state = 'loading', root = true, find = () => [], g
   p.rootAppears = () => { document.documentElement = doc; p.observers[0].cb([]); };
   p.changes = () => p.observers[p.observers.length - 1].cb([{ type: 'attributes', target: doc }]);
   p.settle = () => { for (const t of p.timers.splice(0)) t.f(); for (const i of p.idle.splice(0)) i.f(); };
-  vm.runInContext(`${hider}\nHider({ sheet: () => {}, ask: () => {} }, { generichide: true, procedural: ${JSON.stringify(filters.map((f) => JSON.stringify(f)))} });`, vm.createContext({
+  vm.runInContext(`${hider}\nHider({ hide: () => {}, ask: () => {} }, { generichide: true, procedural: ${JSON.stringify(filters.map((f) => JSON.stringify(f)))} });`, vm.createContext({
     ...globals, document, location: { pathname: '/', search: '' },
     MutationObserver: class { constructor(cb) { this.cb = cb; p.observers.push(this); } observe() {} disconnect() {} },
     setTimeout: (f, ms) => p.timers.push({ f, ms }), clearTimeout: (id) => { p.timers.splice(id - 1, 1); },
@@ -1509,7 +1508,7 @@ check('procedural :xpath starts at the document and keeps elements only, and an 
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
     Date, RegExp, JSON, Array, Math,
   });
-  vm.runInContext(`${hider}\nHider({ sheet: () => {}, ask: () => {} }, { generichide: true, procedural: [JSON.stringify({ selector: [{ type: 'xpath', arg: '//div' }], action: { type: 'remove' } }), JSON.stringify({ selector: [{ type: 'css-selector', arg: 'div:has(.ad)' }], action: { type: 'remove' } })] });`, hCtx);
+  vm.runInContext(`${hider}\nHider({ hide: () => {}, ask: () => {} }, { generichide: true, procedural: [JSON.stringify({ selector: [{ type: 'xpath', arg: '//div' }], action: { type: 'remove' } }), JSON.stringify({ selector: [{ type: 'css-selector', arg: 'div:has(.ad)' }], action: { type: 'remove' } })] });`, hCtx);
   assert.deepStrictEqual(removed, ['el'], 'standalone :xpath removes element node and ignores non-element node; :has SyntaxError does not throw');
 });
 
@@ -1673,6 +1672,49 @@ function assembled(fn, ...on) {
     .map(([, raw, quoted, name]) => (raw !== undefined ? text(raw) : quoted !== undefined ? text(JSON.parse(`"${quoted}"`)) : part(name))).join('');
 }
 
+function sheetRecording(record) {
+  return class {
+    cssRules = [];
+    replaceSync(css) { record(css); }
+    insertRule(rule, at) {
+      if (rule.startsWith('.bad:unsupported')) throw new SyntaxError('unsupported selector');
+      assert.strictEqual(at, this.cssRules.length);
+      this.cssRules.push(rule);
+      record(rule);
+    }
+  };
+}
+
+check('generic hiding appends each valid selector once to a single stylesheet', () => {
+  for (const fallback of [false, true]) {
+    const styles = [];
+    const document = {
+      adoptedStyleSheets: ['page sheet'],
+      head: { appendChild: (style) => styles.push(style) },
+      createElement: () => ({ textContent: '', appendChild(text) { this.textContent += text; } }),
+      createTextNode: (text) => text,
+    };
+    vm.runInNewContext(`${injected('SHEET')}
+      var hide = genericSheet();
+      hide(['.ad', '.bad:unsupported', '.ad']);
+      hide(['#more', '.ad']);
+    `, {
+      document,
+      CSSStyleSheet: fallback ? undefined : sheetRecording(() => {}),
+    });
+    if (fallback) {
+      assert.strictEqual(document.adoptedStyleSheets.length, 1);
+      assert.strictEqual(styles.length, 1);
+      assert.strictEqual(styles[0].textContent.match(/\.ad\{/g).length, 1);
+      assert(styles[0].textContent.includes('#more{'));
+    } else {
+      assert.strictEqual(styles.length, 0);
+      assert.strictEqual(document.adoptedStyleSheets.length, 2);
+      assert.deepStrictEqual(document.adoptedStyleSheets[1].cssRules, ['.ad{display:none!important}', '#more{display:none!important}']);
+    }
+  }
+});
+
 // Runs a whole script in the frame `win` with one element in it, and gives back what it did there. `extra` adds the bridge.
 function runWhole(win, script, extra, options) {
   const got = { sheets: [], asked: [], locked: node(['data-lock']) };
@@ -1682,7 +1724,7 @@ function runWhole(win, script, extra, options) {
       readyState: 'complete', documentElement: root, adoptedStyleSheets: [], baseURI: 'about:srcdoc', addEventListener() {}, removeEventListener() {},
       querySelectorAll: (sel) => (sel === '[data-lock]' ? [got.locked] : []),
     },
-    CSSStyleSheet: class { replaceSync(css) { got.sheets.push(css); } },
+    CSSStyleSheet: sheetRecording((css) => got.sheets.push(css)),
     MutationObserver: class { observe() {} disconnect() {} },
     CSS: { escape: (x) => x }, setTimeout: (f) => f(), clearTimeout() {}, WeakMap, URL, Proxy, Reflect,
     WebSocket: class {}, Navigator: class { sendBeacon() {} },
@@ -1730,7 +1772,7 @@ function pageWithFrames(frames, answer, ids, url = 'https://shop.test/a') {
   const root = (inner = [], names = []) => ({ nodeType: 1, localName: 'html', id: '', classList: names, querySelectorAll: (sel) => (sel === 'iframe' ? inner : []) });
   p.docOf = (name, address, inner, names) => ({
     URL: address, readyState: 'complete', documentElement: root(inner, names), adoptedStyleSheets: [], addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [], root,
-    defaultView: { CSSStyleSheet: class { replaceSync(css) { p.sheets.push([name, css]); } } },
+    defaultView: { CSSStyleSheet: sheetRecording((css) => p.sheets.push([name, css])) },
   });
   p.frame = ({ doc = null, sandbox = null, ...attrs }) => ({
     nodeType: 1, localName: 'iframe', id: '', classList: [], querySelectorAll: () => [], contentDocument: doc, sandbox: { contains: (t) => sandbox.split(' ').includes(t) },
