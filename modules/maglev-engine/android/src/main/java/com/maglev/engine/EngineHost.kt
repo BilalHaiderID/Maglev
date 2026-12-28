@@ -2318,8 +2318,10 @@ object EngineHost {
         pauseAllRequested()
         scope.launch {
             if (!engineReadyForAction("pause_all")) return@launch
-            pauseAll()
-            holdForPaused = true
+            synchronized(pollLock) {
+                holdForPaused = true
+                pauseAll()
+            }
             emit("onNotificationAction", mapOf("action" to "pause_all"))
             pollNow()
         }
