@@ -2125,9 +2125,9 @@ for (const enabled of [false, true]) {
     await receiverHistory.init();
     await sourceHistory.recordVisit({ url: 'https://source.example/', title: 'source' });
     await receiverHistory.recordVisit({ url: 'https://receiver.example/', title: 'receiver' });
-    source.browser.updateBrowserPrefs({ showSiteIcons: enabled });
+    source.browser.updateBrowserPrefs({ showSiteIcons: enabled, hideTabPreviews: enabled });
     source.seed('synthetic.icon.cache', { 'source.example': 'sensitive icon bytes' });
-    receiver.browser.updateBrowserPrefs({ showSiteIcons: !enabled });
+    receiver.browser.updateBrowserPrefs({ showSiteIcons: !enabled, hideTabPreviews: !enabled });
 
     assert.equal((await source.io.exportBackup({ parts: ['browser'] })).ok, true);
     const exported = JSON.parse(source.files[0].written);
@@ -2141,6 +2141,7 @@ for (const enabled of [false, true]) {
     assert.deepEqual(result.prefsApplied, [K.browser]);
     assert.equal(receiver.read(K.browser).showSiteIcons, enabled);
     assert.equal(receiver.browser.getBrowserPrefs().showSiteIcons, enabled);
+    assert.equal(receiver.browser.getBrowserPrefs().hideTabPreviews, enabled);
     assert.deepEqual(receiver.db.prepare('SELECT host FROM pages').all().map((row) => row.host), ['receiver.example']);
   });
 }

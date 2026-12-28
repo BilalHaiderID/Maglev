@@ -899,7 +899,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
   /** The page is still on the screen here, so its picture is taken before the list covers it. */
   const openSwitcher = () => {
-    void view()?.picturePage();
+    if (!prefs.hideTabPreviews) void view()?.picturePage();
     setSwitcherOpen(true);
   };
   const selectTab = useCallback(
@@ -1912,8 +1912,9 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const behindSwitcher = hiddenWhen(switcherOpen);
   const previewDocuments = new Map<Tab, string>();
   // Also while the list is closed: a tab is drawn as you leave it, because a hidden page can't be.
-  if (isOwner && tabsState && prefs.saveHistory && !prefs.privateBrowsing) {
+  if (isOwner && tabsState && !prefs.hideTabPreviews && (prefs.privateBrowsing || prefs.saveHistory)) {
     for (const item of liveTabs(tabsState)) {
+      if (item.private !== prefs.privateBrowsing) continue;
       const document = previewDocument(item, getData(item.id), !signInForTab(item.id));
       if (document) previewDocuments.set(item, document);
     }
@@ -2277,7 +2278,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
           }}
           activeId={activeId}
           onSelect={(id) => {
-            void view()?.picturePage();
+            if (!prefs.hideTabPreviews) void view()?.picturePage();
             selectTab(id);
           }}
           onOpenGroup={() => {

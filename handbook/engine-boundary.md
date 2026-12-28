@@ -438,9 +438,9 @@ The open tab switcher reads normal tabs in one batch for the list and its group 
 
 ### Browser tab thumbnails
 
-`MaglevBrowserView.previewDocument` names the document of a normal tab that may be drawn. It is empty for private and sign-in tabs, for a page that failed, and while history is off. `picturePage()` copies the page from the screen just before the overview or another tab covers it, because drawing a WebView leaves a playing video black. When that can't be done, native draws the tab in front when the overview opens, and just before the tab is paused.
+`MaglevBrowserView.previewDocument` names the document that may be drawn. It is empty when Hide website content in tab previews is on, for sign-in tabs and failed pages, and for normal tabs with history off. Private pictures require a matching active private session, stay in native memory only and are cleared when the session ends. Late callbacks cannot restore them. Private previews never enable media inspection. `picturePage()` copies the page from the screen just before the overview or another tab covers it, because drawing a WebView leaves a playing video black. When that can't be done, native draws the tab in front when the overview opens, and just before the tab is paused.
 
-`TabThumbnailView` takes `tabId` with `documentId` for a loaded tab, or with `address` for one that is no longer loaded. It shows the picture kept for that tab only when the document or the address is the one that was drawn, and is transparent otherwise. Site icons is independent.
+`TabThumbnailView` takes `privateMode` and `tabId` with `documentId` for a loaded tab, or with `address` for one that is no longer loaded. It shows the picture kept for that tab only when the document or the address is the one that was drawn, and is transparent otherwise. Site icons is independent.
 
 Pictures stay in native memory, 4 MB in all. `retainTabStates` also drops those of closed tabs, and `clearTabStates` drops them all. A new page, clearing site data and low memory drop them too. Nothing goes to JS, disk, logs, backups or a network service. See the [thumbnail model](../specs/tab-thumbnails/).
 

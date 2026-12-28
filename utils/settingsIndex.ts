@@ -2760,6 +2760,14 @@ const ALL_SETTINGS: SettingEntry[] = [
     "Tabs",
   ),
   e(
+    "browser-hide-tab-previews",
+    "Hide website content in tab previews",
+    "browser-general",
+    "Browser · General",
+    ["tabs", "screenshots", "thumbnails", "privacy", "tab switcher", "page images"],
+    "Tabs",
+  ),
+  e(
     "browser-links-in-group",
     "Open links in this group",
     "browser-general",
