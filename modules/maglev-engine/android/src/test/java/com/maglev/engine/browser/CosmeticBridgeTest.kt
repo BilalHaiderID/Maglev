@@ -9,6 +9,7 @@ import com.maglev.engine.browser.filters.LookupBucket
 import com.maglev.engine.browser.filters.ReplyCaches
 import com.maglev.engine.browser.filters.UrlAnswer
 import com.maglev.engine.browser.filters.WorldExceptions
+import com.maglev.engine.browser.filters.WorldQuestion
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -474,6 +475,20 @@ class CosmeticBridgeTest {
     @Test fun aTabNeverFindsWhatAnotherTabAskedFor() {
         ReplyCaches().of(privatePage = false).put(1L, address, "{}")
         assertNull(ReplyCaches().of(privatePage = false).get(1L, address))
+    }
+
+    @Test fun queuedPrivateQuestionsKeepTheOriginalPageAndRetiredCache() {
+        val caches = ReplyCaches()
+        val page = BridgePage("private.example", "https", true) { true }
+        val queued = WorldQuestion(page, caches)
+        val original = caches.of(true)
+        caches.dropPrivate()
+        val next = WorldQuestion(BridgePage("normal.example", "https", false) { true }, caches)
+        queued.cache.put(1L, address, "{}")
+        assertSame(page, queued.asker)
+        assertSame(original, queued.cache)
+        assertNull(next.cache.get(1L, address))
+        assertNull(caches.of(true).get(1L, address))
     }
 
     @Test fun privateAnswersGoWithTheirPageAndALateOneDoesNotComeBack() {

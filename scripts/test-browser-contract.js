@@ -901,9 +901,14 @@ check('bridge methods are capped per host and ignore a caller-supplied page', ()
   const start = read(`${BROWSER}/filters/CosmeticScripts.kt`).split('fun start(')[1].split('fun isolated()')[0];
   const gate = start.indexOf("typeof r.generichide !== 'boolean') return");
   assert(gate > 0 && gate < start.indexOf('append(SOCKETS)') && gate < start.indexOf('append(FRAMES)'), 'an answer with generichide is what gets sockets and frames wrapped');
-  assert(/answerUrl\(m\.optString\("url"\), isMainFrame, LookupBucket\.WORLD\)\s*val answer = worldReply\(a, startScriptActive, m\.optBoolean\("borrowed"\)\)/.test(bridge), 'the isolated world has an allowance no page can spend');
+  assert(/answerUrl\(m\.optString\("url"\), isMainFrame, LookupBucket\.WORLD, question\.asker, question\.cache\)\s*val answer = worldReply\(a, startScriptActive, m\.optBoolean\("borrowed"\)\)/.test(bridge), 'the isolated world has an allowance no page can spend');
   const worldMessage = bridge.slice(bridge.indexOf('private fun onWorldMessage('), bridge.indexOf('private fun answerWorldMessage('));
   const enqueue = worldMessage.indexOf('worker.execute');
+  assert(worldMessage.slice(0, enqueue).includes('val question = WorldQuestion(page(), caches)') &&
+    worldMessage.slice(enqueue).includes('answerWorldMessage(session, generation, m, isMainFrame, question)') &&
+    bridge.includes('LookupBucket.WORLD, question.asker, question.cache)') &&
+    bridge.includes('asker = question.asker, fromWorld = true'),
+    'private work must keep the page and cache chosen before queueing, even across a mode change');
   assert(enqueue > 0 && worldMessage.indexOf('JSONObject(data)') > enqueue &&
     worldMessage.indexOf('deliver(if (session.generation') > worldMessage.indexOf('mainHandler.post'),
     'decode runs on the worker and a live document receives a retry if its generation changed');

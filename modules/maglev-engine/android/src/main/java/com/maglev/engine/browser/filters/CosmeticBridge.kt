@@ -182,18 +182,22 @@ class CosmeticBridge(
     }
 
     /** The answer for [url] to the start script or a page (`URL`), or to the isolated world (`WORLD`), as [bucket] says. */
-    internal fun answerUrl(url: String?, top: Boolean, bucket: LookupBucket): UrlAnswer {
+    internal fun answerUrl(
+        url: String?,
+        top: Boolean,
+        bucket: LookupBucket,
+        asker: BridgePage = page(),
+        cache: CosmeticCache = caches.of(asker.privatePage),
+    ): UrlAnswer {
         val address = shortAddress(url ?: return UrlAnswer.NONE)
         val uri = try { Uri.parse(address) } catch (_: Exception) { return UrlAnswer.NONE }
         val scheme = uri.scheme?.lowercase()
-        val asker = page()
         if (scheme != "http" && scheme != "https") return noAddress(asker, top)
         // WebView names the top frame for the isolated world. In the page's world any frame can say it is the one.
         val own = if (bucket == LookupBucket.WORLD) uri.host else asker.topHost(uri.host)
         val on = isOn(asker, top, own)
         val key = keyOf(uri)
         val serial = FilterStore.engineSerial
-        val cache = caches.of(asker.privatePage)
         // Only a lookup is charged, to the host the address names.
         val reply = if (on) cache.get(serial, key) ?: lookUp(address, uri.host.orEmpty(), bucket, asker, cache, serial, key) else if (tooEarly(asker, top, own)) null else EMPTY
         if (bucket == LookupBucket.URL) cache.given.note(serial, key, reply != null && reply != EMPTY, newPage = top)
@@ -235,14 +239,20 @@ class CosmeticBridge(
      * either; all others share theirs, with the blank frames the page's own script asks for. Past it the answer is
      * [ASK_AGAIN] and nothing is looked up; the hider then waits for a new window (specs/filter-lists/HiderQuestions.tla).
      */
-    internal fun answerIds(classes: String?, ids: String?, exceptions: String?, fromWorld: Boolean, top: Boolean = false): String {
+    internal fun answerIds(
+        classes: String?,
+        ids: String?,
+        exceptions: String?,
+        fromWorld: Boolean,
+        top: Boolean = false,
+        asker: BridgePage = page(),
+    ): String {
         if (classes == null || ids == null || exceptions == null) return EMPTY
         val exceptionCap = if (fromWorld) MAX_REPLY_CHARS else MAX_ARG_CHARS
         if (classes.length > MAX_ARG_CHARS || ids.length > MAX_ARG_CHARS || exceptions.length > exceptionCap) return EMPTY
         val calls = if (!fromWorld) idCalls else if (top) topIdCalls else worldIdCalls
         if (!calls.take()) return ASK_AGAIN
         // The hider only exists on a page that got a non-empty answer, but a page can call this directly.
-        val asker = page()
         if (asker.host == null || !asker.blocking(asker.host)) return EMPTY
         val r = FilterStore.hiddenIds(classes, ids, exceptions) ?: return EMPTY
         val out = JSONArray()
@@ -291,12 +301,13 @@ class CosmeticBridge(
             return
         }
         val generation = session.generation
+        val question = WorldQuestion(page(), caches)
         try {
             worker.execute {
                 if (worldSession !== session) return@execute
                 val answer = if (session.generation == generation) {
                     val m = try { JSONObject(data) } catch (_: Exception) { null }
-                    if (m != null) answerWorldMessage(session, generation, m, isMainFrame) else response(retry = false)
+                    if (m != null) answerWorldMessage(session, generation, m, isMainFrame, question) else response(retry = false)
                 } else null
                 mainHandler.post {
                     deliver(if (session.generation == generation && answer != null) answer else response(retry = true))
@@ -307,11 +318,11 @@ class CosmeticBridge(
         }
     }
 
-    private fun answerWorldMessage(session: WorldExceptions, generation: Long, m: JSONObject, isMainFrame: Boolean): String =
+    private fun answerWorldMessage(session: WorldExceptions, generation: Long, m: JSONObject, isMainFrame: Boolean, question: WorldQuestion): String =
         when (m.optString("t")) {
             "init" -> {
                 // isMainFrame comes from the WebView, not from the page.
-                val a = answerUrl(m.optString("url"), isMainFrame, LookupBucket.WORLD)
+                val a = answerUrl(m.optString("url"), isMainFrame, LookupBucket.WORLD, question.asker, question.cache)
                 val answer = worldReply(a, startScriptActive, m.optBoolean("borrowed"))
                 if (!answer.optBoolean("generichide", true)) {
                     val exceptions = answer.optJSONArray("exceptions")?.toString() ?: "[]"
@@ -325,7 +336,7 @@ class CosmeticBridge(
                 val inline = m.optJSONArray("exceptions")?.toString()
                 val exceptions = session.find(generation, key) ?: inline
                 val a = if (exceptions == null) JSONObject().put("missingExceptions", true) else JSONObject(
-                    answerIds(m.optJSONArray("classes")?.toString(), m.optJSONArray("ids")?.toString(), exceptions, fromWorld = true, top = isMainFrame && !m.optBoolean("frame")),
+                    answerIds(m.optJSONArray("classes")?.toString(), m.optJSONArray("ids")?.toString(), exceptions, asker = question.asker, fromWorld = true, top = isMainFrame && !m.optBoolean("frame")),
                 )
                 if (inline != null && key.isNotEmpty()) session.restore(generation, key, inline)
                 a.put("t", "ids").put("n", m.optLong("n")).toString()
@@ -576,6 +587,11 @@ class BridgePage(
         val own = claimed?.lowercase()
         return if (own != null && own != host && own in loading()) own else host
     }
+}
+
+/** A delayed lookup must write to the original cache even if private browsing ends during decoding. */
+internal class WorldQuestion(val asker: BridgePage, caches: ReplyCaches) {
+    val cache = caches.of(asker.privatePage)
 }
 
 internal enum class LookupBucket {
