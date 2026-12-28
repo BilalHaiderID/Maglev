@@ -5,6 +5,7 @@ import com.maglev.engine.browser.filters.BridgePage
 import com.maglev.engine.browser.filters.CosmeticBridge
 import com.maglev.engine.browser.filters.CosmeticScripts
 import com.maglev.engine.browser.filters.FilterStore
+import com.maglev.engine.browser.filters.FilterVerdict
 import com.maglev.engine.browser.filters.ListNames
 import com.maglev.engine.browser.filters.RedirectResponse
 import com.maglev.engine.browser.filters.RequestType
@@ -2699,8 +2700,8 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
                 if (report.locked) {
                     lockedSeen = true
                     takeBack(scripted.keys.toSet())
+                    onPageNote(mapOf("note" to "drm"))
                 }
-                onPageNote(mapOf("note" to "drm"))
             }
         }
         if (report.blob) oweBlobNote(page)
@@ -4410,11 +4411,12 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             if (!host.equals(page, ignoreCase = true) && MinerList.matcher().matches(host)) return failedLoad(headers)
             // Every subresource, the site's own included: first-party rules are part of the lists.
             if (!filtersOn) return null
-            // When the type is a guess between two, it is blocked only if both are: a player's typed exception wins.
+            // A player’s typed exception wins over a block for another candidate.
             val types = RequestType.candidates(false, headers, url)
             val type = types.first()
             val from = if (frame != null && type !in LOADED_BY_STYLESHEETS) frame else source
-            if (!blocksAll(url, from, types, method)) {
+            val verdict = FilterVerdict.candidates(types) { FilterStore.verdict(url, from, it, method) }
+            if (verdict == FilterVerdict.ALLOW) {
                 // The lists let the name through, but it may be a site's own subdomain that is a CNAME for a tracker.
                 // A video or a player's playlist on the site's own subdomain is not checked this way: it is first-party
                 // to the page, and its CDN's name (a third party) is on lists for other reasons. Whatever goes wrong in
@@ -4428,8 +4430,9 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
                             // the party block it. A request that may be a script is judged from the page: that is how a
                             // tracker hidden behind the site's name looks, and most rules for one are `$third-party`.
                             val cnameFrom = if (RequestType.isFetch(types, headers)) "https://$target/" else from
-                            if (blocksAll(swapped, cnameFrom, types, method)) {
-                                val stub = types.firstNotNullOfOrNull { RedirectResponse.responseFor(swapped, cnameFrom, it, method) }
+                            val cnameVerdict = FilterVerdict.candidates(types) { FilterStore.verdict(swapped, cnameFrom, it, method) }
+                            if (cnameVerdict != FilterVerdict.ALLOW) {
+                                val stub = FilterVerdict.replacement(cnameVerdict, types) { RedirectResponse.responseFor(swapped, cnameFrom, it, method) }
                                 if (!privateTab) logBlocked(if (stub != null) "cname-redirect" else "cname", types, url, cnameFrom, target)
                                 return stub ?: failedLoad(headers)
                             }
@@ -4444,26 +4447,10 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             // so the replacement is looked up for each; a type that doesn't block has none. A script with no ending in its
             // address isn't guessed as one, so for a request that may be a script its stand-in is looked up too. Only the
             // replacement: whether to block was decided above, by the types themselves.
-            val stub = types.firstNotNullOfOrNull { RedirectResponse.responseFor(url, from, it, method) }
+            val stub = FilterVerdict.replacement(verdict, types) { RedirectResponse.responseFor(url, from, it, method) }
                 ?: if (RequestType.mayBeScript(types, headers, method)) RedirectResponse.responseFor(url, from, "script", method) else null
             if (!privateTab) logBlocked(if (stub != null) "redirect" else "list", types, url, from, host)
             return stub ?: failedLoad(headers)
-        }
-
-        /**
-         * True when the lists block [url] as at least one of [types] and no type has an exception that overrides a block.
-         * A type no rule matches says nothing (a `$media` rule still blocks a video guessed as media or XHR), while a
-         * typed exception, which a player's fixes use, wins over a block for the other type.
-         */
-        private fun blocksAll(url: String, source: String, types: List<String>, method: String): Boolean {
-            var blocked = false
-            for (t in types) {
-                when (FilterStore.check(url, source, t, method)) {
-                    1 -> blocked = true
-                    2 -> return false
-                }
-            }
-            return blocked
         }
 
         /**

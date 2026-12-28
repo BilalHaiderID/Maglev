@@ -664,12 +664,26 @@ pub async fn resolve(ctx: &fetch::ReqCtx, url: &str, spec: &StreamSpec) -> Resul
         Detected::Hls => match hls::parse(&text, &final_url)? {
             hls::Doc::Master(m) => {
                 let sel = plan::select_hls(&m, spec)?;
-                let video = fetch_media(ctx, &sel.video_uri).await?;
+                let video = fetch_media(ctx, &sel.video_uri);
+                let (video, audio) = match &sel.audio_uri {
+                    Some(uri) => {
+                        // Keep speculative audio's sign-in challenge separate until video succeeds.
+                        let mut audio_ctx = ctx.clone();
+                        audio_ctx.asked_password = Default::default();
+                        let (video, audio) = tokio::try_join!(video, async {
+                            Ok(fetch_media(&audio_ctx, uri).await)
+                        })?;
+                        if matches!(&audio, Err(ResolveFail::Fetch(fetch::FetchFail::Status(401, _)))) {
+                            ctx.asked_password.copy_from(&audio_ctx.asked_password);
+                        }
+                        (video, Some(audio?))
+                    }
+                    None => (video.await?, None),
+                };
                 let mut tracks = Vec::new();
                 let mut est = plan::est_bytes(sel.bandwidth, video.duration_sec);
-                match &sel.audio_uri {
-                    Some(a) => {
-                        let audio = fetch_media(ctx, a).await?;
+                match audio {
+                    Some(audio) => {
                         tracks.push(track_of(TrackRole::Video, &video));
                         tracks.push(track_of(TrackRole::Audio, &audio));
                         // The variant's bandwidth already counts its audio group.
@@ -760,6 +774,82 @@ mod tests {
         let mut requests = Vec::new();
         while let Ok(path) = rx.try_recv() { requests.push(path); }
         (result, requests)
+    }
+
+    async fn resolve_overlapping_playlists(video_status: u16, audio_status: u16) -> (Result<Resolved, ResolveFail>, bool) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::sync::Barrier;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/master.m3u8", listener.local_addr().unwrap());
+        let master = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"English\",URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=100000,AUDIO=\"audio\"\nvideo.m3u8\n";
+        let hls::Doc::Master(doc) = hls::parse(master, &url).unwrap() else { panic!("not a master playlist") };
+        let choices = plan::probe_hls_master(&doc, 4.0, true);
+        let spec = StreamSpec {
+            kind: StreamKind::Hls,
+            variant_id: choices.variants[0].id.clone(),
+            audio_id: Some(choices.audio_tracks[0].id.clone()),
+        };
+        let requested = std::sync::Arc::new(Barrier::new(2));
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let requested = requested.clone();
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(&mut socket).lines();
+                    let request = lines.next_line().await.unwrap().unwrap();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if line.is_empty() { break; }
+                    }
+                    let path = request.split_whitespace().nth(1).unwrap();
+                    let (status, body, auth) = match path {
+                        "/master.m3u8" => (200, master, ""),
+                        "/video.m3u8" | "/audio.m3u8" => {
+                            // Neither playlist replies until both requests have started.
+                            requested.wait().await;
+                            let (status, auth) = if path == "/video.m3u8" {
+                                if audio_status == 401 {
+                                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                                }
+                                (video_status, "")
+                            } else {
+                                (audio_status, "WWW-Authenticate: Basic\r\n")
+                            };
+                            (status, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST\n", auth)
+                        }
+                        _ => panic!("unexpected request {request}"),
+                    };
+                    let response = format!("HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\n{auth}Connection: close\r\n\r\n{body}", body.len());
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        let ctx = fetch::ReqCtx {
+            client: crate::http_dl::client::Client::new(), asked_password: Default::default(), origin_host: "127.0.0.1".into(), origin_https: false, origin_port: None,
+            user_agent: None, referer: None, origin: None, cookie: None, auth: None, host_cookies: Vec::new(),
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), resolve(&ctx, &url, &spec))
+            .await.expect("the media playlists must overlap");
+        server.abort();
+        (result, ctx.asked_password.get())
+    }
+
+    #[tokio::test]
+    async fn resolves_selected_hls_playlists_concurrently() {
+        let (result, _) = resolve_overlapping_playlists(200, 200).await;
+        let result = result.unwrap();
+        assert_eq!(result.tracks.len(), 2);
+        assert_eq!(result.tracks[0].role, TrackRole::Video);
+        assert_eq!(result.tracks[1].role, TrackRole::Audio);
+        assert_eq!(result.total_items(), 2);
+    }
+
+    #[tokio::test]
+    async fn overlapping_hls_playlists_keep_video_failure_and_auth_priority() {
+        for (video, audio, status, password) in [(401, 401, 401, false), (410, 401, 410, false), (200, 401, 401, true)] {
+            let (result, asked_password) = resolve_overlapping_playlists(video, audio).await;
+            assert!(matches!(result, Err(ResolveFail::Fetch(fetch::FetchFail::Status(s, _))) if s == status));
+            assert_eq!(asked_password, password);
+        }
     }
 
     #[tokio::test]

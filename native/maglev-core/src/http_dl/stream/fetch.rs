@@ -9,8 +9,8 @@
 //!
 //! API checked against reqwest 0.13 (docs.rs/reqwest/0.13): `Client::get`, `RequestBuilder::{header, basic_auth,
 //! send}`, `Response::{status, headers, url, content_length, chunk}`; and RustCrypto `cbc` 0.1.2 / `aes` 0.8.4
-//! (docs.rs/cbc/0.1.2): `cbc::Decryptor<aes::Aes128>`, `KeyIvInit::new`, `BlockDecryptMut::decrypt_padded_vec_mut`
-//! (feature `alloc`), `aes::cipher::block_padding::Pkcs7`.
+//! (docs.rs/cbc/0.1.2): `cbc::Decryptor<aes::Aes128>`, `KeyIvInit::new`, `BlockDecryptMut::decrypt_padded_mut`,
+//! `aes::cipher::block_padding::Pkcs7`.
 
 use std::time::Duration;
 
@@ -325,10 +325,14 @@ fn playlist_text(bytes: &[u8]) -> Result<String, FetchFail> {
 
 /// AES-128-CBC with PKCS#7 padding (HLS `METHOD=AES-128`, whole segment). A length that is not a multiple of 16, or
 /// bad padding, is `STREAM_UNSUPPORTED`.
-pub fn decrypt_aes128_cbc(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>, StreamError> {
-    Aes128CbcDec::new(&(*key).into(), &(*iv).into())
-        .decrypt_padded_vec_mut::<Pkcs7>(data)
-        .map_err(|_| StreamError::Unsupported)
+pub fn decrypt_aes128_cbc(key: &[u8; 16], iv: &[u8; 16], mut data: Vec<u8>) -> Result<Vec<u8>, StreamError> {
+    // Keep the segment within its memory reservation, even while removing padding.
+    let len = Aes128CbcDec::new(&(*key).into(), &(*iv).into())
+        .decrypt_padded_mut::<Pkcs7>(&mut data)
+        .map_err(|_| StreamError::Unsupported)?
+        .len();
+    data.truncate(len);
+    Ok(data)
 }
 
 #[cfg(test)]
@@ -389,7 +393,10 @@ mod tests {
             let plain: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
             let enc = Aes128CbcEnc::new(&key.into(), &iv.into()).encrypt_padded_vec_mut::<Pkcs7>(&plain);
             assert_eq!(enc.len() % 16, 0);
-            assert_eq!(decrypt_aes128_cbc(&key, &iv, &enc).unwrap(), plain, "len {len}");
+            let buffer = enc.as_ptr();
+            let decrypted = decrypt_aes128_cbc(&key, &iv, enc).unwrap();
+            assert_eq!(decrypted.as_ptr(), buffer, "segment allocation changed");
+            assert_eq!(decrypted, plain, "len {len}");
         }
     }
 
@@ -399,7 +406,7 @@ mod tests {
         let iv = [2u8; 16];
         let plain = vec![9u8; 100];
         let enc = Aes128CbcEnc::new(&key.into(), &iv.into()).encrypt_padded_vec_mut::<Pkcs7>(&plain);
-        let wrong = decrypt_aes128_cbc(&[3u8; 16], &iv, &enc);
+        let wrong = decrypt_aes128_cbc(&[3u8; 16], &iv, enc);
         assert!(wrong.is_err() || wrong.unwrap() != plain);
     }
 
@@ -409,9 +416,9 @@ mod tests {
         let iv = arr(hex("000102030405060708090a0b0c0d0e0f"));
         // This block decrypts to the NIST plaintext, whose last byte (0x2a) is not valid PKCS#7 padding.
         let cipher = hex("7649abac8119b246cee98e9b12e9197d");
-        assert_eq!(decrypt_aes128_cbc(&key, &iv, &cipher), Err(StreamError::Unsupported));
-        assert_eq!(decrypt_aes128_cbc(&key, &iv, &cipher[..15]), Err(StreamError::Unsupported));
-        assert_eq!(decrypt_aes128_cbc(&key, &iv, &[]), Err(StreamError::Unsupported));
+        assert_eq!(decrypt_aes128_cbc(&key, &iv, cipher.clone()), Err(StreamError::Unsupported));
+        assert_eq!(decrypt_aes128_cbc(&key, &iv, cipher[..15].to_vec()), Err(StreamError::Unsupported));
+        assert_eq!(decrypt_aes128_cbc(&key, &iv, Vec::new()), Err(StreamError::Unsupported));
     }
 
     #[test]

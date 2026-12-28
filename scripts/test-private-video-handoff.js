@@ -27,7 +27,7 @@ async function open(privateOpen, used, mode, marked = false, explicit, holder = 
     useCallback: fn => fn, cancelRead() {}, dropLimit() {}, msLeftOfReadLimit: () => 1000, setTimeout: (fn) => { timer = fn; return 0; },
     readIdRef: ref(null), limitTimer: ref(null), refreshingRef: ref(false), token: ref(0), startAfterReadRef: state.startAfter = ref(false), accountAnswerRef: ref(false), addingRef: ref(false),
     previousTiles: ref(null), modeRef: ref({ mode: 'video' }), videoPrefs: {}, router: {},
-    privateReadMode: m => m, loadPlaybackSupport: async () => null, buildVideoSiteInfo: () => ({ photos: [], videoItems: [], options: [{}] }),
+    privateReadMode: m => m, loadPlaybackSupport: async () => null, buildVideoSiteInfo: () => ({ photos: [], videoItems: [], audioSources: [], options: [{}] }),
     defaultVideoOption: () => ({}), postItemTiles: () => [], postChangedSince: () => false, modeChoices: () => [], activeModeOf: () => 'video', optionKey: () => 'row',
     isPostLink: () => false, isMusicLink: () => false, linkKind: () => 'page', videoSiteErrorMessage: () => 'failed',
     setPostGeneration: v => { state.postGeneration = v; }, setAccountOn: v => { state.accountOn = v; }, setPhase: p => { state.phase = p; }, setRaw: () => { state.accepted = true; state.swaps = (state.swaps || 0) + 1; },
@@ -72,7 +72,7 @@ async function save(privateOpen, activeMode, accountOn = false) {
   let saved;
   const noop = () => {};
   const download = callback(options, 'const download = async (queued = false)', '// The check a tap waited', 'download', {
-    privateOpen, activeMode, url, info: { thumbnail: url + '/cover', title: 'Track', artist: 'Artist', lyricsCaptions: 'en' },
+    privateOpen, activeMode, tier: null, url, info: { thumbnail: url + '/cover', title: 'Track', artist: 'Artist', lyricsCaptions: 'en' },
     picked: { video: { url }, ext: 'mp4' }, itemMode: false, addingRef: {}, needsLanguage: false, requestedPost: {},
     refreshingRef: {}, startAfterReadRef: {}, readAt: 1, postPickKey: noop, answerIsFresh: () => true,
     partsOption: () => activeMode === 'video' ? {} : null, audioSave: { ext: 'm4a', audioFormat: 'm4a' },

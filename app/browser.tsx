@@ -21,6 +21,7 @@ import {
   retainTabStates,
   type BrowserDownloadRequestEvent,
   type BrowserLongPressEvent,
+  type BrowserNoteEvent,
   type BrowserPageEvent,
   type BrowserRefusalReason,
   type FoundItem,
@@ -192,17 +193,16 @@ const QUIET_NOTICE: Partial<Record<BrowserRefusalReason, string>> = {
   permission: notices.browser.permission,
 };
 
-/** The words for a note the page view raised. An unknown note falls back to the player note. */
-const PAGE_NOTE: Record<string, string> = {
+/** A blob address says nothing about whether a playlist will appear in Found. */
+const PAGE_NOTE: Record<Exclude<BrowserNoteEvent['note'], 'interruptedDownload'>, string | null> = {
   drm: notices.browser.drm,
-  blob: notices.browser.blob,
+  blob: null,
   fileBusy: notices.browser.fileBusy,
   fileFailed: notices.browser.fileFailed,
   fileTooBig: notices.browser.fileTooBig,
   fileNoSpace: notices.browser.fileNoSpace,
   archiveStopped: notices.browser.retryExpired,
 };
-const pageNoteMessage = (note: string): string => PAGE_NOTE[note] ?? notices.browser.blob;
 
 /** How long the Undo row stays after Remove, Clear or closing tabs. */
 const UNDO_MS = 5000;
@@ -1362,12 +1362,14 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
         }, Math.min(8000, remaining));
         return;
       }
-      const d = getData(id);
-      // The two notes about the player show once per tab; a file the user just asked for always says how it went.
-      const once = e.note === 'drm' || e.note === 'blob';
-      if (id !== activeIdRef.current || (once && d.notes.has(e.note))) return;
-      if (once) d.notes.add(e.note);
-      say({ message: pageNoteMessage(e.note) }, 5000);
+      const message = PAGE_NOTE[e.note];
+      if (!message || id !== activeIdRef.current) return;
+      if (e.note === 'drm') {
+        const { notes } = getData(id);
+        if (notes.has(e.note)) return;
+        notes.add(e.note);
+      }
+      say({ message }, 5000);
     },
     onNewWindow: (id, e) => {
       // A window a sign-in tab opened on a tap ("Continue with Google") keeps the sign-in bar. Without a tap it is an

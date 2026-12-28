@@ -48,7 +48,7 @@ import {
 import { coverPath, dropCover, fetchCover } from '../utils/audioCover';
 import {
   READ_WITH_ACCOUNT, applySoundQuality, baseNameProblem, buildVideoSiteInfo, defaultSoundQuality, defaultVideoOption, defaultSubtitlePicks, engineHeaders, errorEndsHere,
-  languageName, optionSoundIdentity, partsOption, phoneTrackKey, soundAfterLanguageChange, soundLanguageLabel, soundLanguageName, soundLanguageTag, suggestedBaseName,
+  languageName, optionSoundIdentity, partsOption, phoneTrackKey, soundAfterLanguageChange, soundChoice, soundLanguageLabel, soundLanguageName, soundLanguageTag, suggestedBaseName,
   linkKind, offersOtherApps, videoSiteErrorAction, videoSiteErrorMessage, isMusicLink, isPostLink, siteDisplayName, photoBaseName, photoPage, postLink, videoTagsOf, type SoundQuality, type VideoSiteErrorDetails,
   type VideoSiteOption, type VideoSitePhoto,
 } from '../utils/videoSites';
@@ -256,11 +256,12 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   const support = usePlaybackSupport();
   const info = useMemo(() => (raw ? buildVideoSiteInfo(raw, { track: trackKey }, support) : null), [raw, trackKey, support]);
   const spotlight = spotlightPage(url, info);
-  const displayed = useMemo(() => (info ? (tier ? applySoundQuality(info, tier) : info.options) : []), [info, tier]);
+  const selectedTier = info?.audioOptions.find((a) => soundChoice(a) === tier)?.tier ?? null;
+  const displayed = useMemo(() => (info ? (selectedTier ? applySoundQuality(info, selectedTier) : info.options) : []), [info, selectedTier]);
   const photos: VideoSitePhoto[] = info?.photos ?? [];
   const videoItems = info?.videoItems ?? [];
-  const choices = modeChoices(displayed, photos.length, videoItems.length);
-  // A video with no audio row can't be saved as Audio, one with no picture row can only be, and a post of photos only is Photo.
+  const choices = modeChoices(displayed, photos.length, videoItems.length, info?.audioSources.length);
+  // A separate audio source can be saved even when it cannot be joined to a picture.
   const activeMode: DownloadMode = activeModeOf(mode, choices, modeTouched);
   // Photo and All save items of the post (through the queue when there are several), not one row of the list below.
   const itemMode = activeMode === 'photo' || activeMode === 'all';
@@ -292,7 +293,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   const audioFormat = effectiveFormat(formatPick ?? videoPrefs.audioFormat, sources);
   const formatFallback = ladderMode && formatPick === null ? fallbackNote(videoPrefs.audioFormat, audioFormat) : null;
   const mp3Rate: Mp3BitratePref = mp3Pick ?? videoPrefs.mp3Bitrate;
-  const ladder: AudioRung[] = ladderMode ? audioLadder(sources, audioFormat) : [];
+  const ladder = useMemo(() => audioLadder(info?.audioSources ?? [], audioFormat), [info, audioFormat]);
   const rung: AudioRung | null =
     (rungPick ? ladder.find((r) => r.kbps === rungPick.kbps && r.lossless === rungPick.lossless) : null) ?? pickRung(ladder, videoPrefs.audioQuality);
   const durationSec = info?.durationSec ?? null;
@@ -308,7 +309,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   const picked: VideoSiteOption | null =
     activeMode === 'audio' ? (ladderMode ? audioPicked : audioRow) : (videoRows.find((o) => optionKey(o) === pickKey) ?? defaultVideoOption(displayed, videoPrefs.streamQuality) ?? displayed[0] ?? null);
   const qualityPick = activeMode === 'audio' && rung ? `${audioFormat}:${rung.kbps}:${rung.lossless}` : picked ? optionKey(picked) : '';
-  const activeTier: SoundQuality = tier ?? defaultSoundQuality(picked, info?.audioOptions ?? []);
+  const activeTier: SoundQuality = selectedTier ?? defaultSoundQuality(picked, info?.audioOptions ?? []);
   const track = info?.audioTracks.find((t) => t.key === info.trackKey) ?? null;
   // A photo's size is not known before it downloads, so Photo has no space check here (the engine still has its own).
   const space = useDownloadAdmission(itemMode ? null : (picked?.estBytes ?? null), phase === 'open', { estimate: true, folder: save.target.folder });
@@ -442,8 +443,8 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       const none = !Array.isArray(parsed?.formats) || parsed.formats.length === 0;
       const nothing = none ? 'SITE_NO_VIDEO' : 'SITE_NO_FORMAT';
       // Pictures are no video, so they don't replace a file.
-      if (!built?.options.length && endOnFile(built?.photos.length ? 'PHOTOS' : nothing)) return;
-      if (!parsed || !built || (built.options.length === 0 && built.photos.length === 0)) {
+      if (!built?.options.length && !built?.audioSources.length && endOnFile(built?.photos.length ? 'PHOTOS' : nothing)) return;
+      if (!parsed || !built || (built.options.length === 0 && built.photos.length === 0 && built.audioSources.length === 0)) {
         fail(nothing);
         return;
       }
@@ -477,9 +478,9 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       setPickKey((k) => (k && built.options.some((o) => !o.audioOnly && optionKey(o) === k) ? k : start ? optionKey(start) : null));
       // The name follows what the screen shows: a post's name on Photo and All (no height in it), the sound's on Audio (no
       // height either), else the quality you picked when this read still has it. A read again must not name a 288p file 1080p.
-      const shown = activeModeOf(modeRef.current.mode, modeChoices(built.options, built.photos.length, built.videoItems.length), modeRef.current.touched);
+      const shown = activeModeOf(modeRef.current.mode, modeChoices(built.options, built.photos.length, built.videoItems.length, built.audioSources.length), modeRef.current.touched);
       const keptRow = built.options.find((o) => !o.audioOnly && optionKey(o) === modeRef.current.pickKey) ?? start;
-      const nameRow = shown === 'photo' || shown === 'all' ? null : shown === 'audio' ? built.options.find((o) => o.audioOnly) ?? start : keptRow;
+      const nameRow = shown === 'photo' || shown === 'all' ? null : shown === 'audio' ? built.options.find((o) => o.audioOnly) ?? { audioOnly: true, height: null } : keptRow;
       setBaseName((n) => (n && nameTouchedRef.current ? n : nameRow ? suggestedBaseName(built, nameRow) : photoBaseName(built)));
       setSubLangs((l) => (l.length > 0 ? l.filter((x) => built.subtitles.some((s) => s.language === x)) : defaultSubtitlePicks(built, effectiveLanguages(subtitleSettingsRef.current))));
       // The person already tapped Download for this check, so it starts now instead of asking for a second tap.
@@ -627,7 +628,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     haptic('select');
     const next = info?.audioTracks.find((t) => t.key === key) ?? null;
     setTrackKey(key);
-    setTier(soundAfterLanguageChange(next, activeTier));
+    if (tier) setTier(soundAfterLanguageChange(next, tier));
     setLangOpen(false);
   };
 
@@ -716,7 +717,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     setQueuedAdd(queued);
     if (!answerIsFresh(readAt, Date.now()) || refreshingRef.current) {
       // Keep the track the person saw at the tap, even if the refresh already started behind the form.
-      requestedTrack.current = itemMode ? null : optionSoundIdentity(picked, qualityPick);
+      requestedTrack.current = itemMode ? null : optionSoundIdentity(picked, qualityPick, activeMode === 'video' && selectedTier ? tier : null);
       queuedAfterReadRef.current = queued;
       startAfterReadRef.current = true;
       setStartAfterRead(true);
@@ -725,6 +726,13 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     }
     startAfterReadRef.current = false;
     setStartAfterRead(false);
+    // A quiet read can finish before the tap, leaving the automatic rate in place of the one picked.
+    if (activeMode === 'video' && tier && !selectedTier) {
+      setTier(null);
+      setAddStopped(false);
+      setAddError(`${C.qualityChanged} Tap Download or Add to queue again to confirm.`);
+      return;
+    }
     addingRef.current = true;
     let closing = false;
     try {
@@ -844,14 +852,16 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     // A sound with a name must keep it. One the site never named goes on while the same kind and quality are picked; a name
     // that came or went is a change the person hasn't seen.
     const asked = requestedTrack.current;
-    const sound = itemMode ? null : optionSoundIdentity(picked, qualityPick);
-    if (!itemMode && (!sound || asked?.key !== sound.key)) {
+    const sound = itemMode ? null : optionSoundIdentity(picked, qualityPick, activeMode === 'video' && selectedTier ? tier : null);
+    const rateChanged = asked?.key === sound?.key && asked?.rate !== sound?.rate;
+    if (!itemMode && (!sound || asked?.key !== sound.key || rateChanged)) {
       startAfterReadRef.current = false;
       setStartAfterRead(false);
       setAddStopped(false);
-      const notice = sound?.label
-        ? `The sound track is now ${sound.label}.`
-        : sound && asked && !asked.label ? C.qualityChanged : "We couldn't confirm the sound track.";
+      if (asked?.rate && !sound?.rate) setTier(null);
+      const notice = rateChanged || (sound && asked && !sound.label && !asked.label)
+        ? C.qualityChanged
+        : sound?.label ? `The sound track is now ${sound.label}.` : "We couldn't confirm the sound track.";
       setAddError(`${notice} Tap Download or Add to queue again to confirm.`);
       return;
     }
@@ -1169,8 +1179,9 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   const { own, auto } = splitSubtitles(info.subtitles);
   const showSoundLanguage = info.audioTracks.length > 1;
   const audioMode = activeMode === 'audio';
-  // The Small/Normal chips are for the sound joined into a video; Audio has the ladder instead.
-  const showSoundQuality = !audioMode && info.audioOptions.length > 1 && (picked.audio !== null || picked.audioOnly) && !picked.extractAudio;
+  // Only AAC can be joined to the video. Audio-only downloads have their own format picker.
+  const activeAudio = info.audioOptions.find((a) => a.tier === activeTier);
+  const showSoundQuality = !audioMode && info.audioOptions.length > 0 && picked.audio !== null;
   const mp3Mode = audioMode && audioFormat === 'mp3';
   const outExtShown = audioMode ? (audioSave ? audioSave.ext : mp3Mode ? 'mp3' : picked.ext) : picked.ext;
   const opusNote = audioMode && ladderMode && (audioFormat === 'opus' || ((audioFormat === 'original' || audioFormat === 'best') && audioSource?.codec === 'opus'));
@@ -1182,12 +1193,12 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   const mobileNote = mobileDataLine(onMeteredNetwork, settings.network.wifiOnly, shownPicked.estBytes, shownPicked.sizeExact);
   // Best quality is shown as the file it turns out to be ("Opus audio", "M4A audio", "Original audio (FLAC)").
   const shownFormat: AudioFormatPref = audioSource ? resolvedFormat(audioSource, audioFormat) : audioFormat;
-  const audioRate = mp3Mode ? (mp3Rate === 'variable' ? 'Variable' : `${mp3Rate} kbps`) : rung?.lossless ? 'Lossless' : rung?.kbps ? `${rung.kbps} kbps` : null;
+  const audioRate = mp3Mode ? (mp3Rate === 'variable' ? 'Variable' : `${mp3Rate} kbps`) : rung?.lossless ? 'Lossless' : audioSource?.kbps ? `${audioSource.kbps} kbps` : null;
   const summary = youllGet({
     mode: activeMode,
     picked: shownPicked,
     soundLanguage: showSoundLanguage && track ? soundLanguageName(track) : null,
-    soundQuality: showSoundQuality ? activeTier : null,
+    videoAudioKbps: showSoundQuality ? activeAudio?.abrKbps : null,
     audio: audioMode ? { format: shownFormat, rate: audioRate, container: shownFormat === 'original' ? containerName(outExtShown) : null } : undefined,
     subtitleCount: subsOn && info.subtitles.length > 0 ? subLangs.length : 0,
   });
@@ -1210,35 +1221,6 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
         {refresh === 'checking' ? <Banner tone="info" title={C.readingFor(url, true)} /> : null}
 
         {switchControl}
-
-        <View style={styles.labelRow}>
-          <Text style={styles.label}>{audioMode ? (ladderMode ? audioCopy.soundQuality : C.audio) : C.video}</Text>
-        </View>
-        <View style={styles.cards} accessibilityRole="radiogroup">
-          {audioMode && ladderMode
-            ? ladder.map((r) => (
-                <RadioCard
-                  key={`${r.lossless ? 'lossless' : 'kbps'}-${r.kbps ?? 'none'}`}
-                  title={rungLabel(r, audioFormat, mp3Rate, durationSec)}
-                  icon="file-audio"
-                  selected={r === rung}
-                  onPress={() => {
-                    haptic('select');
-                    setRungPick({ kbps: r.kbps, lossless: r.lossless });
-                  }}
-                />
-              ))
-            : (audioMode ? [picked] : videoRows).map((o) => (
-                <RadioCard
-                  key={optionKey(o)}
-                  title={mp3Mode ? mp3RowLabel(mp3Est) : o.label}
-                  description={!audioMode && o.wontPlay ? C.wontPlay : ''}
-                  icon={o.audioOnly ? 'file-audio' : 'file-video'}
-                  selected={optionKey(o) === optionKey(picked)}
-                  onPress={() => pickOption(o)}
-                />
-              ))}
-        </View>
 
         {audioMode ? (
           <>
@@ -1268,6 +1250,35 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
           </>
         ) : null}
 
+        <View style={styles.labelRow}>
+          <Text style={styles.label}>{audioMode ? (ladderMode ? audioCopy.sourceQuality : C.audio) : C.video}</Text>
+        </View>
+        <View style={styles.cards} accessibilityRole="radiogroup">
+          {audioMode && ladderMode
+            ? ladder.map((r) => (
+                <RadioCard
+                  key={`${r.lossless ? 'lossless' : 'kbps'}-${r.kbps ?? 'none'}`}
+                  title={rungLabel(r, audioFormat, mp3Rate, durationSec)}
+                  icon="file-audio"
+                  selected={r === rung}
+                  onPress={() => {
+                    haptic('select');
+                    setRungPick({ kbps: r.kbps, lossless: r.lossless });
+                  }}
+                />
+              ))
+            : (audioMode ? [picked] : videoRows).map((o) => (
+                <RadioCard
+                  key={optionKey(o)}
+                  title={mp3Mode ? mp3RowLabel(mp3Est) : o.label}
+                  description={!audioMode && o.wontPlay ? C.wontPlay : ''}
+                  icon={o.audioOnly ? 'file-audio' : 'file-video'}
+                  selected={optionKey(o) === optionKey(picked)}
+                  onPress={() => pickOption(o)}
+                />
+              ))}
+        </View>
+
         {showSoundLanguage || showSoundQuality ? <Text style={styles.label}>{C.sound}</Text> : null}
         {showSoundLanguage && track ? (
           <ListRow title={C.soundLanguage} value={soundLanguageLabel(track)} onPress={() => setLangOpen(true)} />
@@ -1275,8 +1286,9 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
         {showSoundQuality ? (
           <ChipGroup
             label={C.soundQuality}
-            options={info.audioOptions.map((a) => ({ value: a.tier, label: a.label }))}
-            value={activeTier}
+            caption={C.audioChoices(formats.includes('opus'))}
+            options={info.audioOptions.map((a) => ({ value: soundChoice(a), label: a.label }))}
+            value={activeAudio ? soundChoice(activeAudio) : null}
             onChange={(next) => {
               haptic('select');
               setTier(next);

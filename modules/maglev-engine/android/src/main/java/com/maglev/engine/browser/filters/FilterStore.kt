@@ -456,6 +456,11 @@ object FilterStore {
 
     /** One request against the engine in use: 1 block, 0 allow, 2 a block overridden by an exception, -1 no engine, -2 an address it can't read. */
     fun check(url: String, sourceUrl: String, type: String, method: String): Int {
+        val result = verdict(url, sourceUrl, type, method)
+        return if (result == FilterVerdict.REDIRECT) FilterVerdict.BLOCK else result
+    }
+
+    internal fun verdict(url: String, sourceUrl: String, type: String, method: String): Int {
         if (!NativeCore.loaded) return -1
         return try {
             NativeCore.nativeFiltersCheck(url, sourceUrl, type, method)
@@ -1768,10 +1773,8 @@ object FilterStore {
     private fun logDiffSample(id: String, file: File, oldFile: File?) {
         if (oldFile == null) return
         try {
-            val now = file.readLines().filter { it.isNotBlank() && !it.startsWith("!") }.toHashSet()
-            val before = oldFile.readLines().filter { it.isNotBlank() && !it.startsWith("!") }.toHashSet()
-            Log.i(TAG, "$id added: ${(now - before).take(50)}")
-            Log.i(TAG, "$id removed: ${(before - now).take(50)}")
+            Log.i(TAG, "$id added: ${DiffSample.between(file, oldFile, 50)}")
+            Log.i(TAG, "$id removed: ${DiffSample.between(oldFile, file, 50)}")
         } catch (_: Throwable) {
         }
     }

@@ -63,9 +63,9 @@ export function optionKey(o: Pick<VideoSiteOption, 'audioOnly' | 'height' | 'hdr
  * is not a photo); a post of photos only is Photo; photos with videos add All; a sound only is Audio. [photoCount] and
  * [videoItemCount] are the post's photos and the videos placed among them (`info.photos`, `info.videoItems`).
  */
-export function modeChoices(options: readonly VideoSiteOption[], photoCount = 0, videoItemCount = 0): ModeChoices {
+export function modeChoices(options: readonly VideoSiteOption[], photoCount = 0, videoItemCount = 0, sourceCount = 0): ModeChoices {
   const hasVideo = options.some((o) => !o.audioOnly);
-  return { hasVideo, hasAudio: options.some((o) => o.audioOnly), hasPhoto: photoCount > 0, hasAll: photoCount > 0 && videoItemCount > 0 };
+  return { hasVideo, hasAudio: sourceCount > 0 || options.some((o) => o.audioOnly), hasPhoto: photoCount > 0, hasAll: photoCount > 0 && videoItemCount > 0 };
 }
 
 /**
@@ -104,7 +104,8 @@ export function youllGet(p: {
   mode: DownloadMode;
   picked: Pick<VideoSiteOption, 'height' | 'estBytes' | 'sizeExact' | 'hdr'> & { extractAudio?: boolean };
   soundLanguage: string | null;
-  soundQuality: 'small' | 'normal' | null;
+  soundQuality?: 'small' | 'normal' | null;
+  videoAudioKbps?: number | null;
   subtitleCount: number;
   /** Audio only: MP3 and its quality, when the sound is saved as MP3. */
   mp3?: Mp3Quality | null;
@@ -126,6 +127,7 @@ export function youllGet(p: {
     if (p.soundQuality) parts.push(`${p.soundQuality === 'small' ? 'Small' : 'Normal'} quality`);
   } else {
     parts.push(p.picked.height ? `${p.picked.height}p${p.picked.hdr ? ' HDR' : ''} video` : 'Video');
+    if (p.videoAudioKbps) parts.push(`AAC ${Math.round(p.videoAudioKbps)} kbps`);
     if (p.soundLanguage) parts.push(`${p.soundLanguage} sound`);
     if (p.subtitleCount > 0) parts.push(`${p.subtitleCount} ${p.subtitleCount === 1 ? 'subtitle' : 'subtitles'}`);
   }
@@ -189,6 +191,7 @@ export const OPTIONS_COPY = {
   sound: 'Sound',
   soundLanguage: 'Sound language',
   soundQuality: 'Sound quality',
+  audioChoices: (opus: boolean) => `Choose Audio to save just the sound as MP3 or ${opus ? 'Opus' : 'M4A'}.`,
   audioFormat: 'Format',
   subtitles: 'Subtitles',
   saveSubtitles: 'Save subtitles',

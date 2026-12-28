@@ -50,7 +50,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use tokio::task::{AbortHandle, Id, JoinSet};
 
@@ -346,6 +346,8 @@ pub(super) fn judge_part(status: u16, h: &Headers, start: u64, end: u64, total: 
 /// What the segment tasks and the coordinator share for one run.
 pub(super) struct PartsShared {
     segs: Mutex<Vec<Segment>>,
+    /// Only take_tail can shorten an active request. put_back runs after its task ends.
+    tail_taken: AtomicBool,
     /// Per part, the file offset up to which its task may be writing right now. Only locked while `segs` is.
     claims: Mutex<Vec<u64>>,
     /// Every write that was allowed, as (offset, length): in a test, no byte may be written twice in one run.
@@ -373,9 +375,8 @@ pub(super) struct PartsShared {
     refresh_direct: bool,
     /// The parts ask a share link's file address. Its refusals and checks mean that the address ran out.
     share: bool,
-    /// The most bytes one request asks for, or 0 for the whole rest of a part. Set once one part at a time is asked for,
-    /// from a server that slows a long request down.
-    piece: AtomicU64,
+    /// The most bytes one request asks for, or None for the whole rest of a part. Applied to every lane.
+    piece: Option<u64>,
     /// The parts of this run that began as a taken tail. Only locked while `segs` is, or alone.
     taken: Mutex<HashSet<usize>>,
 }
@@ -385,7 +386,7 @@ impl PartsShared {
         PartsShared {
             refresh_direct: false,
             share: false,
-            piece: AtomicU64::new(0),
+            piece: None,
             taken: Mutex::new(HashSet::new()),
             resting: AtomicU32::new(0),
             mobile_active: AtomicU32::new(0),
@@ -394,6 +395,7 @@ impl PartsShared {
             #[cfg(test)]
             writes: Mutex::new(Vec::new()),
             segs: Mutex::new(segs),
+            tail_taken: AtomicBool::new(false),
             active: AtomicU32::new(0),
             bytes: AtomicU64::new(0),
             wait_ms: AtomicU64::new(0),
@@ -403,6 +405,29 @@ impl PartsShared {
             total,
             validator,
         }
+    }
+
+    /// A write still claims its exact range under the layout lock.
+    fn active_end(&self, idx: usize, original: u64) -> u64 {
+        if self.tail_taken.load(Ordering::Acquire) { self.segs.lock()[idx].end } else { original }
+    }
+
+    /// The coordinator is the only writer. Clear any outstanding reservations
+    /// when the limit changes, even if no chunk arrives while it is disabled.
+    fn set_limit(&self, limit: u64) {
+        if self.limit.load(Ordering::Relaxed) != limit {
+            let mut pacer = self.pacer.lock();
+            *pacer = Pacer::default();
+            self.limit.store(limit, Ordering::Relaxed);
+        }
+    }
+
+    fn reserve_bytes(&self, len: u64) -> Duration {
+        if self.limit.load(Ordering::Relaxed) == 0 {
+            return Duration::ZERO;
+        }
+        let mut pacer = self.pacer.lock();
+        pacer.reserve(Instant::now(), len, self.limit.load(Ordering::Relaxed))
     }
 
     /// The offsets as they are now.
@@ -438,6 +463,7 @@ impl PartsShared {
         if s.end != end || s.start >= mid || s.pos.max(claimed) > mid {
             return None;
         }
+        self.tail_taken.store(true, Ordering::Release);
         s.end = mid - 1;
         segs.push(Segment { start: mid, end, pos: mid });
         self.taken.lock().insert(segs.len() - 1);
@@ -809,7 +835,7 @@ impl Downloads {
         typed_host: &str,
         may_refresh: bool,
     ) -> PartsEnd {
-        let Some((folder, name, total, validator, url, limit, has_direct, origin)) = self.update(id, |r, l| {
+        let Some((folder, name, total, validator, url, limit, has_direct, origin, piece)) = self.update(id, |r, l| {
             (
                 PathBuf::from(&r.folder),
                 r.name.clone(),
@@ -819,6 +845,7 @@ impl Downloads {
                 r.down_limit_bps,
                 l.direct.is_some(),
                 sidecar_origin(r),
+                chunk_span(&r.url),
             )
         }) else {
             return PartsEnd::Stop;
@@ -888,6 +915,7 @@ impl Downloads {
         let mut parts = PartsShared::new(file, segs, total, validator_key, limit, mobile_bytes);
         parts.refresh_direct = may_refresh && has_direct;
         parts.share = has_direct;
+        parts.piece = piece;
         let shared = Arc::new(parts);
         self.update(id, |r, live| {
             live.parts = Some(shared.clone());
@@ -1221,7 +1249,7 @@ impl Downloads {
                             limit = rec.down_limit_bps;
                             rec.state == State::Downloading
                         });
-                        shared.limit.store(limit, Ordering::Relaxed);
+                        shared.set_limit(limit);
                         if alive != Some(true) {
                             break Outcome::Stopped;
                         }
@@ -1356,9 +1384,6 @@ impl Downloads {
                 Outcome::Fallback | Outcome::Refused => return self.fall_back(id, &shared, &mut side, &side_path),
                 Outcome::OneByOne => {
                     one_by_one = true;
-                    // YouTube slows one long request to a crawl, so its parts come in the pieces a plain connection uses.
-                    let piece = self.update(id, |rec, _| chunk_span(&rec.url)).flatten();
-                    shared.piece.store(piece.unwrap_or(0), Ordering::Relaxed);
                     room = Room::new(1);
                     resume_at = None;
                     mobile = None;
@@ -1687,8 +1712,7 @@ impl Downloads {
 
     /// The per-download limit, against the bytes of all segments together.
     async fn pace_parts(&self, shared: &PartsShared, len: u64) {
-        let limit = shared.limit.load(Ordering::Relaxed);
-        let wait = shared.pacer.lock().reserve(Instant::now(), len, limit);
+        let wait = shared.reserve_bytes(len);
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
             shared.add_wait(wait);
@@ -1722,9 +1746,9 @@ impl Downloads {
             if pos > part_end {
                 return SegEnd::Done;
             }
-            let end = match shared.piece.load(Ordering::Relaxed) {
-                0 => part_end,
-                piece => part_end.min(pos.saturating_add(piece - 1)),
+            let end = match shared.piece {
+                None => part_end,
+                Some(piece) => part_end.min(pos.saturating_add(piece - 1)),
             };
             if self.state_of(id) != Some(State::Downloading) {
                 return SegEnd::Stopped;
@@ -1800,7 +1824,7 @@ impl Downloads {
                 PartReply::Refused { retry_after } if mobile => return SegEnd::MobileBusy { retry_after },
                 PartReply::Refused { retry_after } => return SegEnd::Refused { asked, retry_after },
             }
-            // The body is collected per connection and written in 1 MiB blocks. `segs[idx].pos` (what the sidecar, the
+            // The body is collected per connection and written in 512 KiB blocks. `segs[idx].pos` (what the sidecar, the
             // progress sum and the contiguous prefix read) moves only to `wb.written()`, after a write returned Ok,
             // so no persisted position is ever ahead of the part file. `pos` below is that written position.
             // The part may lose its tail to a free connection while the body comes in: `end` stays what this request
@@ -1848,7 +1872,7 @@ impl Downloads {
                 self.throttle_global(shared, chunk.len()).await;
                 let now = Instant::now();
                 let mut stored = wb.push(&chunk, now, &mut write);
-                let last = shared.segs.lock()[idx].end;
+                let last = shared.active_end(idx, part_end);
                 if stored.is_ok() && (wb.due(now) || wb.received() > last) {
                     stored = wb.flush(&mut write);
                 }
@@ -3121,8 +3145,16 @@ mod tests {
         tokio::join!(one(false), one(true));
     }
 
-    /// YouTube's media servers slow one long request down. Once a refused part leaves one connection, each part is asked for
-    /// in the pieces a plain connection uses, one after the other.
+    #[test]
+    fn only_adaptive_youtube_media_needs_short_ranges() {
+        let media = "https://rr3.googlevideo.com/videoplayback";
+        assert_eq!(chunk_span(media), Some(8 * 1024 * 1024));
+        assert_eq!(chunk_span(&format!("{media}?ratebypass=yes")), None);
+        assert_eq!(chunk_span("https://example.com/videoplayback"), None);
+        assert_eq!(chunk_span("https://rr3.googlevideo.com/other"), None);
+    }
+
+    /// Every lane uses bounded ranges from the first request, including after a refusal leaves one connection.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_refused_part_of_a_youtube_file_goes_on_in_pieces() {
         let dir = tmpdir("midway-pieces");
@@ -3134,14 +3166,15 @@ mod tests {
         // The name leads to the test server.
         let here = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let client = librqbit::maglev_tls::client_builder().no_proxy().resolve(host, here).build().unwrap();
-        d.clients.lock().insert((None, LanScope::for_host(host, false, &[])), Client::plain(client));
+        d.clients.lock().insert((None, LanScope::for_host(host, false, &[]), true), Client::plain(client), 16);
         d.add(&format!("http://{host}:{port}/videoplayback"), r#"{"segments":4,"name":"big.bin"}"#).unwrap();
         wait_for(&d, "finished").await;
         assert_eq!(std::fs::read(dir.join("big.bin")).unwrap(), *data);
         assert_eq!(stats.alone.lock().len(), 1);
         let plan = plan_split(data.len() as u64, 4);
-        let mut want: Vec<(u64, u64)> = plan.iter().map(|s| (s.start, s.end)).collect();
-        for s in &plan[1..3] {
+        // The middle lanes retry their refused first piece once.
+        let mut want: Vec<_> = plan[1..3].iter().map(|s| (s.start, s.start + PART_CHUNK - 1)).collect();
+        for s in &plan {
             want.push((s.start, s.start + PART_CHUNK - 1));
             want.push((s.start + PART_CHUNK, s.end));
         }
@@ -3969,14 +4002,32 @@ mod tests {
     }
 
     #[test]
+    fn unlimited_parts_skip_pacing_and_reenabling_the_limit_starts_fresh() {
+        let dir = tmpdir("part-pacing");
+        let file = File::create(dir.join("f")).unwrap();
+        let run = PartsShared::new(file, plan_split(200, 2), 200, ETAG.into(), 0, Arc::default());
+        assert!(run.reserve_bytes(10000).is_zero());
+        run.set_limit(1000);
+        assert!(!run.reserve_bytes(10000).is_zero());
+        run.set_limit(1000);
+        assert!(!run.reserve_bytes(1).is_zero());
+        run.set_limit(0);
+        run.set_limit(1000);
+        assert!(run.reserve_bytes(1).is_zero());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_tail_changes_hands_whole_or_not_at_all() {
         let dir = tmpdir("take-tail");
         let file = File::create(dir.join("f")).unwrap();
         let run = PartsShared::new(file, plan_split(200, 2), 200, ETAG.into(), 0, Arc::default());
+        assert_eq!(run.active_end(0, 99), 99);
         assert_eq!(run.claim(0, 0, 60), 60);
         assert_eq!(run.take_tail(0, 50, 99), None, "a write past 50 is under way");
         assert_eq!(run.take_tail(0, 70, 98), None, "not the end that was asked for");
         assert_eq!(run.take_tail(0, 70, 99), Some(2));
+        assert_eq!(run.active_end(0, 99), 69);
         assert_eq!(run.take_tail(0, 65, 99), None, "taken already");
         // What the slow connection still brings for the tail is not written.
         assert_eq!(run.claim(0, 60, 30), 10);
