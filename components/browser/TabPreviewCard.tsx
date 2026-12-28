@@ -87,7 +87,7 @@ export function TabPreviewCard({ tab, icon, preview, compact, active, onSelect, 
         <TabPreviewContent tab={tab} icon={icon} preview={preview} compact={compact} />
       </PressableScale>
       <View style={[s.controls, compact && s.compactControls]}>
-        <IconButton icon="more" size={24} color={colors.textMuted} accessibilityLabel={moreLabel} pressableRef={moreRef} onPress={onMore} />
+        <IconButton icon="more" accessibilityLabel={moreLabel} size={24} color={colors.textMuted} pressableRef={moreRef} onPress={onMore} />
         <View pointerEvents="none" accessible={false} style={s.divider} />
         <IconButton icon="close" size={24} accessibilityLabel={browserTabs.switcher.closeTabLabel(title)} onPress={onClose} />
       </View>
