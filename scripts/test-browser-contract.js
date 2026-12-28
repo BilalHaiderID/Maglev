@@ -889,7 +889,9 @@ check('bridge methods are capped per host and ignore a caller-supplied page', ()
   const start = read(`${BROWSER}/filters/CosmeticScripts.kt`).split('fun start(')[1].split('fun isolated()')[0];
   const gate = start.indexOf("typeof r.generichide !== 'boolean') return");
   assert(gate > 0 && gate < start.indexOf('append(SOCKETS)') && gate < start.indexOf('append(FRAMES)'), 'an answer with generichide is what gets sockets and frames wrapped');
-  assert(/answerUrl\(m\.optString\("url"\), isMainFrame, LookupBucket\.WORLD\)\s*reply\.postMessage\(worldReply\(a, startScriptActive, m\.optBoolean\("borrowed"\)\)/.test(bridge), 'the isolated world has an allowance no page can spend');
+  assert(/answerUrl\(m\.optString\("url"\), isMainFrame, LookupBucket\.WORLD\)\s*worldReply\(a, startScriptActive, m\.optBoolean\("borrowed"\)\)/.test(bridge), 'the isolated world has an allowance no page can spend');
+  assert(/worker\.execute \{\s*val answer = answerWorldMessage\(m, isMainFrame\)\s*mainHandler\.post \{ reply\.postMessage\(answer\) \}/.test(bridge), 'the worker looks up isolated rules and the main thread sends the reply');
+  assert(/if \(top\) topWorldWorker else frameWorldWorker/.test(bridge) && /ArrayBlockingQueue<Runnable>\(32\)/.test(bridge), 'frame work cannot fill the page queue, and the queues are bounded');
   // A page that spent this could hold back the hiding for as long as it likes.
   assert(/fun hiddenIds\([^)]*\): String = answerIds\(classes, ids, exceptions, fromWorld = false\)/.test(bridge) && /"ids" -> \{[\s\S]{0,300}?fromWorld = true/.test(bridge), 'the isolated world\'s class and id questions are not counted with the page\'s');
   // The page and its ad frames sharing one, a page full of ads could keep its own new ones on screen.

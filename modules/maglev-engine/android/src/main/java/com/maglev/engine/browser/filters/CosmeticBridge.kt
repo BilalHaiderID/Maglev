@@ -1,6 +1,8 @@
 package com.maglev.engine.browser.filters
 
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -12,6 +14,10 @@ import androidx.webkit.WebViewFeature
 import com.maglev.engine.browser.LocalHost
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Element hiding for one WebView (phase 2 of handbook/designs/filter-engine.md; the page model is
@@ -73,7 +79,7 @@ class CosmeticBridge(
             start = WebViewCompat.addDocumentStartJavaScript(webView, CosmeticScripts.start(withHider = !world, once = false), rules)
             if (world) {
                 val w = WebViewCompat.getExecutionWorld(webView, CosmeticScripts.WORLD_NAME)
-                WebViewCompat.addWebMessageListener(webView, CosmeticScripts.WORLD_OBJECT, rules, w) { v, m, o, main, r -> onWorldMessage(v, m, o, main, r) }
+                WebViewCompat.addWebMessageListener(webView, CosmeticScripts.WORLD_OBJECT, rules, w) { _, m, _, main, r -> onWorldMessage(m, main, r) }
                 listener = true
                 WebViewCompat.addJavaScriptOnEvent(webView, CosmeticScripts.isolated(), WebViewCompat.INJECTION_EVENT_DOCUMENT_START, rules, w)
             }
@@ -237,30 +243,45 @@ class CosmeticBridge(
 
     /** The isolated world's questions: `{t:"init", url, borrowed}` and `{t:"ids", n, classes, ids, exceptions, frame}`. */
     private fun onWorldMessage(
-        view: WebView,
         message: WebMessageCompat,
-        sourceOrigin: Uri,
         isMainFrame: Boolean,
         reply: JavaScriptReplyProxy,
     ) {
         val data = message.data ?: return
         if (data.length > MAX_ARG_CHARS * 3) return
         val m = try { JSONObject(data) } catch (_: Exception) { return }
+        val type = m.optString("t")
+        if (type != "init" && type != "ids") return
+        val top = isMainFrame && if (type == "init") !m.optBoolean("borrowed") else !m.optBoolean("frame")
+        val worker = if (top) topWorldWorker else frameWorldWorker
+        try {
+            worker.execute {
+                val answer = answerWorldMessage(m, isMainFrame)
+                mainHandler.post { reply.postMessage(answer) }
+            }
+        } catch (_: RejectedExecutionException) {
+            val again = JSONObject(ASK_AGAIN).put("t", type)
+            if (type == "ids") again.put("n", m.optInt("n"))
+            reply.postMessage(again.toString())
+        }
+    }
+
+    private fun answerWorldMessage(m: JSONObject, isMainFrame: Boolean): String =
         when (m.optString("t")) {
             "init" -> {
                 // isMainFrame comes from the WebView, not from the page.
                 val a = answerUrl(m.optString("url"), isMainFrame, LookupBucket.WORLD)
-                reply.postMessage(worldReply(a, startScriptActive, m.optBoolean("borrowed")).toString())
+                worldReply(a, startScriptActive, m.optBoolean("borrowed")).toString()
             }
             "ids" -> {
                 // frame: the page's script asks for a blank frame in it, so it counts with the frames.
                 val a = JSONObject(
                     answerIds(m.optJSONArray("classes")?.toString(), m.optJSONArray("ids")?.toString(), m.optJSONArray("exceptions")?.toString(), fromWorld = true, top = isMainFrame && !m.optBoolean("frame")),
                 )
-                reply.postMessage(a.put("t", "ids").put("n", m.optInt("n")).toString())
+                a.put("t", "ids").put("n", m.optInt("n")).toString()
             }
+            else -> EMPTY
         }
-    }
 
     /** The engine's answer cut to the caps, as the JSON the scripts read. */
     internal fun shape(raw: JSONObject, asker: BridgePage): String {
@@ -318,6 +339,16 @@ class CosmeticBridge(
 
     companion object {
         private const val TAG = "CosmeticBridge"
+        private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+        // The page's own work has room even when its children fill their queue. Share both workers across tabs.
+        private val topWorldWorker = worldWorker("maglev-cosmetic-page")
+        private val frameWorldWorker = worldWorker("maglev-cosmetic-frames")
+
+        private fun worldWorker(name: String) = ThreadPoolExecutor(
+            1, 1, 30L, TimeUnit.SECONDS, ArrayBlockingQueue<Runnable>(32),
+            { job -> Thread(job, name).apply { isDaemon = true } },
+        ).apply { allowCoreThreadTimeOut(true) }
         const val EMPTY = "{}"
         /** The answer to a question about classes and ids that there is no room for now. */
         const val ASK_AGAIN = """{"again":true}"""
