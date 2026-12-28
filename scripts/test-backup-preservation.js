@@ -1271,6 +1271,21 @@ function ordinary(f) {
   m['../subtitles/opensubtitlesApp']={openSubtitlesPrefs:subs.createOpenSubtitlesPrefsStore({getItem:kv.kvGet,setItem:kv.kvSet},{})};
   return prefs => ioModule(m).applyBackup({prefs,settings:null,torrents:[],downloads:[]},new Set(['settings']));
 }
+test('restoring a sort updates the mounted Transfers preference', async t => {
+  const f = fixture(t);
+  const restore = ordinary(f);
+  const changes = [];
+  const transferPrefs = f.mocks['../prefs/transfers'];
+  f.mocks.react.useSyncExternalStore = (subscribe, get) => {
+    subscribe(() => changes.push(get()));
+    return get();
+  };
+  assert.deepEqual(transferPrefs.useTransferSort(), {key:'recent',dir:'desc'});
+  assert.deepEqual((await restore({[K.transfersSort]:{key:'name',dir:'asc'}})).prefsApplied, [K.transfersSort]);
+  assert.deepEqual(changes, [{key:'name',dir:'asc'}]);
+  assert.strictEqual(transferPrefs.loadTransferSort(), changes[0]);
+});
+
 test('R3.5 ordinary settings preserve mobile and automatic lookup consent', async t=>{
   const f=fixture(t);
   const restore=ordinary(f);

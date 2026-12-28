@@ -1127,7 +1127,7 @@ export default function AddDownloadScreen() {
                 // Only you can do the site's check, on its page; the file is then tapped there.
                 : errorView?.primary === 'openPage' && opensPage
                   ? { label: sessionCopy.openPage, onPress: () => openBrowser(router, { url: urlRef.current }, 'replace') }
-                : { label: 'Try again', onPress: () => void submit(urlRef.current, false, true) }
+                : { label: 'Try again', onPress: () => void submit(urlRef.current, allowLanRef.current, true) }
           }
           secondary={
             notAFile

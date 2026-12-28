@@ -352,6 +352,9 @@ check('page scan bridge exposes exactly one method and validates input', () => {
   assert(jobs.includes('host.userAsked(true)'), 'the download hold rule decides before anything is copied');
   assert(jobs.includes('MAX_BYTES') && jobs.includes('MAX_CHUNK_CHARS'), 'size caps');
   assert(view.includes('fileJobs.abortAll()'), 'a copy in flight is dropped on navigation and on destroy');
+  assert(/if \(!take\(j\)\) return\s*finish\(part, j\.name, j\.mime, j\.size, j\.page\)/.test(jobs), 'only the job still owned by this page can complete');
+  assert(/page = Any\(\)\s*jobs\.values\.toList\(\)\.also \{ jobs\.clear\(\) \}/.test(jobs), 'navigation retires pending UI completions as well as copying jobs');
+  assert(/if \(host\.alive\(\) && page === opened\) host\.ready\(ReadyFile\([^\n]+\)\)\s*else HandOver\.discard\(url\)/.test(jobs), 'navigation after offer discards it without opening a sheet');
   // Blobs from script-made links: the hook is there before the page's scripts, keeps the blob (a revoked address cannot be
   // read), also sees synthetic click events, and only acts in the top frame.
   assert(/addDocumentStartJavaScript\(w, fileJobs\.script\(\)/.test(view), 'the file hook is a document-start script');

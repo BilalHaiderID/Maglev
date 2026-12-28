@@ -2530,6 +2530,9 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
   const mp3Src = read(`${ktDir}storage/Mp3Route.kt`);
   check('mp3: the final name is claimed with an exclusive create just before the rename, so another file is never overwritten', mp3Src.includes('output.createNewFile()') && mp3Src.indexOf('output.createNewFile()') < mp3Src.indexOf('tmp.renameTo(output)'));
   const storeSrc = read(`${ktDir}videosites/signin/SignInStore.kt`);
+  check('cookie failure cleanup checks the exact snapshot under the file lock before touching the saved import',
+    /fun unreadableSnapshot[\s\S]*?synchronized\(SignInFiles\.lock\)[\s\S]*?!enc\.isFile \|\| !enc\.readBytes\(\)\.contentEquals\(raw\)[\s\S]*?enc\.delete\(\)[\s\S]*?writeAtomic\(infoFile/.test(storeSrc) &&
+    /readKey\(\): SecretKey = KeystoreKey\.obtain\(ALIAS, sealedDataExists = true\)/.test(storeSrc));
   check('cookies import: both files are staged whole, then moved, and a half pair is settled on the next read', storeSrc.includes('private fun settleImport') && storeSrc.includes('ENC + STAGED') && storeSrc.includes('INFO + STAGED') && /fun readFileCookies[\s\S]*?settleImport\(c\)/.test(storeSrc) && !/writeAtomic\(encFile\(c\), packed\)/.test(storeSrc));
   const viewSrc = read(`${ktDir}browser/MaglevBrowserView.kt`);
   check('private browsing: a profile whose setProfile threw is handed back by name, so it is deleted', viewSrc.includes('PrivateProfiles.viewClosed(name)') && viewSrc.includes('PrivateProfiles.viewClosed(kept)') && !/PrivateProfiles\.viewClosed\(\)/.test(viewSrc));
