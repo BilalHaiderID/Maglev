@@ -25,7 +25,7 @@ fn engine() -> Engine {
 }
 
 fn blocks(e: &Engine, url: &str, source: &str, kind: &str) -> bool {
-    check_with(e, url, source, kind, "GET") == BLOCK
+    matches!(check_with(e, url, source, kind, "GET"), BLOCK | REDIRECT)
 }
 
 #[test]
@@ -687,12 +687,14 @@ fn a_redirect_file_answers_redirects_as_javascript_but_never_runs_as_a_scriptlet
 fn redirect_rules_answer_with_the_resource_as_a_data_url() {
     let mut e = compile_texts(&[("l", "||r.example/x.js$script,redirect=noop.js\n", "standard")]);
     e.use_resources([js("noop.js", "(function(){})()")]);
+    assert_eq!(check_with(&e, "https://r.example/x.js", "https://news.example/", "script", "GET"), REDIRECT);
+    assert_eq!(check_with(&e, "https://r.example/other.js", "https://news.example/", "script", "GET"), ALLOW);
     let got = redirect_with(&e, "https://r.example/x.js", "https://news.example/", "script", "GET");
     assert!(got.expect("a redirect").starts_with("data:application/javascript;base64,"));
     // Still a plain block when no resource is loaded, and nothing for a request no rule matches.
     let bare = compile_texts(&[("l", "||r.example/x.js$script,redirect=noop.js\n", "standard")]);
     assert_eq!(redirect_with(&bare, "https://r.example/x.js", "https://news.example/", "script", "GET"), None);
-    assert!(blocks(&bare, "https://r.example/x.js", "https://news.example/", "script"));
+    assert_eq!(check_with(&bare, "https://r.example/x.js", "https://news.example/", "script", "GET"), BLOCK);
     assert_eq!(redirect_with(&e, "https://r.example/other.js", "https://news.example/", "script", "GET"), None);
 }
 

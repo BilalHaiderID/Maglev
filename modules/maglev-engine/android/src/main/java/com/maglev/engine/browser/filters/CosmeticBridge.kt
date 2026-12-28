@@ -152,10 +152,12 @@ class CosmeticBridge(
         val host = uri.host.orEmpty()
         if (url.length > MAX_ASK_CHARS || !takeLookup(bucket, host)) return spentFallback(site, host, whenSpent)
         val source = "${asker.scheme}://$site/"
-        if (FilterStore.check(url, source, type, method) != 1) return false
-        // A frame answered by a $redirect stub (such as an empty frame resource) should not be collapsed.
-        if (type == "subdocument" && FilterStore.redirectFor(url, source, type, method) != null) return false
-        return true
+        // A frame served a replacement must stay visible. No second lookup for its body is needed.
+        return when (FilterStore.verdict(url, source, type, method)) {
+            FilterVerdict.BLOCK -> true
+            FilterVerdict.REDIRECT -> type != "subdocument"
+            else -> false
+        }
     }
 
     /** The answer for [url] to the start script or a page (`URL`), or to the isolated world (`WORLD`), as [bucket] says. */

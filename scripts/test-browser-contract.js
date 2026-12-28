@@ -249,7 +249,7 @@ check('request interception fails blocked loads as a network error and counts pe
   // A player's playlist, segments and byte-range reads are tried as media and XHR, and blocked when one blocks and none has an
   // exception over it, so a list's typed player exception wins over an untyped domain rule while a typed block still holds.
   assert(/in media, in streams -> return PLAYER/.test(rtype) && /header\(headers, "Range"\) != null\) return PLAYER/.test(rtype), 'player requests are media or XHR');
-  assert(/val types = RequestType\.candidates\(false, headers, url\)/.test(view) && /1 -> blocked = true\s*2 -> return false/.test(view) && /return blocked/.test(view), 'blocked when a candidate blocks and none is excepted');
+  assert(/val types = RequestType\.candidates\(false, headers, url\)/.test(view) && /FilterVerdict\.candidates\(types\) \{ FilterStore\.verdict\(url, from, it, method\) \}/.test(view) && /if \(verdict == FilterVerdict\.ALLOW\)/.test(view), 'blocked when a candidate blocks and none is excepted');
   assert(/val frame = frameSource\(request\.requestHeaders, page\)/.test(view) && /val from = if \(frame != null && type !in LOADED_BY_STYLESHEETS\) frame else source/.test(view), 'a cross-site frame\'s requests are judged against that frame');
   assert(/"media" !in types && CnameUncloak\.eligible\(host, page\)/.test(view), 'a first-party video is not uncloaked into a third party');
   assert(/EMPTY_FRAME =[\s\S]*?background:transparent/.test(view), 'the frame page is transparent');
@@ -259,11 +259,11 @@ check('request interception fails blocked loads as a network error and counts pe
   assert(scripts.includes('b.blockBeacon') && bridge.includes('fun blockBeacon'), 'beacons are checked through a yes/no bridge call');
   // A $redirect stub is still served as a 200 the page can load, including redirect-only `script` lookup after blocking.
   // Which requests may be a script is RequestType.mayBeScript (RequestTypeTest): a player or an XHR gets the failure it handles.
-  assert(/val stub = types\.firstNotNullOfOrNull \{ RedirectResponse\.responseFor\(url, from, it, method\) \}\s*\?: if \(RequestType\.mayBeScript\(types, headers, method\)\) RedirectResponse\.responseFor\(url, from, "script", method\) else null\s*if \(!privateTab\) logBlocked\([^\n]*\)\s*return stub \?: failedLoad\(headers\)/.test(view), 'redirects first, then a script\'s stand-in for what may be a script, then failure');
+  assert(/val stub = FilterVerdict\.replacement\(verdict, types\) \{ RedirectResponse\.responseFor\(url, from, it, method\) \}\s*\?: if \(RequestType\.mayBeScript\(types, headers, method\)\) RedirectResponse\.responseFor\(url, from, "script", method\) else null\s*if \(!privateTab\) logBlocked\([^\n]*\)\s*return stub \?: failedLoad\(headers\)/.test(view), 'redirects first, then a script\'s stand-in for what may be a script, then failure');
   // What counts as the site's own XHR is RequestType.isFetch (RequestTypeTest): never the fallback guess, which is also how
   // a hidden tracker's script looks and would switch every $third-party rule off for it.
   assert(/val cnameFrom = if \(RequestType\.isFetch\(types, headers\)\) "https:\/\/\$target\/" else from/.test(view), 'only a sure XHR is judged as first-party under its CNAME');
-  assert(/RedirectResponse\.responseFor\(swapped, cnameFrom, it, method\)/.test(view), 'CNAME block checks redirect stubs on swapped target and cnameFrom');
+  assert(/FilterVerdict\.replacement\(cnameVerdict, types\) \{ RedirectResponse\.responseFor\(swapped, cnameFrom, it, method\)/.test(view), 'CNAME block checks redirect stubs on swapped target and cnameFrom');
   const redirect = stripKotlinComments(read(`${BROWSER}/filters/RedirectResponse.kt`));
   assert(/200,\s*"OK"/.test(redirect), 'redirect resources are a 200');
   // The page counter moves once per blocked sub-resource, in the view's own check only.
@@ -878,7 +878,7 @@ check('bridge methods are capped per host and ignore a caller-supplied page', ()
     const fn = new RegExp(`fun ${q}\\([\\s\\S]*?\\n    \\}\\n`).exec(bridge);
     assert(fn && (fn[0].match(/\bpage\(\)/g) || []).length === 1, `${q} reads the page once`);
   }
-  assert(/type == "subdocument" && FilterStore\.redirectFor\(url, source, type, method\) != null\) return false/.test(bridge), 'blockFrame leaves frames with a redirect stub alone');
+  assert(/FilterVerdict\.REDIRECT -> type != "subdocument"/.test(bridge) && !bridge.includes("FilterStore.redirectFor("), 'blockFrame leaves frames with a redirect stub alone');
   // Which cache answers a page is ReplyCaches, run by CosmeticBridgeTest. One cache for every tab would let a page time what
   // was opened in the others, private ones too.
   assert(!/(?:CosmeticCache|ReplyCaches)\(/.test(bridge.slice(bridge.indexOf('companion object'), bridge.indexOf('class BridgePage('))), 'no cache outlives its tab');
