@@ -49,12 +49,14 @@ object VideoSites {
         val site: String? = null,
         val source: String? = null,
         val stale: Boolean = false,
+        private val privateRead: Boolean = false,
     ) : Exception(message) {
         /** `details` for the bridge's failure envelope; empty when there is nothing to say. */
         fun details(): Map<String, Any?> {
             val d = linkedMapOf<String, Any?>()
             if (site != null) d["site"] = site
             if (source != null) d["source"] = source
+            if (privateRead) d["private_read"] = true
             return d
         }
     }
@@ -2367,12 +2369,31 @@ object VideoSites {
     fun readPlaylist(
         context: Context, url: String, start: Int = 1, holder: String = newHolder(), signIn: String? = null, queueId: String? = null,
     ): Answer {
+        val held = queueId == null && runCatching { LinkSignIn.heldBack(context) }.getOrDefault(true)
+        val privateRead = held || holder.startsWith("playlist-private-")
+        // Snapshot privacy before validation. The picker also needs it on failed pages
+        // so that retries and browser actions keep the same privacy settings.
+        return try {
+            resolvePlaylistPage(context, url, start, holder, signIn, queueId, privateRead)
+        } catch (e: Exception) {
+            if (!privateRead) throw e
+            val failure = when (e) {
+                is VideoSitesException -> e
+                is SignInException -> fromSignIn(e)
+                else -> VideoSitesException(FAILED, "Couldn't read this video. Try again.")
+            }
+            throw VideoSitesException(failure.code, failure.message ?: failure.code, failure.site,
+                failure.source, failure.stale, privateRead = true)
+        }
+    }
+
+    private fun resolvePlaylistPage(
+        context: Context, url: String, start: Int, holder: String, signIn: String?, queueId: String?, privateRead: Boolean,
+    ): Answer {
         val clean = validateFor(holder, url)
         val first = start.coerceAtLeast(1)
         val requestedMode = modeOf(signIn)
         val ticket = first == 1 && queueId == null && holder.startsWith("playlist-share-")
-        val held = queueId == null && runCatching { LinkSignIn.heldBack(context) }.getOrDefault(true)
-        val privateRead = held || holder.startsWith("playlist-private-")
         val mode = if (privateRead && requestedMode == SIGN_IN_AUTO) SIGN_IN_OFF else requestedMode
         val share = ticket && !privateRead && mode == SIGN_IN_AUTO
         val read = Read(clean, "maglev-read-${readSeq.incrementAndGet()}", "", mode, queueId, fresh = true)

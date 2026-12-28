@@ -19,6 +19,13 @@ import org.junit.rules.TemporaryFolder
 import org.junit.Test
 
 class VideoSitesTest {
+    @Test fun privatePlaylistErrorsPreserveTheSignInDetails() {
+        val ordinary = VideoSites.VideoSitesException("SITE_NEEDS_LOGIN", "Sign in", "example.org", "browser")
+        val hidden = VideoSites.VideoSitesException("SITE_NEEDS_LOGIN", "Sign in", "example.org", "browser", privateRead = true)
+        assertFalse(ordinary.details().containsKey("private_read"))
+        assertEquals(ordinary.details() + ("private_read" to true), hidden.details())
+    }
+
     @Test fun cleanupRetryTicketsCannotOutliveTheirRun() {
         val gate = QueueCloseRetryGate()
         val first = gate.arm("q")
