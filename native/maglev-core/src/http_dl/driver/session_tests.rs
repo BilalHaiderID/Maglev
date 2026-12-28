@@ -29,7 +29,7 @@ struct Site {
     /// The size of the file it serves.
     len: AtomicUsize,
     hits: AtomicUsize,
-    starts: parking_lot::Mutex<Vec<usize>>,
+    starts: parking_lot::Mutex<Vec<(String, usize)>>,
     /// Too busy to look at anyone's cookie: 503 with this Retry-After.
     busy: parking_lot::Mutex<Option<&'static str>>,
     /// Requests for /a.bin wait here before they are answered.
@@ -74,14 +74,16 @@ async fn answer(mut sock: TcpStream, st: Arc<Site>) -> std::io::Result<()> {
         let out = format!("HTTP/1.1 {head}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
         return sock.write_all(out.as_bytes()).await;
     }
-    let file = body(st.len.load(SeqCst));
+    let len = st.len.load(SeqCst);
     let range = req.split("range: bytes=").nth(1).and_then(|r| r.split("\r\n").next()).unwrap_or("0-");
     let (a, b) = range.split_once('-').unwrap_or(("0", ""));
     let start: usize = a.parse().unwrap_or(0);
-    let end = b.parse::<usize>().map(|e| e + 1).unwrap_or(file.len()).min(file.len());
+    let end = b.parse::<usize>().map(|e| e + 1).unwrap_or(len).min(len);
     if end - start > 1 {
-        st.starts.lock().push(start);
+        st.starts.lock().push((good, start));
     }
+    // Record a range in the accepting session before generating megabytes of fixture data.
+    let file = body(len);
     let head = format!(
         "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nETag: \"v{}\"\r\nContent-Range: bytes {start}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         file.len(), end - 1, file.len(), end - start
@@ -188,7 +190,7 @@ async fn a_check_waits_and_goes_on_with_the_session_that_passed_it() {
     d.refresh_url(&id, "", &session("passed")).await.unwrap();
     wait_state(&d, "finished").await;
     assert_eq!(std::fs::read(dir.join("a.bin")).unwrap(), body(LEN));
-    assert_eq!(st.starts.lock().last().copied(), Some(held), "nothing is downloaded twice");
+    assert_eq!(st.starts.lock().last().map(|(_, start)| *start), Some(held), "nothing is downloaded twice");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -606,12 +608,14 @@ async fn a_site_that_stops_a_download_in_several_parts_costs_none_of_its_bytes()
         assert_eq!(layout.len(), 4, "{tag}: the parts were given up");
         assert_eq!(snap["downloaded"].as_u64(), Some(held_of(&layout)), "{tag}");
         assert!(!d.inner.lock().records[&id].split_off, "{tag}");
-        let before = st.starts.lock().len();
+        // An old request can still be running when needs_link arrives. Identify the
+        // resumed requests by their accepted session, independent of completion order.
         d.refresh_url(&id, "", &session("passed")).await.unwrap();
         wait_state(&d, "finished").await;
         assert!(std::fs::read(dir.join("a.bin")).unwrap() == body(len), "{tag}: not the file");
         let mut left: Vec<usize> = layout.iter().filter(|s| s.pos <= s.end).map(|s| s.pos as usize).collect();
-        let mut asked = st.starts.lock()[before..].to_vec();
+        let mut asked: Vec<_> = st.starts.lock().iter()
+            .filter(|(sid, _)| sid == "passed").map(|(_, pos)| *pos).collect();
         left.sort();
         asked.sort();
         assert_eq!(asked, left, "{tag}: bytes were downloaded twice");
