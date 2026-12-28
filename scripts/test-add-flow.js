@@ -111,8 +111,11 @@ async function finder() {
   const signed = extractLinks('https://x.test/get/1?rscd=attachment; filename=My App.apk&sig=a%2Bb https://x.test/get/2?rscd=attachment; filename=a.torrent');
   check('a signed link shows its file name, and its address is kept', signed.length === 2 && signed[0].kind === 'file' && signed[0].name === 'My App.apk' && signed[0].url === 'https://x.test/get/1?rscd=attachment;%20filename=My%20App.apk&sig=a%2Bb' && signed[1].kind === 'torrent_file' && signed[1].name === 'a', JSON.stringify(signed));
   const wordy = 'https://x.test/get?d=attachment; filename=a b c d\n'.repeat(40000);
+  const repeated = extractLinks(['https://a.test/a https://b.test/b', 'https://a.test/a https://b.test/b', 'https://a.test/a', 'https://a.test/a'].join('\r\n'));
+  check('repeated lines preserve order and count every occurrence', repeated.length === 2 && repeated[0].times === 4 && repeated[1].times === 2);
   const tw = Date.now();
-  check('2 MB of links with spaces is read in under two seconds', extractLinks(wordy).length === 1 && Date.now() - tw < 2000, String(Date.now() - tw));
+  const wordyLinks = extractLinks(wordy);
+  check('2 MB of links with spaces is read in under two seconds', wordyLinks.length === 1 && wordyLinks[0].times === 40000 && Date.now() - tw < 2000, String(Date.now() - tw));
   check('a repeated link shows once with a count', two.length === 1 && two[0].times === 2);
   check('a bare hash starts unticked, a magnet ticked', extractLinks('0123456789abcdef0123456789abcdef01234567')[0].ticked === false && extractLinks('magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567')[0].ticked === true);
   const f = extractLinks('magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\nhttps://example.com/a.zip\nhttps://example.com/b.zip');

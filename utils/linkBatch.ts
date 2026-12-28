@@ -202,25 +202,32 @@ function describe(raw: string): Omit<FoundLink, 'times'> | null {
 export function extractLinks(text: string): FoundLink[] {
   const out: FoundLink[] = [];
   const at = new Map<string, number>();
-  const add = (d: Omit<FoundLink, 'times'> | null) => {
+  const add = (d: Omit<FoundLink, 'times'> | null, times: number) => {
     if (!d) return;
     const seen = at.get(d.key);
     if (seen !== undefined) {
-      out[seen].times++;
+      out[seen].times += times;
       // The same address with and without a private result's restriction: the restriction stays.
       if (privateFileHash(d.url) && !privateFileHash(out[seen].url)) out[seen] = { ...d, times: out[seen].times };
       return;
     }
     at.set(d.key, out.length);
-    out.push({ ...d, times: 1 });
+    out.push({ ...d, times });
   };
-  for (const line of joinLinks(text ?? '').split(/\r\n|\r|\n/)) {
+  // Newlines always end a link. Work one line at a time so a large paste never needs a
+  // word and gap array for the whole block, and consecutive copies only need parsing once.
+  const lines = (text ?? '').split(/\r\n|\r|\n/);
+  for (let i = 0; i < lines.length;) {
+    const from = i;
+    const line = lines[i++];
+    while (i < lines.length && lines[i] === line) i++;
+    const times = i - from;
     const bare = hashOf(line.trim(), true);
     if (bare) {
-      add({ url: line.trim(), key: `btih:${bare}`, kind: 'hash', name: null, ticked: false });
+      add({ url: line.trim(), key: `btih:${bare}`, kind: 'hash', name: null, ticked: false }, times);
       continue;
     }
-    for (const m of line.matchAll(FINDER)) add(describe(m[0]));
+    for (const m of joinLinks(line).matchAll(FINDER)) add(describe(m[0]), times);
   }
   return out;
 }
