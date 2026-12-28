@@ -1768,10 +1768,8 @@ object FilterStore {
     private fun logDiffSample(id: String, file: File, oldFile: File?) {
         if (oldFile == null) return
         try {
-            val now = file.readLines().filter { it.isNotBlank() && !it.startsWith("!") }.toHashSet()
-            val before = oldFile.readLines().filter { it.isNotBlank() && !it.startsWith("!") }.toHashSet()
-            Log.i(TAG, "$id added: ${(now - before).take(50)}")
-            Log.i(TAG, "$id removed: ${(before - now).take(50)}")
+            Log.i(TAG, "$id added: ${DiffSample.between(file, oldFile, 50)}")
+            Log.i(TAG, "$id removed: ${DiffSample.between(oldFile, file, 50)}")
         } catch (_: Throwable) {
         }
     }
