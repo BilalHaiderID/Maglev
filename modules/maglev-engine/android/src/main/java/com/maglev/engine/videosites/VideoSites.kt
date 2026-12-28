@@ -736,8 +736,6 @@ object VideoSites {
 
     /** How long a read answer stays usable for a download: site links expire. */
     const val FRESH_MS = 10 * 60 * 1000L
-    /** Cache files older than this are deleted. */
-    private const val CACHE_KEEP_MS = 30 * 60 * 1000L
     /** How often a kill is repeated until the read's `execute` returns. */
     private const val KILL_RETRY_MS = 200L
 
@@ -1704,16 +1702,15 @@ object VideoSites {
     private fun accountCacheFile(context: Context, url: String, source: SignInSource): java.io.File =
         java.io.File(SignInFiles.readsDir(context), digest(url + "\u0000" + source.wire))
 
-    private fun sweepOld(dir: java.io.File?, now: Long) {
-        dir?.listFiles()?.forEach { if (now - it.lastModified() > CACHE_KEEP_MS) it.delete() }
-    }
+    private val publicReads = VideoReadCache()
+    private val accountReads = VideoReadCache()
 
     /** The cached read of [url] when it is less than [FRESH_MS] old, else null. Also sweeps entries over 30 minutes old. */
     fun cached(context: Context, url: String): String? = cachedEntry(context, url)?.json
 
     private fun cachedEntry(context: Context, url: String): CachedRead? = try {
         val now = System.currentTimeMillis()
-        sweepOld(cacheDir(context), now)
+        publicReads.sweep(cacheDir(context), now)
         val f = cacheFile(context, url)
         if (f.isFile) CachedRead.from(JSONObject(f.readText()), url, now) else null
     } catch (t: Throwable) {
@@ -1723,7 +1720,7 @@ object VideoSites {
     /** The cached read of [url] made with your account from [source], when it is less than [FRESH_MS] old. */
     private fun cachedAccount(context: Context, url: String, source: SignInSource, site: String): Answer? = try {
         val now = System.currentTimeMillis()
-        sweepOld(SignInFiles.readsDir(context), now)
+        accountReads.sweep(SignInFiles.readsDir(context), now)
         val f = accountCacheFile(context, url, source)
         if (!f.isFile) {
             null
@@ -1771,16 +1768,6 @@ object VideoSites {
         SignInFiles.clearReadCache(context)
     }
 
-    private fun writeCache(f: java.io.File, body: JSONObject) {
-        try {
-            val tmp = java.io.File(f.path + ".tmp")
-            tmp.writeText(body.toString())
-            if (!tmp.renameTo(f)) tmp.delete()
-        } catch (t: Throwable) {
-            // A cache miss only costs a second read.
-        }
-    }
-
     /** All plain answers, including photo and Spotlight fallbacks, follow the same storage rule. */
     private fun cacheAnswer(context: Context, read: Read, text: String, keepsCookies: Boolean = false) {
         if (read.killing || read.accountOut) return
@@ -1797,7 +1784,7 @@ object VideoSites {
 
     private fun store(context: Context, url: String, json: String) {
         try {
-            writeCache(cacheFile(context, url), JSONObject().put("url", url).put("readAt", System.currentTimeMillis()).put("json", json))
+            publicReads.write(cacheFile(context, url), JSONObject().put("url", url).put("readAt", System.currentTimeMillis()).put("json", json).toString())
         } catch (t: Throwable) {
             // A cache miss only costs a second read.
         }
@@ -1805,9 +1792,9 @@ object VideoSites {
 
     private fun storeAccount(context: Context, url: String, source: SignInSource, site: String, json: String) {
         try {
-            writeCache(
+            accountReads.write(
                 accountCacheFile(context, url, source),
-                JSONObject().put("url", url).put("readAt", System.currentTimeMillis()).put("site", site).put("json", json),
+                JSONObject().put("url", url).put("readAt", System.currentTimeMillis()).put("site", site).put("json", json).toString(),
             )
         } catch (t: Throwable) {
             // A cache miss only costs a second read.
