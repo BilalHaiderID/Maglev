@@ -1199,3 +1199,29 @@ fn cosmetic_with_populates_script_calls_and_omits_when_empty() {
     let none_json = serde_json::to_value(&none).expect("serializes");
     assert!(none_json.get("script_calls").is_none());
 }
+
+/// Run this test alone to compare peak resident memory while compiling the same raw inputs.
+#[test]
+#[ignore = "large synthetic filter list benchmark"]
+fn compile_large_lists_memory() {
+    let dir = std::env::temp_dir().join(format!("maglev-list-memory-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("source.txt");
+    let mut file = fs::File::create(&path).unwrap();
+    let block = format!("! {}\n", "x".repeat(1021));
+    for _ in 0..4096 {
+        file.write_all(block.as_bytes()).unwrap();
+    }
+    file.write_all(b"||sample.example^\n").unwrap();
+    drop(file);
+    let specs: Vec<_> = (0..8).map(|n| ListSpec {
+        id: format!("test-{n}"),
+        path: path.to_string_lossy().into(),
+        format: "standard".into(),
+        trusted: false,
+    }).collect();
+    let compiled = compile_to_file(77, &specs, &dir.join("engine.bin").to_string_lossy()).unwrap();
+    assert!(compiled.bytes > 0);
+    drop_pending(77);
+    fs::remove_dir_all(dir).unwrap();
+}
