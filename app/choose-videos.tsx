@@ -131,11 +131,14 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     if (id) void maglevEngine.videoSitesCancel(id);
   }, []);
 
-  const newReadId = () => `playlist-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const newReadId = (privateList = false) =>
+    `playlist-${privateList ? 'private-' : ''}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
   const usedHandoff = useRef<string | undefined>(undefined);
+  const privateUrl = useRef<string | undefined>(undefined);
   const read = useCallback(async (asked?: SignInMode) => {
-    const mode = privateReadMode(asked, privateOpen);
+    const privateList = privateOpen || privateUrl.current === url;
+    const mode = privateReadMode(asked, privateList);
     if (!url) {
       setErrorCode('PLAYLIST_EMPTY');
       setErrorDetails(null);
@@ -154,11 +157,11 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     nextStart.current = 1;
     setAccountSite(null);
     setPrivateSite(null);
-    const handoff = !asked && !privateOpen && playlistRead !== usedHandoff.current ? playlistRead : undefined;
+    const handoff = !asked && !privateList && playlistRead !== usedHandoff.current ? playlistRead : undefined;
     if (handoff) usedHandoff.current = handoff;
-    const readId = handoff ?? newReadId();
+    const readId = handoff ?? newReadId(privateList);
     readIdRef.current = readId;
-    if (!privateOpen) void maglevEngine.noteNewsUse('video');
+    if (!privateList) void maglevEngine.noteNewsUse('video');
     const res = await maglevEngine.videoSitesResolvePlaylist(url, 1, readId, mode);
     if (readIdRef.current === readId) readIdRef.current = null;
     if (mine !== token.current) return;
@@ -171,7 +174,12 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     }
     let info;
     try {
-      info = buildVideoPlaylistInfo(JSON.parse(res.json));
+      const raw = JSON.parse(res.json);
+      if (raw.private_read === true) {
+        privateUrl.current = url;
+        modeRef.current = 'off';
+      }
+      info = buildVideoPlaylistInfo(raw);
     } catch {
       info = null;
     }
@@ -195,7 +203,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     // The switches only make sense for a site that isn't on the list yet (a listed site already uses your account).
     // The list shows only once that is known: a Download tapped before it would leave out the account choice.
     const used = res.signIn?.used ? res.signIn.site : null;
-    setPrivateSite(privateOpen && mode === 'on' && used ? res.signIn : null);
+    setPrivateSite((privateOpen || privateUrl.current === url) && mode === 'on' && used ? res.signIn : null);
     if (used) {
       try {
         const st = await maglevEngine.signInStatus(used);
@@ -243,7 +251,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     const mine = token.current;
     setLoadingMore(true);
     setMoreFailed(false);
-    const readId = newReadId();
+    const readId = newReadId(privateOpen || privateUrl.current === url);
     readIdRef.current = readId;
     const res = await maglevEngine.videoSitesResolvePlaylist(url, nextStart.current, readId, modeRef.current);
     if (readIdRef.current === readId) readIdRef.current = null;
@@ -251,7 +259,12 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     setLoadingMore(false);
     let info;
     try {
-      info = res.ok ? buildVideoPlaylistInfo(JSON.parse(res.json)) : null;
+      const raw = res.ok ? JSON.parse(res.json) : null;
+      if (raw?.private_read === true) {
+        privateUrl.current = url;
+        modeRef.current = 'off';
+      }
+      info = raw ? buildVideoPlaylistInfo(raw) : null;
     } catch {
       info = null;
     }
@@ -330,15 +343,16 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
         id: e.id, title: e.title, url: e.url, ...(prefs.playlistNumbering ? { number: playlistNumber(position, width) } : {}),
         trackNumber: position, ...(size ? { totalTracks: size } : {}),
       }));
-    const signIn = privateReadMode(modeRef.current, privateOpen);
-    const queueSite = privateOpen ? privateSite?.site : accountSite;
+    const privateQueue = privateOpen || privateUrl.current === url;
+    const signIn = privateReadMode(modeRef.current, privateQueue);
+    const queueSite = privateQueue ? privateSite?.site : accountSite;
     const res = await maglevEngine.videoQueueStart({
       title,
       pageUrl: url,
       quality: chosen,
-      ...(privateOpen ? { noSite: true } : {}),
+      ...(privateQueue ? { noSite: true } : {}),
       // Each video is read again by the queue: without your account too, unless you asked for it here.
-      ...(privateOpen && signIn === 'off' ? { signIn } : {}),
+      ...(privateQueue && signIn === 'off' ? { signIn } : {}),
       ...(prefs.playlistFolders && title.trim() ? { subfolder: title.trim() } : {}),
       // The audio settings are snapshotted now, so a change in Settings mid-queue doesn't change later videos.
       ...(chosen === 'audio' ? { audio: { audioFormat: prefs.audioFormat, audioQuality: prefs.audioQuality, mp3Bitrate: prefs.mp3Bitrate } } : {}),

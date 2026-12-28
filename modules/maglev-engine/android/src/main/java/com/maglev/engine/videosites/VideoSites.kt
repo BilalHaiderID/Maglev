@@ -1213,7 +1213,13 @@ object VideoSites {
     private fun viaAccount(context: Context, read: Read, site: String, need: Need, body: (Account) -> Answer): Answer {
         if (read.killing || read.accountOut) throw VideoSitesException(CANCELLED, "Stopped.")
         val source = pickSource(context, site)
-        if (!read.memoryOnly && !read.fresh) cachedAccount(context, read.url, source, site)?.let { return it }
+        if (!read.memoryOnly && !read.fresh) {
+            cachedAccount(context, read.url, source, site)?.let { cached ->
+                if (read.killing || read.accountOut) throw VideoSitesException(CANCELLED, "Stopped.")
+                if (SignInGrants.allows(context, site, need)) return cached
+                throw VideoSitesException(SignInCodes.NEEDS_LOGIN, SignInCodes.NEEDS_LOGIN, site)
+            }
+        }
         val answer = withAccountFile(context, read, site, need, source, body)
         if (!read.killing && !read.accountOut && !read.memoryOnly && !answer.keepsCookies) {
             read.cache.stage { storeAccount(context, read.url, source, site, answer.json) }
@@ -1600,6 +1606,11 @@ object VideoSites {
         val read: Read
         synchronized(readsLock) {
             cardAccountRequests.remove(holder)
+            if (sharedPlaylist?.holder == holder) {
+                sharedPlaylist = null
+                retireReservation(holder, reserved, cancelledEarly)
+                return true
+            }
             if (completedPrivateAnswers.discard(holder)) return true
             val found = readsByHolder.remove(holder)
             if (found == null) {
@@ -2326,9 +2337,15 @@ object VideoSites {
         synchronized(readsLock) {
             sharedPlaylist = SharedPlaylist(holder, url.trim(), answer, android.os.SystemClock.elapsedRealtime())
         }
+        limitTimer.schedule({
+            synchronized(readsLock) {
+                if (sharedPlaylist?.holder == holder) sharedPlaylist = null
+            }
+        }, PLAYLIST_HANDOFF_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
         return holder
     }
 
+    private const val PLAYLIST_HANDOFF_MS = 60_000L
     private val PLAYLIST_KEYS = listOf("id", "title", "extractor_key", "webpage_url", "playlist_count")
     const val PLAYLIST_PAGE = 100
 
@@ -2347,16 +2364,22 @@ object VideoSites {
     ): Answer {
         val clean = validateFor(holder, url)
         val first = start.coerceAtLeast(1)
-        val mode = modeOf(signIn)
-        val share = first == 1 && mode == SIGN_IN_AUTO && queueId == null && holder.startsWith("playlist-share-") &&
-            !runCatching { LinkSignIn.heldBack(context) }.getOrDefault(true)
+        val requestedMode = modeOf(signIn)
+        val ticket = first == 1 && queueId == null && holder.startsWith("playlist-share-")
+        val held = queueId == null && requestedMode == SIGN_IN_AUTO &&
+            runCatching { LinkSignIn.heldBack(context) }.getOrDefault(true)
+        val mode = if (held) SIGN_IN_OFF else requestedMode
+        val share = ticket && mode == SIGN_IN_AUTO
         val read = Read(clean, "maglev-read-${readSeq.incrementAndGet()}", "", mode, queueId, fresh = true)
+        if (holder.startsWith("playlist-private-")) read.cache.makePrivate()
         synchronized(readsLock) {
             claimLocked(holder)
             val cached = sharedPlaylist
-            if (share && cached?.holder == holder && cached.url == clean) {
+            if (ticket && cached?.holder == holder) {
                 sharedPlaylist = null
-                if (android.os.SystemClock.elapsedRealtime() - cached.at in 0 until 60_000L) return cached.answer
+                if (share && cached.url == clean &&
+                    android.os.SystemClock.elapsedRealtime() - cached.at in 0 until PLAYLIST_HANDOFF_MS
+                ) return cached.answer
             }
             read.holders += holder
             readsByHolder[holder] = read
@@ -2380,6 +2403,7 @@ object VideoSites {
                         }
                         val use = useOf(context, clean, a, resp)
                         val out = trimPlaylist(raw, first)
+                        if (held) out.put("private_read", true)
                         if (first == 1 && out.getJSONArray("entries").length() == 0) {
                             // Songs were there but came without an address: "private or removed" would be untrue.
                             if (out.getInt("no_link") > 0) {
