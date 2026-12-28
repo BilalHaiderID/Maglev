@@ -212,6 +212,8 @@ fn parse_options(json: &str) -> Result<DownloadOptions, EngineError> {
 /// Runtime only: credentials, request headers, the task and the speed meter.
 #[derive(Default)]
 struct Live {
+    /// Single-use handoff to the immediately following stream transfer. Never persisted or kept while queued.
+    probed_stream: Option<(Instant, String, StreamSpec, super::stream::Resolved)>,
     /// A failed write must not let the next manual action skip saving a revoked restore receipt.
     backup_disarm_pending: bool,
     /// What the last 401 to this download asked for. The record keeps it once the download waits (`asks_password`).
