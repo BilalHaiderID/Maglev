@@ -18,6 +18,8 @@ async function setup() {
   });
   await store.ensureRestored();
   await store.checkWipe();
+  // These scenarios begin with a real loose tab alongside the groups.
+  store.select(store.getState().activeId);
   const group = (name = 'Work') => {
     const { groupId } = store.createGroup({ name, color: 'red' });
     store.open({ group: groupId, url: 'https://example.test/', title: 'Two' });
@@ -230,6 +232,16 @@ test('Opening group details keeps existing pages active and all restored tabs as
   store.reopenGroup(g);
   assert.equal(store.getState().activeId, added);
   assert.ok(groupTabs(store.getState(), g).every((t) => t.state === 'asleep'));
+});
+
+test('Reopening an earlier group after closing the last loose tab leaves no extra blank', async () => {
+  const { store, group, loose } = await setup();
+  const id = group();
+  store.closeGroup(id);
+  store.close(loose);
+  assert.equal(store.reopenGroup(id), 'ok');
+  assert.deepEqual(ids(store), members(store, id));
+  assert.equal(ids(store).length, 2);
 });
 
 test('A replacement blank tab put into another group belongs to the user and must survive reopening.', async () => {

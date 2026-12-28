@@ -46,7 +46,7 @@ People who keep many tabs open lose track of them. The Tabs list is one long col
 | New tab group | Tab options | Opens the create sheet, then makes the group with one new tab and opens its group page. |
 | Add tab to group | Long-press a tab row in the Tabs list or the group page | Opens the group picker: "New group" first, then the groups (same kind only, see Private browsing). |
 | Remove from group | Long-press a tab row on the group page; or drag it below the list onto "Remove from group" | The menu row is the main way; the drag is a shortcut. |
-| Open in new tab in group | Long-press a link in a page | Opens in the background. When the current tab has no group, it makes one of the two tabs and opens the create sheet first. |
+| Open in new tab in group | Long-press a link in a page | Opens in the background. When the current tab has no group, the two tabs immediately form an unnamed group. |
 | New tab in this group | "+" on the group page and at the end of the group strip | Opens a blank tab in the group with the address field ready. |
 | Rename | Group title or Rename in the menu | Saves up to 40 characters. |
 | Change colour | Group dot or Change colour in the menu | Offers the same ten colours as group creation. |
@@ -97,7 +97,7 @@ The model's `StripStays` design is Brave's behaviour and breaks `StripMatchesTab
 
 ## Links and the group
 
-- **Long-press a link, "Open in new tab in group".** Shown after "Open in background tab" for links and image links, not for magnet links or images alone. It opens in the background, in the current tab's group, and shows "Opened in <name>." with "Switch". When the current tab has no group, the create sheet opens first; "Create group" makes a group of the current tab and the new one.
+- **Long-press a link, "Open in new tab in group".** Shown after "Open in background tab" for links and image links, not for magnet links or images alone. It opens in the background, in the current tab's group, and shows "Opened in <name>." with "Switch". When the current tab has no group, both tabs immediately form an unnamed group with the next available colour. Name it or change its colour later from the group page.
 - **The setting "Open links in this group"** (off by default). When on, every new tab that a tab in a group opens joins that group: "Open in new tab", "Open in background tab", and a page's own new windows (`target=_blank`, pop-ups you allow). When off, those open outside any group, as today.
 - A sign-in tab and its pop-ups never join a group; they are never saved, and a group of them would vanish half-empty on restart.
 

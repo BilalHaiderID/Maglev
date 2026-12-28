@@ -46,7 +46,6 @@ import { TabPlaceholder } from '../components/browser/TabPlaceholder';
 import { NoWebView } from '../components/browser/NoWebView';
 import { TabSwitcher } from '../components/browser/TabSwitcher';
 import { GroupStrip } from '../components/browser/GroupStrip';
-import { GroupSheet } from '../components/browser/GroupSheet';
 import { useGroupActions } from '../components/browser/useGroupActions';
 import { AddressSwipe } from '../components/browser/AddressSwipe';
 import { IdleAddress } from '../components/browser/IdleAddress';
@@ -103,7 +102,7 @@ import { clearNormalSite, clearPrivateSite } from '../utils/browser/privateHosts
 import { buildMediaMenu, hasMenu, parseMediaHit, type MediaHit } from '../utils/browser/mediaHit';
 import { flushTabs, recordVisit } from '../utils/history';
 import { isEmbeddedVideoPage, isPostLink, isReadableSiteUrl, isVideoPageUrl, videoSiteName } from '../utils/videoSites';
-import { activeGroup, activeTab, backTarget, getGroup, getTab, isBlank, liveTabs, nextGroupColor, swipeStrip, switcherEntries, type Tab, type GroupMeta } from '../utils/browser/tabs';
+import { activeGroup, activeTab, backTarget, getGroup, getTab, isBlank, liveTabs, startPageOnly, swipeStrip, switcherEntries, type Tab } from '../utils/browser/tabs';
 import * as popupsApi from '../utils/browser/popups';
 import { cookieSiteCovers, redirectSiteKey, setRedirectBlock, siteBlocking } from '../utils/browser/siteRules';
 import { clearSignedInBack, noteSignedInBack } from '../utils/signIn';
@@ -873,12 +872,11 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const closeWithUndo = useCallback(
     (ids: string[] | 'all' | 'groups', onUndo?: () => void) => {
       const u = ids === 'all' ? tabs.closeAll() : ids === 'groups' ? tabs.closeAllGroups() : tabs.close(ids[0]);
-      if (!u) return ids === 'all' ? tabs.ref.current?.tabs[0] : undefined;
+      if (!u) return;
       showNotice(
         { message: ids === 'all' ? browserTabs.closedAll : ids === 'groups' ? browserTabs.closedGroups : browserTabs.closedTab, actionLabel: browserTabs.undo, onAction: () => { if (tabs.undo(u)) onUndo?.(); } },
         UNDO_MS,
       );
-      return u.replacement;
     },
     [tabs, showNotice],
   );
@@ -896,7 +894,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
     keepEditingOnSwitch.current = !reuse;
     startEditing('');
   }, [openTabChecked, startEditing, tabs.ref, tabs.select]);
-  const newTab = useCallback(() => newTabIn(null), [newTabIn]);
+  const newTab = useCallback(() => newTabIn(null, startPageOnly(tabs.ref.current)), [newTabIn, tabs.ref]);
 
   const closeSwitcher = useCallback(() => setSwitcherOpen(false), []);
   /** The page is still on the screen here, so its picture is taken before the list covers it. */
@@ -1444,9 +1442,9 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
     [openTabChecked, showNotice, tabs],
   );
   /** "Open in new tab in group": a background tab in this tab's group, then "Opened in <name>." with Switch. */
-  const openInGroup = useCallback(
-    (url: string, meta?: GroupMeta) => {
-      const r = tabs.openInGroup(activeIdRef.current, url, meta);
+  const openLinkInGroup = useCallback(
+    (url: string) => {
+      const r = tabs.openInGroup(activeIdRef.current, url);
       if (r.result === 'cap') {
         showNotice({ message: browserTabs.capNotice }, 4000);
         return;
@@ -1459,16 +1457,6 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
       afterSheetCloses(() => showNotice({ message: browserTabs.groups.openedInGroup(name), actionLabel: browserTabs.switchTo, onAction: () => tabs.select(id) }, 5000));
     },
     [showNotice, tabs, rememberReferrer],
-  );
-  /** The URL waiting for the create sheet: the tab on screen has no group yet, so one is made of it and the new tab. */
-  const [linkGroupUrl, setLinkGroupUrl] = useState<string | null>(null);
-  const openLinkInGroup = useCallback(
-    (url: string) => {
-      const cur = tabs.ref.current;
-      if (cur && getGroup(cur, getTab(cur, activeIdRef.current)?.group)) openInGroup(url);
-      else afterSheetCloses(() => setLinkGroupUrl(url));
-    },
-    [openInGroup, tabs],
   );
   const downloadLink = useCallback(
     (url: string) => {
@@ -1743,7 +1731,7 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
   const loading = !!page?.loading;
   const tabButtonRef = useRef<React.ComponentRef<typeof View>>(null);
   const stripButtonRef = useRef<React.ComponentRef<typeof View>>(null);
-  const tabCount = tabsState?.tabs.length ?? 1;
+  const tabCount = startPageOnly(tabsState) ? 0 : tabsState?.tabs.length ?? 1;
 
   // The page menu's Reload row, which shows Stop while the page loads.
   const reloadOrStop = () => {
@@ -2607,17 +2595,6 @@ function BrowserScreen({ inTab = false }: { inTab?: boolean }) {
           canGroup={(id) => !signInForTab(id)}
         />
       ) : null}
-      <GroupSheet
-        visible={linkGroupUrl !== null}
-        mode="create"
-        initial={{ name: '', color: tabsState ? nextGroupColor(tabsState) : 'blue' }}
-        onSubmit={(meta) => {
-          const url = linkGroupUrl;
-          setLinkGroupUrl(null);
-          if (url) openInGroup(url, meta);
-        }}
-        onClose={() => setLinkGroupUrl(null)}
-      />
       <BookmarkSheet visible={bookmarkEditOpen} onClose={() => setBookmarkEditOpen(false)} url={page?.url ?? ''} title={page?.title ?? ''} />
       <BookmarkSheet visible={folderFor != null} onClose={() => setFolderFor(null)} url={folderFor?.url ?? ''} title={folderFor?.title ?? ''} />
     </SafeAreaView>
