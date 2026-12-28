@@ -136,6 +136,8 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
 
   const usedHandoff = useRef<string | undefined>(undefined);
   const privateUrl = useRef<string | undefined>(undefined);
+  const [privatePageUrl, setPrivatePageUrl] = useState<string>();
+  const privatePage = privateOpen || privatePageUrl === url;
   const read = useCallback(async (asked?: SignInMode) => {
     const privateList = privateOpen || privateUrl.current === url;
     const mode = privateReadMode(asked, privateList);
@@ -161,7 +163,6 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
     if (handoff) usedHandoff.current = handoff;
     const readId = handoff ?? newReadId(privateList);
     readIdRef.current = readId;
-    if (!privateList) void maglevEngine.noteNewsUse('video');
     const res = await maglevEngine.videoSitesResolvePlaylist(url, 1, readId, mode);
     if (readIdRef.current === readId) readIdRef.current = null;
     if (mine !== token.current) return;
@@ -177,6 +178,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
       const raw = JSON.parse(res.json);
       if (raw.private_read === true) {
         privateUrl.current = url;
+        setPrivatePageUrl(url);
         if (modeRef.current !== 'on') modeRef.current = 'off';
       }
       info = buildVideoPlaylistInfo(raw);
@@ -190,6 +192,8 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
       setPhase('error');
       return;
     }
+    // Native may have switched to private mode while the picker was opening.
+    if (!privateOpen && privateUrl.current !== url) void maglevEngine.noteNewsUse('video');
     nextStart.current = info.next ?? 1 + PAGE;
     setTitle(info.title);
     setEntries(info.entries);
@@ -262,6 +266,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
       const raw = res.ok ? JSON.parse(res.json) : null;
       if (raw?.private_read === true) {
         privateUrl.current = url;
+        setPrivatePageUrl(url);
         if (modeRef.current !== 'on') modeRef.current = 'off';
       }
       info = raw ? buildVideoPlaylistInfo(raw) : null;
@@ -401,7 +406,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
           code={errorCode}
           details={errorDetails}
           pageUrl={url}
-          privateLink={privateOpen}
+          privateLink={privatePage}
           onTryWithAccount={() => void read('on')}
           onRetry={() => void read('auto')}
           onClose={onClose}
@@ -482,7 +487,7 @@ function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }:
                 importantForAccessibility="no"
                 accessibilityElementsHidden
               >
-                <RowThumb uri={privateOpen ? null : item.thumbnail} style={styles.thumb} />
+                <RowThumb uri={privatePage ? null : item.thumbnail} style={styles.thumb} />
                 <View style={styles.rowText}>
                   <Text style={[styles.rowTitle, item.unavailable && styles.rowMuted]} numberOfLines={2}>{`${index + 1}. ${item.title}`}</Text>
                   {item.unavailable ? <Text style={styles.rowMeta}>{C.unavailable}</Text> : dur ? <Text style={styles.rowMeta}>{dur}</Text> : null}

@@ -61,7 +61,10 @@ const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
   for (const page of ['add-download', 'download-options', 'choose-videos']) {
     check(page + ' records video submission', read('app/' + page + '.tsx').includes("noteNewsUse('video')"));
   }
-  check('private playlists never contribute a flag', read('app/choose-videos.tsx').includes("if (!privateOpen) void maglevEngine.noteNewsUse('video')"));
+  const picker = read('app/choose-videos.tsx');
+  const markVideo = picker.indexOf("if (!privateOpen && privateUrl.current !== url) void maglevEngine.noteNewsUse('video')");
+  check('private playlists never contribute a flag', picker.includes('privateUrl.current = url') &&
+    markVideo > picker.indexOf('privateUrl.current = url') && picker.indexOf("noteNewsUse('video')") > markVideo);
   for (const screen of ['add-download', 'download-options']) {
     const links = read('app/' + screen + '.tsx').split('\n').filter(line => line.includes("pathname: '/choose-videos'"));
     const src = read('app/' + screen + '.tsx');
