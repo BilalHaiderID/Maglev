@@ -40,7 +40,7 @@ const QUALITY_OPTIONS = PLAYLIST_QUALITIES.map((q) => ({ value: q, label: C.qual
  * ones to the queue in Kotlin and moves to `?queue=<id>`, which shows the queue's progress and, once it ends, its results.
  */
 export default function ChooseVideosScreen() {
-  const params = useLinkParams<{ url?: string; queue?: string; private?: string }>();
+  const params = useLinkParams<{ url?: string; queue?: string; private?: string; playlistRead?: string }>();
   const router = useRouter();
   const { leave, inFront } = useLeaveScreen();
   const close = useCallback(() => {
@@ -53,7 +53,7 @@ export default function ChooseVideosScreen() {
   const url = typeof params.url === 'string' ? params.url.trim() : '';
   if (queueId) return <QueueView id={queueId} onClose={close} />;
   // One way to leave for the whole screen, so Back and a playlist that has started can't both close it.
-  return <PickerView privateOpen={params.private === '1'} url={url} onClose={close} leave={leave} inFront={inFront} />;
+  return <PickerView playlistRead={typeof params.playlistRead === 'string' ? params.playlistRead : undefined} privateOpen={params.private === '1'} url={url} onClose={close} leave={leave} inFront={inFront} />;
 }
 
 // ---------- Picker ----------
@@ -78,7 +78,7 @@ const RowThumb = React.memo(function RowThumb({ uri, style }: { uri: string | nu
   );
 });
 
-function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string; privateOpen: boolean; onClose: () => void } & ReturnType<typeof useLeaveScreen>) {
+function PickerView({ url, playlistRead, privateOpen, onClose, leave, inFront }: { url: string; playlistRead?: string; privateOpen: boolean; onClose: () => void } & ReturnType<typeof useLeaveScreen>) {
   // A music site's album or set is songs: the words say so there, and stay "videos" on video sites.
   const C = playlistCopy(isMusicLink(url));
   const { colors } = useTheme();
@@ -130,6 +130,7 @@ function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string
 
   const newReadId = () => `playlist-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
+  const usedHandoff = useRef<string | undefined>(undefined);
   const read = useCallback(async (asked?: SignInMode) => {
     const mode = privateReadMode(asked, privateOpen);
     if (!url) {
@@ -150,7 +151,9 @@ function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string
     nextStart.current = 1;
     setAccountSite(null);
     setPrivateSite(null);
-    const readId = newReadId();
+    const handoff = !asked && !privateOpen && playlistRead !== usedHandoff.current ? playlistRead : undefined;
+    if (handoff) usedHandoff.current = handoff;
+    const readId = handoff ?? newReadId();
     readIdRef.current = readId;
     if (!privateOpen) void maglevEngine.noteNewsUse('video');
     const res = await maglevEngine.videoSitesResolvePlaylist(url, 1, readId, mode);
@@ -200,7 +203,7 @@ function PickerView({ url, privateOpen, onClose, leave, inFront }: { url: string
       }
     }
     setPhase('ready');
-  }, [url, stopRead, privateOpen]);
+  }, [url, stopRead, privateOpen, playlistRead]);
 
   useEffect(() => {
     void read();

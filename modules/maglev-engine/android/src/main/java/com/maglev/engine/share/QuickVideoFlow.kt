@@ -92,7 +92,7 @@ class QuickVideoFlow(
             val withAccount: Boolean get() = !accountSite.isNullOrBlank()
         }
         /** [unavailable] entries are private or removed; [noLink] ones came without an address. */
-        class Playlist(val title: String, val count: Int, val shown: Int, val unavailable: Int, val noLink: Int, val truncated: Boolean) : Result()
+        class Playlist(val title: String, val count: Int, val shown: Int, val unavailable: Int, val noLink: Int, val truncated: Boolean, val handoff: String?) : Result()
         /** [site] and [source] are the error's `details`; [snap] is what Maglev knows about [site]'s sign-in, for the block. */
         class Failed(
             val code: String, val site: String? = null, val source: String? = null, val snap: SignInSources.Snapshot? = null,
@@ -559,7 +559,10 @@ class QuickVideoFlow(
     /** `YouChooseVideos`: a playlist always opens the picker. */
     fun chooseVideos() {
         if (phase != Phase.PLAYLIST) return
-        launchLink("choose-videos", url)
+        val handoff = playlist?.handoff
+        launchLink("choose-videos", url) { held ->
+            if (!held && handoff != null) "&playlistRead=" + Uri.encode(handoff) else ""
+        }
     }
 
     /** "Get the playlist" on a video that is part of one. */
@@ -625,8 +628,11 @@ class QuickVideoFlow(
                 if (!held) ReadTiming.mark("card$id", VideoHosts.hostOf(link), "card_prepared", arrived)
                 ui.post { if (id == readId) { preparing = false; clocks(true); host.render() } }
                 val how = modeFor(mode, held)
-                if (list) playlistResult(VideoSites.readPlaylist(app, link, 1, h, how).json)
-                else {
+                if (list) {
+                    val answer = VideoSites.readPlaylist(app, link, 1, h, how)
+                    val handoff = if (!held && how == SIGN_AUTO) VideoSites.holdPlaylistPage(link, answer) else null
+                    playlistResult(answer.json, handoff)
+                } else {
                     val explicit = fresh && how == SIGN_ON
                     val answer = VideoSites.read(app, link, h, fresh, null, how, privateRead = held, retainForOptions = explicit && held)
                     videoResult(answer, q, asked = explicit, held = held)
@@ -685,7 +691,7 @@ class QuickVideoFlow(
         return Result.Failed(e.code, site, e.source, snap, ok)
     }
 
-    private fun playlistResult(json: String): Result {
+    private fun playlistResult(json: String, handoff: String?): Result {
         val o = JSONObject(json)
         val entries = o.optJSONArray("entries")
         val shown = entries?.length() ?: 0
@@ -694,7 +700,7 @@ class QuickVideoFlow(
         // Entries left out as private or removed: the site's count minus what's listed, when the list isn't cut at 100.
         val truncated = o.optBoolean("truncated")
         val unavailable = if (truncated) 0 else (count - shown - noLink).coerceAtLeast(0)
-        return Result.Playlist(o.optString("title").trim(), count, shown, unavailable, noLink, truncated)
+        return Result.Playlist(o.optString("title").trim(), count, shown, unavailable, noLink, truncated, handoff)
     }
 
     /** `ReadAnswers` for the card's read. A read the card no longer waits for, or a killed one, changes nothing. */

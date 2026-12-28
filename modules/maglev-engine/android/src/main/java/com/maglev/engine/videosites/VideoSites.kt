@@ -1305,6 +1305,11 @@ object VideoSites {
         if (acct != null) request.addOption("--cookies", acct.path)
         request.addOption("--socket-timeout", 20)
         val youtube = SignInSites.siteOf(read.url) == SignInSites.YOUTUBE
+        // The wrapper enables its extractor cache only when given this option.
+        // Private and account-backed reads keep the wrapper's memory-only behavior.
+        if (youtube && acct == null && !read.memoryOnly) {
+            request.addOption("--cache-dir", java.io.File(context.cacheDir, "youtube-player").absolutePath)
+        }
         var logRun = false
         val resp = try {
             // The read lock keeps a swap of the yt-dlp file away while this runs, so the version checked for the JavaScript
@@ -1758,6 +1763,7 @@ object VideoSites {
         synchronized(readsLock) {
             offAnswers.clear()
             completedPrivateAnswers.clear()
+            sharedPlaylist = null
         }
         listAnswers.clear()
         try {
@@ -2285,6 +2291,20 @@ object VideoSites {
 
     // region playlists
 
+    private data class SharedPlaylist(val holder: String, val url: String, val answer: Answer, val at: Long)
+
+    // Quick Share can hand its first anonymous page directly to its picker.
+    private var sharedPlaylist: SharedPlaylist? = null
+
+    internal fun holdPlaylistPage(url: String, answer: Answer): String? {
+        if (answer.signIn.used || answer.keepsCookies) return null
+        val holder = "playlist-share-" + java.util.UUID.randomUUID().toString()
+        synchronized(readsLock) {
+            sharedPlaylist = SharedPlaylist(holder, url.trim(), answer, android.os.SystemClock.elapsedRealtime())
+        }
+        return holder
+    }
+
     private val PLAYLIST_KEYS = listOf("id", "title", "extractor_key", "webpage_url", "playlist_count")
     const val PLAYLIST_PAGE = 100
 
@@ -2303,9 +2323,17 @@ object VideoSites {
     ): Answer {
         val clean = validateFor(holder, url)
         val first = start.coerceAtLeast(1)
-        val read = Read(clean, "maglev-read-${readSeq.incrementAndGet()}", "", modeOf(signIn), queueId, fresh = true)
+        val mode = modeOf(signIn)
+        val share = first == 1 && mode == SIGN_IN_AUTO && queueId == null && holder.startsWith("playlist-share-") &&
+            !runCatching { LinkSignIn.heldBack(context) }.getOrDefault(true)
+        val read = Read(clean, "maglev-read-${readSeq.incrementAndGet()}", "", mode, queueId, fresh = true)
         synchronized(readsLock) {
             claimLocked(holder)
+            val cached = sharedPlaylist
+            if (share && cached?.holder == holder && cached.url == clean) {
+                sharedPlaylist = null
+                if (android.os.SystemClock.elapsedRealtime() - cached.at in 0 until 60_000L) return cached.answer
+            }
             read.holders += holder
             readsByHolder[holder] = read
         }

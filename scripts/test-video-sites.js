@@ -34,6 +34,17 @@ const ktUnder = (rel) => {
 const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`));
 
 (async () => {
+  const playlistSites = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/VideoSites.kt');
+  const playlistCard = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickVideoFlow.kt');
+  const playlistPicker = read('app/choose-videos.tsx');
+  check('public YouTube reads opt into the wrapper cache without account or private data',
+    /if \(youtube && acct == null && !read\.memoryOnly\)[\s\S]*?request\.addOption\("--cache-dir"/.test(playlistSites));
+  check('only an anonymous first playlist page can transfer from Quick Share to its picker',
+    /if \(!held && how == SIGN_AUTO\) VideoSites\.holdPlaylistPage/.test(playlistCard) &&
+    /if \(answer\.signIn\.used \|\| answer\.keepsCookies\) return null/.test(playlistSites) &&
+    /if \(share && cached\?\.holder == holder && cached\.url == clean\)[\s\S]*?sharedPlaylist = null[\s\S]*?cached\.at in 0 until 60_000L/.test(playlistSites) &&
+    /const readId = handoff \?\? newReadId\(\)/.test(playlistPicker));
+
   const V = await import('../utils/videoSites.ts');
   const { defaultVideoOption } = V;
 
