@@ -20,6 +20,22 @@ function check(name, ok) {
 
 const addTorrent = read('app', 'add-torrent.tsx');
 const addDownload = read('app', 'add-download.tsx');
+{
+  const retry = addDownload.match(/label: 'Try again', onPress: (\(\) => void submit\(urlRef\.current, [^}]+?\))/)?.[1];
+  const calls = [];
+  const allowLanRef = { current: true };
+  if (retry) {
+    const press = require('node:vm').runInNewContext(retry, {
+      urlRef: { current: 'http://192.168.1.50/file' }, allowLanRef, submit: (...args) => calls.push(args),
+    });
+    press();
+    allowLanRef.current = false;
+    press();
+  }
+  check('Try again preserves the current local approval without granting a new one',
+    JSON.stringify(calls) === JSON.stringify([['http://192.168.1.50/file', true, true],
+      ['http://192.168.1.50/file', false, true]]));
+}
 const empty = read('components', 'transfers', 'TeachingEmptyState.tsx');
 const bar = read('components', 'transfers', 'useMessageBar.ts');
 const copy = read('constants', 'copy.ts');
