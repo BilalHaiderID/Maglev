@@ -29,6 +29,20 @@ const pkg = read('package.json');
 const retryBridge = read('modules/maglev-engine/src/MaglevBrowser.tsx');
 const retryModule = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/MaglevEngineModule.kt');
 const interrupted = scr.split('onPageNote: (id, e) => {')[1]?.split('onNewWindow:')[0] ?? '';
+// A playlist may arrive after the native blob hint. The hint alone must stay silent.
+{
+  const ts = require('typescript');
+  const messages = [];
+  const data = { notes: new Set() };
+  const mapping = scr.slice(scr.indexOf('const PAGE_NOTE'), scr.indexOf('/** How long the Undo'));
+  const source = mapping + '\nconst handlers = { onPageNote: (id, e) => {' + interrupted + '};';
+  const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const onNote = new Function('notices', 'getData', 'activeIdRef', 'say', js + 'return handlers.onPageNote;')(
+    { browser: { blob: 'blob', drm: 'protected', fileFailed: 'failed' } }, () => data, { current: 'tab' }, n => messages.push(n.message));
+  for (const note of ['blob', 'drm', 'drm', 'fileFailed']) onNote('tab', { note });
+  check('a blob never declares a player unsupported, while protection and file errors still show',
+    messages.join(',') === 'protected,failed');
+}
 check('an interrupted file link offers a fresh tap only on its original tab',
   interrupted.includes("e.note === 'interruptedDownload'") &&
   /activeIdRef.current[\s\S]*?say\([\s\S]*?actionLabel:[\s\S]*?onAction:[\s\S]*?activeIdRef.current[\s\S]*?retryInterruptedDownload\(e.ticket\)/.test(interrupted) &&
