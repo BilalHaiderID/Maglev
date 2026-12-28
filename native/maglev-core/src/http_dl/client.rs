@@ -1,8 +1,8 @@
-//! The download client: HTTP/1.1 first, and the other protocol once when a host refuses.
+//! The download client: negotiate HTTPS with ALPN, remembering hosts that require HTTP/1.1.
 //!
 //! Hosts disagree on HTTP versions. Some CDNs answer 403 to every HTTP/1.1 request and serve only HTTP/2; others
-//! (Cloudflare in front of some sites) refuse an HTTP/2 client that isn't a browser and serve HTTP/1.1. So every
-//! request starts over HTTP/1.1, as Maglev always did, and a refusal (`refused`) over https is asked once more over
+//! (Cloudflare in front of some sites) refuse an HTTP/2 client that isn't a browser and serve HTTP/1.1. On HTTPS,
+//! offer both versions on the first handshake. A refusal (`refused`) is asked once more over
 //! the other protocol. When `redirect::send_following` is about to retry a refusal with `Origin`, the first try is
 //! not switched (`execute_with`): the retry with `Origin` is, so a refusal costs at most three requests. When that answer is not a refusal, the host (name and port) is remembered and its later requests
 //! start on that protocol, both ways. The memory belongs to the client and is shared by every client `fresh` makes
@@ -85,7 +85,7 @@ pub struct Client {
 
 struct Inner {
     h1: reqwest::Client,
-    /// Built on first use: most hosts never need it.
+    /// Built on the first HTTPS request.
     h2: OnceLock<Option<reqwest::Client>>,
     /// `None` for a plain client (tests): no fallback, everything over `h1`.
     build: Option<Build>,
@@ -162,9 +162,10 @@ impl Client {
         }
     }
 
-    /// The protocol a request to `url` starts on: the remembered one, else HTTP/1.1.
+    /// The protocol a request to `url` starts on: the remembered one, else let the HTTPS server choose.
     pub(crate) fn first_proto(&self, url: &Url) -> Proto {
-        self.inner.memo.lock().get(&host_key(url)).copied().unwrap_or(Proto::H1)
+        let default = if url.scheme() == "https" && self.inner.build.is_some() { Proto::H2 } else { Proto::H1 };
+        self.inner.memo.lock().get(&host_key(url)).copied().unwrap_or(default)
     }
 
     /// Sends one request (no redirect is followed). Over https a refused answer is asked once more over the other

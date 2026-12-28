@@ -876,9 +876,7 @@ async fn alpn_offered(client: reqwest::Client) -> Vec<String> {
 }
 
 #[test]
-fn download_clients_start_on_http11_and_keep_an_http2_client_that_lets_the_server_pick() {
-    // Requests start over HTTP/1.1 as before. The client asked after a refusal offers h2 and http/1.1 and lets the
-    // server pick (some CDNs serve a stream only over HTTP/2). The same holds for a part's own client.
+fn download_clients_negotiate_https_and_keep_an_http11_fallback() {
     let (rt, dir) = (rt(), tmp("alpn"));
     let d = manager(&rt, &dir, &[]);
     put(&d, "dl_s", State::Downloading, |r| r.url = "https://cdn.test/hls/uwu.m3u8".into());
@@ -888,8 +886,10 @@ fn download_clients_start_on_http11_and_keep_an_http2_client_that_lets_the_serve
         ("the download's client", d.client_for_id("dl_s").unwrap()),
         ("a part's own client", d.own_client("dl_s", false).expect("a part's own client")),
     ] {
-        assert_eq!(rt.block_on(alpn_offered(c.of(Proto::H1).unwrap().clone())), h1, "{what}, first try");
-        assert_eq!(rt.block_on(alpn_offered(c.of(Proto::H2).unwrap().clone())), both, "{what}, after a refusal");
+        let first = c.first_proto(&reqwest::Url::parse("https://cdn.test/video").unwrap());
+        assert_eq!(rt.block_on(alpn_offered(c.of(first).unwrap().clone())), both, "{what}, first try");
+        assert_eq!(c.first_proto(&reqwest::Url::parse("http://cdn.test/video").unwrap()), Proto::H1);
+        assert_eq!(rt.block_on(alpn_offered(c.of(Proto::H1).unwrap().clone())), h1, "{what}, fallback");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

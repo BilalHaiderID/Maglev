@@ -1874,7 +1874,7 @@ pub(super) fn build_client(proxy: Option<&str>, scope: LanScope) -> Result<Clien
 
 /// `loopback_direct` is false only for Boost's relay, which is itself the way out for every host it is given.
 ///
-/// Requests start over HTTP/1.1; a host that refuses one is asked again over HTTP/2, and back (see `http_dl::client`).
+/// HTTPS negotiates the first request and tries HTTP/1.1 on refusal (see `http_dl::client`).
 pub(super) fn build_client_with(proxy: Option<&str>, scope: LanScope, loopback_direct: bool) -> Result<Client, String> {
     let proxy = proxy.map(str::to_string);
     Client::build(move |proto| build_one(proxy.as_deref(), scope.clone(), loopback_direct, proto))
