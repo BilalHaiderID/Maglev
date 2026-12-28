@@ -50,7 +50,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use tokio::task::{AbortHandle, Id, JoinSet};
 
@@ -346,6 +346,8 @@ pub(super) fn judge_part(status: u16, h: &Headers, start: u64, end: u64, total: 
 /// What the segment tasks and the coordinator share for one run.
 pub(super) struct PartsShared {
     segs: Mutex<Vec<Segment>>,
+    /// Only take_tail can shorten an active request. put_back runs after its task ends.
+    tail_taken: AtomicBool,
     /// Per part, the file offset up to which its task may be writing right now. Only locked while `segs` is.
     claims: Mutex<Vec<u64>>,
     /// Every write that was allowed, as (offset, length): in a test, no byte may be written twice in one run.
@@ -393,6 +395,7 @@ impl PartsShared {
             #[cfg(test)]
             writes: Mutex::new(Vec::new()),
             segs: Mutex::new(segs),
+            tail_taken: AtomicBool::new(false),
             active: AtomicU32::new(0),
             bytes: AtomicU64::new(0),
             wait_ms: AtomicU64::new(0),
@@ -402,6 +405,29 @@ impl PartsShared {
             total,
             validator,
         }
+    }
+
+    /// A write still claims its exact range under the layout lock.
+    fn active_end(&self, idx: usize, original: u64) -> u64 {
+        if self.tail_taken.load(Ordering::Acquire) { self.segs.lock()[idx].end } else { original }
+    }
+
+    /// The coordinator is the only writer. Clear any outstanding reservations
+    /// when the limit changes, even if no chunk arrives while it is disabled.
+    fn set_limit(&self, limit: u64) {
+        if self.limit.load(Ordering::Relaxed) != limit {
+            let mut pacer = self.pacer.lock();
+            *pacer = Pacer::default();
+            self.limit.store(limit, Ordering::Relaxed);
+        }
+    }
+
+    fn reserve_bytes(&self, len: u64) -> Duration {
+        if self.limit.load(Ordering::Relaxed) == 0 {
+            return Duration::ZERO;
+        }
+        let mut pacer = self.pacer.lock();
+        pacer.reserve(Instant::now(), len, self.limit.load(Ordering::Relaxed))
     }
 
     /// The offsets as they are now.
@@ -437,6 +463,7 @@ impl PartsShared {
         if s.end != end || s.start >= mid || s.pos.max(claimed) > mid {
             return None;
         }
+        self.tail_taken.store(true, Ordering::Release);
         s.end = mid - 1;
         segs.push(Segment { start: mid, end, pos: mid });
         self.taken.lock().insert(segs.len() - 1);
@@ -1222,7 +1249,7 @@ impl Downloads {
                             limit = rec.down_limit_bps;
                             rec.state == State::Downloading
                         });
-                        shared.limit.store(limit, Ordering::Relaxed);
+                        shared.set_limit(limit);
                         if alive != Some(true) {
                             break Outcome::Stopped;
                         }
@@ -1685,8 +1712,7 @@ impl Downloads {
 
     /// The per-download limit, against the bytes of all segments together.
     async fn pace_parts(&self, shared: &PartsShared, len: u64) {
-        let limit = shared.limit.load(Ordering::Relaxed);
-        let wait = shared.pacer.lock().reserve(Instant::now(), len, limit);
+        let wait = shared.reserve_bytes(len);
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
             shared.add_wait(wait);
@@ -1798,7 +1824,7 @@ impl Downloads {
                 PartReply::Refused { retry_after } if mobile => return SegEnd::MobileBusy { retry_after },
                 PartReply::Refused { retry_after } => return SegEnd::Refused { asked, retry_after },
             }
-            // The body is collected per connection and written in 1 MiB blocks. `segs[idx].pos` (what the sidecar, the
+            // The body is collected per connection and written in 512 KiB blocks. `segs[idx].pos` (what the sidecar, the
             // progress sum and the contiguous prefix read) moves only to `wb.written()`, after a write returned Ok,
             // so no persisted position is ever ahead of the part file. `pos` below is that written position.
             // The part may lose its tail to a free connection while the body comes in: `end` stays what this request
@@ -1846,7 +1872,7 @@ impl Downloads {
                 self.throttle_global(shared, chunk.len()).await;
                 let now = Instant::now();
                 let mut stored = wb.push(&chunk, now, &mut write);
-                let last = shared.segs.lock()[idx].end;
+                let last = shared.active_end(idx, part_end);
                 if stored.is_ok() && (wb.due(now) || wb.received() > last) {
                     stored = wb.flush(&mut write);
                 }
@@ -3976,14 +4002,32 @@ mod tests {
     }
 
     #[test]
+    fn unlimited_parts_skip_pacing_and_reenabling_the_limit_starts_fresh() {
+        let dir = tmpdir("part-pacing");
+        let file = File::create(dir.join("f")).unwrap();
+        let run = PartsShared::new(file, plan_split(200, 2), 200, ETAG.into(), 0, Arc::default());
+        assert!(run.reserve_bytes(10000).is_zero());
+        run.set_limit(1000);
+        assert!(!run.reserve_bytes(10000).is_zero());
+        run.set_limit(1000);
+        assert!(!run.reserve_bytes(1).is_zero());
+        run.set_limit(0);
+        run.set_limit(1000);
+        assert!(run.reserve_bytes(1).is_zero());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_tail_changes_hands_whole_or_not_at_all() {
         let dir = tmpdir("take-tail");
         let file = File::create(dir.join("f")).unwrap();
         let run = PartsShared::new(file, plan_split(200, 2), 200, ETAG.into(), 0, Arc::default());
+        assert_eq!(run.active_end(0, 99), 99);
         assert_eq!(run.claim(0, 0, 60), 60);
         assert_eq!(run.take_tail(0, 50, 99), None, "a write past 50 is under way");
         assert_eq!(run.take_tail(0, 70, 98), None, "not the end that was asked for");
         assert_eq!(run.take_tail(0, 70, 99), Some(2));
+        assert_eq!(run.active_end(0, 99), 69);
         assert_eq!(run.take_tail(0, 65, 99), None, "taken already");
         // What the slow connection still brings for the tail is not written.
         assert_eq!(run.claim(0, 60, 30), 10);
