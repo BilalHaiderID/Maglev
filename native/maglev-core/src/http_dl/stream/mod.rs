@@ -467,6 +467,8 @@ pub struct TrackPlan {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolved {
     pub tracks: Vec<TrackPlan>,
+    /// Only the selected audio rendition can supply this, never a video or a display name.
+    pub audio_language: Option<String>,
     pub duration_sec: f64,
     pub est_bytes: Option<u64>,
     pub height: Option<u32>,
@@ -537,6 +539,7 @@ pub fn parts_resolved(video_url: &str, parts: &PartsSpec) -> Resolved {
         _ => None,
     };
     Resolved {
+        audio_language: None,
         tracks: vec![
             TrackPlan { role: TrackRole::Video, items: part_items(video_url, parts.video.size), fmp4: true },
             TrackPlan { role: TrackRole::Audio, items: part_items(&parts.audio.url, parts.audio.size), fmp4: true },
@@ -714,13 +717,14 @@ pub async fn resolve_for_mode(ctx: &fetch::ReqCtx, url: &str, spec: &StreamSpec,
                     }
                     None => tracks.push(track_of(TrackRole::Main, &video)),
                 }
-                Ok(Resolved { tracks, duration_sec: video.duration_sec, est_bytes: est, height: sel.height })
+                Ok(Resolved { tracks, audio_language: sel.audio_language, duration_sec: video.duration_sec, est_bytes: est, height: sel.height })
             }
             hls::Doc::Media(p) => {
                 if !plan::matches_hls_media(&final_url, spec) {
                     return Err(StreamError::Unsupported.into());
                 }
                 Ok(Resolved {
+                    audio_language: None,
                     tracks: vec![track_of(TrackRole::Main, &p)],
                     duration_sec: p.duration_sec,
                     est_bytes: None,
@@ -748,7 +752,9 @@ pub async fn resolve_for_mode(ctx: &fetch::ReqCtx, url: &str, spec: &StreamSpec,
                 }
                 None => tracks.push(track_of(TrackRole::Main, &vp)),
             }
-            Ok(Resolved { tracks, duration_sec: d.duration_sec, est_bytes: est, height: video.height })
+            // In an audio-only MPD the first selected representation is itself the sound track.
+            let audio_language = audio.or(d.video.is_empty().then_some(video)).and_then(|a| a.lang.clone());
+            Ok(Resolved { tracks, audio_language, duration_sec: d.duration_sec, est_bytes: est, height: video.height })
         }
     }
 }
@@ -1197,7 +1203,7 @@ mod tests {
     fn extension_follows_the_tracks() {
         let seg = Segment::plain("https://a.test/a".into());
         let t = |role, fmp4| TrackPlan { role, items: vec![seg.clone()], fmp4 };
-        let one_ts = Resolved { tracks: vec![t(TrackRole::Main, false)], duration_sec: 1.0, est_bytes: None, height: None };
+        let one_ts = Resolved { audio_language: None, tracks: vec![t(TrackRole::Main, false)], duration_sec: 1.0, est_bytes: None, height: None };
         assert_eq!(one_ts.extension(), "ts");
         assert!(!one_ts.mux_needed());
         let one_mp4 = Resolved { tracks: vec![t(TrackRole::Main, true)], ..one_ts.clone() };
@@ -1211,6 +1217,7 @@ mod tests {
     #[test]
     fn only_a_single_ts_track_of_an_hls_stream_is_rewrapped() {
         let main = Resolved {
+            audio_language: None,
             tracks: vec![TrackPlan { role: TrackRole::Main, items: vec![Segment::plain("https://a.test/a.ts".into())], fmp4: false }],
             duration_sec: 1.0,
             est_bytes: None,
@@ -1236,22 +1243,24 @@ mod tests {
         let seg = Segment::plain("https://a.test/a".into());
         let t = |role, fmp4| TrackPlan { role, items: vec![seg.clone(), seg.clone()], fmp4 };
         let split = Resolved {
+            audio_language: Some("fr".into()),
             tracks: vec![t(TrackRole::Video, true), t(TrackRole::Audio, true)],
             duration_sec: 9.0,
             est_bytes: Some(1000),
             height: Some(720),
         };
         let a = split.audio_only();
+        assert_eq!(a.audio_language.as_deref(), Some("fr"));
         assert_eq!(a.tracks.len(), 1);
         assert_eq!(a.tracks[0].role, TrackRole::Main);
         assert!(!a.mux_needed());
         assert_eq!((a.height, a.est_bytes), (None, None));
         // One track stays whole (muxed sound, or an audio-only playlist), minus the picture height.
-        let one = Resolved { tracks: vec![t(TrackRole::Main, false)], duration_sec: 9.0, est_bytes: Some(500), height: Some(480) };
+        let one = Resolved { audio_language: None, tracks: vec![t(TrackRole::Main, false)], duration_sec: 9.0, est_bytes: Some(500), height: Some(480) };
         let b = one.audio_only();
         assert_eq!((b.tracks.len(), b.est_bytes, b.height), (1, Some(500), None));
         // Two tracks with no sound track are left alone: Kotlin then reports a video with no sound.
-        let silent = Resolved { tracks: vec![t(TrackRole::Video, true), t(TrackRole::Video, true)], duration_sec: 1.0, est_bytes: None, height: None };
+        let silent = Resolved { audio_language: None, tracks: vec![t(TrackRole::Video, true), t(TrackRole::Video, true)], duration_sec: 1.0, est_bytes: None, height: None };
         assert_eq!(silent.audio_only().tracks.len(), 2);
     }
 

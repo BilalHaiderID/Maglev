@@ -5193,9 +5193,12 @@ object EngineHost {
                     job,
                     mux = { v, a, o ->
                         if (c == null) {
-                            StreamMuxer.mux(v, a, o)
+                            StreamMuxer.mux(v, a, o, audioLanguage = job.audioLanguage)
                         } else {
-                            val r = StreamMuxer.mux(c, job.id, v, a, o, com.maglev.engine.videosites.VideoEmbed.finisher(c, job.id))
+                            val r = StreamMuxer.mux(
+                                c, job.id, v, a, o, com.maglev.engine.videosites.VideoEmbed.finisher(c, job.id),
+                                audioLanguage = job.audioLanguage,
+                            )
                             Log.i(TAG, "join ${job.id}: ${r.bytes / 1024} KiB via ${r.route} (${r.reason}), mux ${r.muxMs} ms, copy ${r.copyMs} ms")
                         }
                     },
@@ -5214,9 +5217,9 @@ object EngineHost {
                     },
                     extract = { src, o ->
                         if (c == null) {
-                            StreamMuxer.extractAudio(src, o)
+                            StreamMuxer.extractAudio(src, o, audioLanguage = job.audioLanguage)
                         } else {
-                            val r = StreamMuxer.extractAudio(c, job.id, src, o)
+                            val r = StreamMuxer.extractAudio(c, job.id, src, o, audioLanguage = job.audioLanguage)
                             Log.i(TAG, "extractAudio ${job.id}: ${r.bytes / 1024} KiB via ${r.route} (${r.reason}), mux ${r.muxMs} ms, copy ${r.copyMs} ms")
                         }
                     },

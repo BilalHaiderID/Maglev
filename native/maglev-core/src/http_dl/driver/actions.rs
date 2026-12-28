@@ -582,6 +582,7 @@ impl Downloads {
         next.split_off = false;
         next.boost_off = false;
         next.mux_needed = false;
+        next.mux_language = None;
         next.mux_progress = None;
         next.notice = None;
         next.status = None;
@@ -1297,7 +1298,7 @@ impl Downloads {
                     && !r.link_cut
                     && !url_display.is_empty()
                     && url_display == r.url;
-                json!({
+                let mut snapshot = json!({
                     "id": r.id,
                     "transferInstance": r.transfer_instance,
                     "url_display": url_display,
@@ -1371,7 +1372,13 @@ impl Downloads {
                         0
                     },
                     "boost_off": r.boost_off || inner.live.get(&r.id).map(|l| boost_skips(r, l)).unwrap_or_else(|| boost_skips(r, &Live::default())),
-                })
+                });
+                if r.mux_needed && r.state == State::Verifying {
+                    if let Some(language) = &r.mux_language {
+                        snapshot["mux_language"] = json!(language);
+                    }
+                }
+                snapshot
             })
             .collect()
     }

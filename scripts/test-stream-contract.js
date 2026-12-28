@@ -129,6 +129,15 @@ check('the join waits in verifying, once per wait, on an IO thread, then tells R
   assert(/StreamMuxer\.mux\(/.test(body) && /nativeFinishMux\(id, ok,/.test(body), 'must mux then call nativeFinishMux');
 });
 
+check('both join routes pass the resolved language to the audio track', () => {
+  const calls = host.match(/StreamMuxer\.mux\([^;]*?audioLanguage = job\.audioLanguage/g) || [];
+  assert((host.match(/StreamMuxer\.extractAudio\(.*audioLanguage = job\.audioLanguage/g) || []).length === 2);
+  assert((muxer.match(/writeExtractAudio\(source, dest, durable, audioLanguage\)/g) || []).length === 2);
+  assert(calls.length === 2, 'both direct and staged joins use the selected language');
+  assert((muxer.match(/writeJoin\(video, audio, dest, durable, audioLanguage = audioLanguage\)/g) || []).length === 2);
+  assert(muxer.split('muxer.addTrack(aFormat, audioLanguage)').length === 3, 'the audio writer receives the selection');
+});
+
 check('the muxer remuxes without re-encoding and writes through a temp file', () => {
   assert(/MediaExtractorCompat/.test(muxer) && /= Mp4FileWriter\(/.test(muxer), 'Media3 extractor and Maglev\'s mp4 writer');
   // Mp4Muxer keeps every sample in memory until the end; a video of many hours then closes the app.

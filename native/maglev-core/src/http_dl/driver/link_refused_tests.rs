@@ -1059,6 +1059,12 @@ async fn serve_media(mime: &'static str, partial: bool) -> u16 {
                         (mime, b"<html>\0B".to_vec())
                     }
                     "/later.ts" => ("video/mp2t", ts_packet(3)),
+                    "/languages.mpd" => ("application/dash+xml", br#"<MPD type="static" mediaPresentationDuration="PT10S"><Period>
+                        <AdaptationSet mimeType="video/mp4" lang="de"><Representation id="v"><BaseURL>v.mp4</BaseURL></Representation></AdaptationSet>
+                        <AdaptationSet mimeType="audio/mp4" lang="en"><Representation id="a"><BaseURL>en.m4a</BaseURL></Representation></AdaptationSet>
+                        <AdaptationSet mimeType="audio/mp4" lang="pt-BR"><Representation id="b"><BaseURL>br.m4a</BaseURL></Representation></AdaptationSet>
+                        <AdaptationSet mimeType="audio/mp4"><Label>Spanish</Label><Representation id="c"><BaseURL>unknown.m4a</BaseURL></Representation></AdaptationSet>
+                    </Period></MPD>"#.to_vec()),
                     "/index.mpd" | "/mislabeled.mpd" => (if path == "/mislabeled.mpd" { "text/html" } else { "application/dash+xml" }, br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S">
                         <Period><AdaptationSet mimeType="video/mp4"><Representation id="r" bandwidth="50000" height="480">
                         <BaseURL>movie.mp4</BaseURL><SegmentBase indexRange="100-500"/>
@@ -1164,6 +1170,28 @@ async fn hls_master_reorder_resolves_the_inspected_video_and_audio_ids() {
     }
     let missing = StreamSpec { audio_id: Some("missing".into()), ..spec };
     assert!(matches!(stream::resolve(&ctx, &reordered, &missing).await, Err(ResolveFail::Stream(StreamError::Unsupported))));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mux_language_comes_from_the_resolved_audio_only() {
+    let port = serve_media("video/mp2t", false).await;
+    for (kind, selection, expected) in [
+        ("hls", None, Some("en")), ("hls", Some("fr"), Some("fr")),
+        ("dash", None, Some("en")), ("dash", Some("pt-BR"), Some("pt-BR")), ("dash", Some("unknown"), None),
+    ] {
+        let dir = tmpdir(&format!("mux-lang-{kind}-{selection:?}"));
+        let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+        let path = if kind == "hls" { "master-audio-reordered.m3u8" } else { "languages.mpd" };
+        let url = format!("http://127.0.0.1:{port}/{path}");
+        let probe = d.probe_stream(&url, r#"{"list_stream_qualities":true}"#).await.unwrap();
+        let audio = selection.map(|lang| &probe.audio_tracks.iter().find(|a| a.lang.as_deref().unwrap_or("unknown") == lang).unwrap().id);
+        let opts = serde_json::json!({"stream":{"kind":kind,"variant_id":probe.variants[0].id,"audio_id":audio}});
+        d.add(&url, &opts.to_string()).unwrap();
+        let snap = wait_state(&d, "verifying").await;
+        assert_eq!(snap.get("mux_language"), expected.map(serde_json::Value::from).as_ref(), "{kind} {selection:?}");
+        d.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Check the retained bytes as well as the state, including a valid segment before a page.

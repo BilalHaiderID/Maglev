@@ -43,6 +43,7 @@ impl AudioSet {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DashRep {
     pub id: String,
+    pub lang: Option<String>,
     pub bandwidth: u64,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -334,6 +335,7 @@ fn build_rep(
     };
     Ok(DashRep {
         id,
+        lang: inherited(&nodes[..2], "lang").map(str::to_string),
         bandwidth,
         width: parse_u32(inherited(&nodes[..2], "width")),
         height: parse_u32(inherited(&nodes[..2], "height")),

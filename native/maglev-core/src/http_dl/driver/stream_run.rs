@@ -1402,6 +1402,9 @@ impl Downloads {
             r.held = held;
             r.size = Some(held);
             r.mux_needed = mux;
+            r.mux_language = resolved.audio_language.as_deref().map(str::trim)
+                .filter(|tag| !tag.is_empty() && tag.len() <= 255 && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+                .map(str::to_owned);
             r.mux_progress = None;
             if let Some(s) = r.stream.as_mut() {
                 s.segments_done = s.segments_total;
@@ -2304,7 +2307,10 @@ mod tests {
     fn a_failed_join_is_mux_failed_and_retry_only_joins_again() {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
         let d = dir("join-bad");
-        let m = manager_with(&rt, &d, vec![waiting_record("dl_s", &d)]);
+        let mut record = serde_json::to_value(waiting_record("dl_s", &d)).unwrap();
+        record["mux_language"] = json!("fr-CA");
+        let m = manager_with(&rt, &d, vec![serde_json::from_value(record).unwrap()]);
+        assert_eq!(m.snapshots()[0]["mux_language"], "fr-CA");
         std::fs::write(d.join("Film 1080p.mp4.video.part"), b"v").unwrap();
         m.finish_mux("dl_s", false, Some("Not enough space. Free up some storage, then try again.")).unwrap();
         assert_eq!(m.state_of("dl_s"), Some(State::Error(DlError::MuxFailed)));
@@ -2317,6 +2323,7 @@ mod tests {
         m.retry("dl_s").unwrap();
         assert_eq!(m.state_of("dl_s"), Some(State::Verifying));
         assert_eq!(m.snapshots()[0]["mux_needed"], true);
+        assert_eq!(m.snapshots()[0]["mux_language"], "fr-CA");
         // Without a reason there is still one plain line.
         m.finish_mux("dl_s", false, None).unwrap();
         assert_eq!(m.snapshots()[0]["error"]["message"], "Couldn't join the video and audio. Try again.");
@@ -3636,6 +3643,7 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(30), "writer did not reach the join");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        assert_eq!(m.snapshots()[0]["mux_language"], "en");
         for (idx, first) in [0, 2 * PIECES].into_iter().enumerate() {
             let actual = std::fs::read(&parts[idx].0).unwrap();
             let expected: Vec<u8> = (first..first + PIECES).flat_map(piece).collect();

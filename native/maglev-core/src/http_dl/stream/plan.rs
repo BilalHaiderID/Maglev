@@ -272,6 +272,7 @@ pub fn probe_hls_media(p: &MediaPlan, url: &str) -> StreamProbe {
 pub struct Selected {
     pub video_uri: String,
     pub audio_uri: Option<String>,
+    pub audio_language: Option<String>,
     pub codecs: Option<String>,
     pub height: Option<u32>,
     pub bandwidth: u64,
@@ -290,17 +291,17 @@ pub fn select_hls(m: &Master, spec: &StreamSpec) -> Result<Selected, StreamError
     let v = variants.next().ok_or(StreamError::Unsupported)?;
     if variants.next().is_some() { return Err(StreamError::Unsupported); }
     let group = group_audio(m, v);
-    let audio_uri = if spec.audio_id.is_none() && group.is_empty() {
+    let (audio_uri, audio_language) = if spec.audio_id.is_none() && group.is_empty() {
         if embedded_identity(m, v).as_deref() != Some(wanted) { return Err(StreamError::Unsupported); }
-        None
+        (None, None)
     } else {
         let mut matches = group.iter().copied().filter(|a| audio_identity(a) == wanted);
         let audio = matches.next().ok_or(StreamError::Unsupported)?;
         if matches.next().is_some() { return Err(StreamError::Unsupported); }
         if spec.audio_id.is_none() && !automatic_external(m, audio) { return Err(StreamError::Unsupported); }
-        audio.uri.clone()
+        (audio.uri.clone(), audio.lang.clone())
     };
-    Ok(Selected { video_uri: v.uri.clone(), audio_uri, codecs: v.codecs.clone(), height: v.height, bandwidth: v.avg_bandwidth.unwrap_or(v.bandwidth) })
+    Ok(Selected { video_uri: v.uri.clone(), audio_uri, audio_language, codecs: v.codecs.clone(), height: v.height, bandwidth: v.avg_bandwidth.unwrap_or(v.bandwidth) })
 }
 
 // ---- DASH ----
