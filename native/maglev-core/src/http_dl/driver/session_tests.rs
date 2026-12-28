@@ -24,6 +24,8 @@ struct Site {
     mode: AtomicU8,
     /// Once: send half the file, then want this cookie.
     cut_then: parking_lot::Mutex<Option<String>>,
+    /// Hold the cut response open until a test observes saved progress.
+    cut_wait: AtomicBool,
     /// The size of the file it serves.
     len: AtomicUsize,
     hits: AtomicUsize,
@@ -89,8 +91,14 @@ async fn answer(mut sock: TcpStream, st: Arc<Site>) -> std::io::Result<()> {
     if let Some(next) = cut {
         sock.write_all(&file[start..start + (end - start) / 2]).await?;
         sock.flush().await?;
-        // Other parts asked meanwhile still get theirs, and this one's bytes are saved before the site changes its mind.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        // This test-controlled gate keeps the connection open until saved progress is observed.
+        if st.cut_wait.load(SeqCst) {
+            while st.cut_wait.load(SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        } else {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
         *st.good.lock() = next;
         return Ok(());
     }
@@ -102,6 +110,7 @@ async fn site(mode: u8) -> (u16, Arc<Site>) {
         good: parking_lot::Mutex::new("ok".into()),
         mode: AtomicU8::new(mode),
         cut_then: parking_lot::Mutex::new(None),
+        cut_wait: AtomicBool::new(false),
         len: AtomicUsize::new(LEN),
         hits: AtomicUsize::new(0),
         starts: parking_lot::Mutex::new(Vec::new()),
@@ -550,9 +559,18 @@ async fn a_download_in_several_parts_waits_for_you_and_goes_on_too() {
     let len = 9 * 1024 * 1024 + 123;
     st.len.store(len, SeqCst);
     *st.cut_then.lock() = Some("passed".into());
+    st.cut_wait.store(true, SeqCst);
     let d = engine(&dir);
     let opts = found("ok").replace(r#""segments":1"#, r#""segments":4"#);
     let id = d.add(&format!("http://127.0.0.1:{port}/a.bin"), &opts).unwrap().id;
+    // The server must not invalidate the old session until the engine has written bytes, independent of load.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if d.snapshots().first().and_then(|s| s["downloaded"].as_u64()).unwrap_or(0) > 0 { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }).await.expect("the first part never saved progress");
+    st.cut_wait.store(false, SeqCst);
     let snap = wait_state(&d, "needs_link").await;
     assert!(snap["downloaded"].as_u64().unwrap() > 0);
     assert_eq!((snap["error"]["code"].as_str(), snap["session_wait"].as_str()), (Some("PAGE_INSTEAD"), Some("open")));
