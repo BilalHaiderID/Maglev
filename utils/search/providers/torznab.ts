@@ -227,9 +227,28 @@ export function parse(body: string, ctx: ParseContext, providerId = 'torznab'): 
   return out;
 }
 
-function apiBase(url: string): string {
-  const t = url.trim().replace(/\/+$/, '');
-  return /\/api$/i.test(t) ? t : `${t}/api`;
+/** Preserve source-specific parameters while replacing search fields from a copied API URL. */
+function searchUrl(base: string, key: string, q: string, category: Category, page: number, limit: number): string {
+  const withoutFragment = base.trim().split('#', 1)[0];
+  const question = withoutFragment.indexOf('?');
+  const path = (question < 0 ? withoutFragment : withoutFragment.slice(0, question)).replace(/\/+$/, '');
+  const query = question < 0 ? '' : withoutFragment.slice(question + 1);
+  const reserved = new Set(['t', 'q', 'apikey', 'cat', 'limit', 'offset']);
+  const kept = query.split('&').filter(pair => {
+    if (!pair) return false;
+    const raw = pair.split('=', 1)[0];
+    try {
+      return !reserved.has(decodeURIComponent(raw.replace(/\+/g, ' ')).toLowerCase());
+    } catch {
+      // An unreadable key could conceal a search field; do not send it.
+      return false;
+    }
+  });
+  kept.push(`t=search`, `q=${encodeURIComponent(q)}`, `apikey=${encodeURIComponent(key)}`);
+  const code = TORZNAB_CODES[category];
+  if (code) kept.push(`cat=${code}`);
+  kept.push(`limit=${limit}`, `offset=${(page - 1) * limit}`);
+  return `${/\/api$/i.test(path) ? path : `${path}/api`}?${kept.join('&')}`;
 }
 
 export function createTorznabProvider(cfg: TorznabConfig, apiKey: string): SearchProvider {
@@ -247,10 +266,7 @@ export function createTorznabProvider(cfg: TorznabConfig, apiKey: string): Searc
     method: 'torznab',
     canPage: true,
     async search(q, category, page, ctx) {
-      let url = `${apiBase(ctx.baseUrl)}?t=search&q=${encodeURIComponent(q)}&apikey=${encodeURIComponent(apiKey)}`;
-      const code = TORZNAB_CODES[category];
-      if (code) url += `&cat=${code}`;
-      url += `&limit=${ctx.limit}&offset=${(page - 1) * ctx.limit}`;
+      const url = searchUrl(ctx.baseUrl, apiKey, q, category, page, ctx.limit);
       const text = await httpText(url, { signal: ctx.signal, allowOwnStart: ctx.userBase, accept: 'application/rss+xml, application/xml, text/xml', hasApiKey: apiKey.length > 0 });
       return parse(text, { baseUrl: ctx.baseUrl, category, hideAdult: ctx.hideAdult, limit: ctx.limit }, id);
     },
