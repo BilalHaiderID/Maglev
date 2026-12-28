@@ -1205,6 +1205,7 @@ class MaglevEngineModule : Module() {
             OnViewDestroys { view: MaglevBrowserView -> view.destroyBrowser() }
         }
         View(TabThumbnailView::class) {
+            Prop("privateMode") { view: TabThumbnailView, value: Boolean -> view.privateMode = value }
             Prop("documentId") { view: TabThumbnailView, id: String? -> view.documentId = id.orEmpty() }
             Prop("tabId") { view: TabThumbnailView, id: String? -> view.tabId = id.orEmpty() }
             Prop("address") { view: TabThumbnailView, url: String? -> view.address = url.orEmpty() }

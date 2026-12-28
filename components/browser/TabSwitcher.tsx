@@ -30,7 +30,6 @@ import { GroupDot, colourName, groupTitle } from './groupParts';
 import { GroupMenu, GroupPage, type TabRowPart } from './GroupPage';
 import { GroupPicker } from './GroupPicker';
 import { GroupSheet } from './GroupSheet';
-import { PixelIcon } from '../PixelIcon';
 import { previewTitle, tabGrid, TabPreviewCard } from './TabPreviewCard';
 import { siteInitial } from './SiteIcon';
 import { TabSelection } from './TabSelection';
@@ -278,15 +277,15 @@ export function TabSwitcher({ state, entries, activeId, onSelect, onClose, onNew
   };
 
   const renderTabIcon = (tab: Tab) => {
-    if (!prefs.showSiteIcons) return tab.private ? <PixelIcon name="eye-off" color={colors.textMuted} /> : null;
+    if (!prefs.showSiteIcons) return null;
     return <TabIcon tab={tab} icons={!prefs.privateBrowsing && !tab.private && canGroup(tab.id) ? icons : {}} />;
   };
 
   const previewFor = (tab: Tab) => {
-    if (!prefs.saveHistory || prefs.privateBrowsing || tab.private !== false || isBlank(tab) || !canGroup(tab.id)) return null;
-    if (tab.state !== 'live') return <TabThumbnail tabId={tab.id} address={tab.url} />;
+    if (prefs.hideTabPreviews || (!prefs.privateBrowsing && !prefs.saveHistory) || tab.private !== prefs.privateBrowsing || isBlank(tab) || !canGroup(tab.id)) return null;
+    if (tab.state !== 'live') return <TabThumbnail tabId={tab.id} privateMode={tab.private} address={tab.url} />;
     const document = previewDocuments?.get(tab);
-    return document ? <TabThumbnail tabId={tab.id} documentId={document} /> : null;
+    return document ? <TabThumbnail tabId={tab.id} privateMode={tab.private} documentId={document} /> : null;
   };
 
   const renderTab = (item: Tab) => (

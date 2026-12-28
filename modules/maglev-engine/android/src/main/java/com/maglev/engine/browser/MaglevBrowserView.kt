@@ -567,14 +567,20 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
 
     internal var previewDocument = ""
     private val thumbnail = PageThumbnail(::previewable, { document, address, picture ->
-        TabPictures.put(context, tabId, document, address, picture)
+        TabPictures.put(context, tabId, document, address, picture, documentSession)
     }, { TabPictures.drop(tabId) })
 
-    /** Any page of a normal tab. Private tabs and Maglev's sign-in tabs never have a picture. */
+    /** Private pages need their own still-open session. Sign-in pages have neither permission. */
     private fun previewable(view: WebView, document: String): Boolean =
         !destroyed && view === webView && tabId.isNotEmpty() && document.isNotEmpty() &&
-            document == previewDocument && document == documentId && mediaInspection && !fromPrivate() &&
-            privateSession == null && documentSession == null && !privateRefused && !pageForgotten &&
+            document == previewDocument && document == documentId &&
+            (if (privateMode) {
+                val session = documentSession
+                privateDocument && !mediaInspection && session != null && session == privateSession &&
+                    DownloadCookies.sessionOpen(session)
+            } else {
+                mediaInspection && !fromPrivate() && privateSession == null && documentSession == null
+            }) && !privateRefused && !pageForgotten &&
             pageCommitted && !loadFailed && sslRefusedUrl == null && sameDocument(view.url, docUrl)
 
     /** The tab in front is drawn for an open tab list. The others keep the picture from when they were. */
@@ -583,7 +589,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         if (active && TabThumbnailView.wanted(previewDocument)) return thumbnail.request(webView, previewDocument)
         thumbnail.cancel()
         // A page that came after its tab was hidden, such as a link opened in the background, has none yet.
-        if (!active && TabPictures.find(tabId, previewDocument, "") == null) thumbnail.leave(webView, previewDocument)
+        if (!active && TabPictures.find(tabId, previewDocument, "", privateMode) == null) thumbnail.leave(webView, previewDocument)
     }
 
     /** The screen calls this just before something covers the page, or another tab takes its place. */
@@ -953,6 +959,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
                 Log.w(PRIVACY_TAG, "setProfile failed again: ${t.javaClass.simpleName}")
                 // The name goes along so the last view out empties the profile the failed call may have used.
                 PrivateProfiles.viewClosed(kept)
+                if (!DownloadCookies.sessionOpen(kept)) TabPictures.endSession(kept)
                 profileName = null
                 privateSession = null
             }
@@ -1016,7 +1023,10 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
                 Log.w(PRIVACY_TAG, "private cleanup not started: ${t.javaClass.simpleName}")
             }
         }
-        if (session != null && !DownloadCookies.sessionOpen(session)) MediaHosts.forget(session)
+        if (session != null && !DownloadCookies.sessionOpen(session)) {
+            TabPictures.endSession(session)
+            MediaHosts.forget(session)
+        }
     }
 
     /** Builds a new WebView in the profile [privateMode] now calls for and loads the current address in it. */
@@ -4278,8 +4288,8 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
             if (document.isNotEmpty()) liveViews.firstOrNull { it.documentId == document }?.requestThumbnail()
         }
 
-        internal fun thumbnailFor(tab: String, document: String, address: String): Bitmap? =
-            if (tab.isEmpty()) null else TabPictures.find(tab, document, address)
+        internal fun thumbnailFor(tab: String, document: String, address: String, privateMode: Boolean): Bitmap? =
+            if (tab.isEmpty()) null else TabPictures.find(tab, document, address, privateMode)
 
         /** Drops every kept picture and stops the ones being drawn. Any thread. */
         internal fun hideThumbnails() {

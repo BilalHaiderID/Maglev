@@ -572,6 +572,10 @@ async function main() {
   check('the former strip preference migrates without overriding a new choice',
     !normalizeBrowserPrefs({ groupTabIcons: false }).showSiteIcons &&
     normalizeBrowserPrefs({ showSiteIcons: true, groupTabIcons: false }).showSiteIcons);
+  check('hiding tab previews defaults off and survives a settings reload',
+    dp.hideTabPreviews === false && normalizeBrowserPrefs({}).hideTabPreviews === false &&
+    normalizeBrowserPrefs({ hideTabPreviews: true }).hideTabPreviews === true &&
+    normalizeBrowserPrefs({ hideTabPreviews: false }).hideTabPreviews === false);
   for (const showSiteIcons of [true, false]) {
     const saved = normalizeBrowserPrefs(JSON.parse(JSON.stringify({ ...dp, showSiteIcons })));
     check('site icons keep ' + showSiteIcons + ' without changing how links open',
