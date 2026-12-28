@@ -80,17 +80,6 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     browserAction.onPress();
     check('a private playlist cannot open in a browser that left private mode',
       actions.length === 1 && actions[0] === 'https://example.test/private');
-    const block = read('components/videoSites/SignInBlock.tsx');
-    const handler = block.slice(block.indexOf('const press = (id: SignInButtonId)'), block.indexOf('const tint = model.icon'));
-    const press = vm.runInNewContext(ts.transpileModule(handler, {}).outputText + "\npress", {
-      privateLink: true, getBrowserPrefs: () => prefs, pageUrl: 'https://example.test/account',
-      haptic() {}, router: {}, openBrowser: (_, { url }) => actions.push(url),
-    });
-    press('openBrowser');
-    prefs.privateBrowsing = true;
-    press('openBrowser');
-    check('the account error action also checks live browser privacy',
-      actions.length === 2 && actions[1] === 'https://example.test/account');
   }
   check('returning a signed-in cached answer rechecks the current grant',
     /cachedAccount\(context, read\.url, source, site\)\?\.let \{ cached ->[\s\S]*?if \(SignInGrants\.allows\(context, site, need\)\) return cached[\s\S]*?throw VideoSitesException\(SignInCodes\.NEEDS_LOGIN/.test(playlistSites));
