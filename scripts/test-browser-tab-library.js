@@ -82,6 +82,24 @@ test('Closing an ephemeral tab with no Undo payload preserves the existing Undo.
   assert.deepEqual(members(store, g), before);
 });
 
+test('Undo after sign-in closes removes only an untouched start page.', async () => {
+  for (const claimed of [false, true]) {
+    const { store, m, loose } = await setup();
+    store.update(loose, { url: 'https://example.test/' });
+    const undo = store.close(loose);
+    const { id } = store.open({ url: 'https://signin.test/', private: false });
+    m.ephemeral.add(id);
+    store.resave();
+    assert.equal(store.close(id), null);
+    const blank = store.getState().activeId;
+    if (claimed) store.select(blank);
+    assert.equal(store.undo(undo), true);
+    assert.deepEqual(ids(store), claimed ? [loose, blank] : [loose]);
+    assert.equal(store.getState().activeId, claimed ? blank : loose);
+    assert.deepEqual(m.saves.at(-1).tabs.map(t => t.id), ids(store));
+  }
+});
+
 test('Forgetting a closed group invalidates the old Undo. Undo forget restores only the library entry.', async () => {
   const { store, group, loose } = await setup();
   const g = group();

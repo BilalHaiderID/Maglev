@@ -318,7 +318,9 @@ function putBackGroups(groups: TabGroup[], held: HeldGroup[]): TabGroup[] {
  * while it is the untouched blank left by the close.
  */
 export function undoClose(s: TabsState, undo: UndoClose, env: TabsEnv): TabsState {
-  const tabs = s.tabs.filter((t) => t !== undo.replacement);
+  // A temporary sign-in tab can close without superseding Undo and leave a new start page.
+  const replacement = s.placeholder ?? undo.replacement;
+  const tabs = s.tabs.filter((t) => t !== replacement);
   // The groups the close deleted come back whole. A tab whose group is gone by now (ungrouped meanwhile) comes back in
   // no group, and one whose group is of the other kind too.
   const groups = putBackGroups(groupsOf(s), undo.groups ?? []);
@@ -330,7 +332,7 @@ export function undoClose(s: TabsState, undo: UndoClose, env: TabsEnv): TabsStat
   }
   if (tabs.length === 0) return createTabsState(env);
   // A replacement the user has claimed must remain active while its closed tabs return.
-  const claimedActive = undo.replacement && s.activeId === undo.replacement.id && getTab(s, s.activeId) !== undo.replacement;
+  const claimedActive = replacement && s.activeId === replacement.id && getTab(s, s.activeId) !== replacement;
   const restoredActive = !claimedActive && tabs.some((t) => t.id === undo.previousActiveId) && undo.closed.some((c) => c.tab.id === undo.previousActiveId);
   const activeId = restoredActive ? undo.previousActiveId : tabs.some((t) => t.id === s.activeId) ? s.activeId : tabs[tabs.length - 1].id;
   // A group whose tabs could not come back (the tab cap) is not made again empty.
