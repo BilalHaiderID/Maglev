@@ -230,6 +230,28 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
   check('dubbed: picking Spanish uses its tracks for every row', dEs.options.filter((o) => !o.audioOnly).every((o) => o.audio.url.includes('-es')) && dEs.options.find((o) => o.audioOnly).video.url.endsWith('140-es.m4a'));
   const hi = d0.audioTracks.find((t) => t.key === 'hi');
   check('dubbed: a language with one quality keeps the nearest level', V.soundAfterLanguageChange(hi, 'small') === 'normal' && V.soundAfterLanguageChange(d0.audioTracks[0], 'small') === 'small');
+  const multi = { ...dubbed, formats: [...dubbed.formats,
+    dub('mid', 'en', 10, 96), dub('mid-copy', 'en', 10, 96),
+    dub('near', 'en', 10, 120), dub('mid-es', 'es', -1, 96),
+    { ...dub('locked', 'en', 10, 192), has_drm: true },
+    { ...dub('opus', 'en', 10, 160), acodec: 'opus', ext: 'webm' },
+  ] };
+  const rates = V.buildVideoSiteInfo(multi);
+  check('video sound: each distinct playable AAC rate, including nearby rates, with its size',
+    rates.audioOptions.map(a => a.abrKbps).join() === '48,96,120,129' &&
+    rates.audioOptions.every(a => a.label.startsWith(`AAC · ${a.abrKbps} kbps (`)), rates.audioOptions);
+  const middle = rates.audioOptions.find(a => a.abrKbps === 96);
+  const at96 = V.applySoundQuality(rates, middle.tier);
+  check('video sound: a middle rate switches the actual file and total at every height',
+    at96.filter(o => o.audio).length === 2 && at96.filter(o => o.audio).every(o =>
+      o.audio.url === middle.part.url && o.estBytes === o.videoEstBytes + 96000 && o.sound === middle.tier));
+  check('video sound: the same explicit rate follows a language change when offered',
+    V.soundAfterLanguageChange(rates.audioTracks.find(t => t.key === 'es'), middle.tier) === middle.tier &&
+    V.buildVideoSiteInfo(multi, { track: 'es', quality: middle.tier }).options[0].audio.url.endsWith('mid-es.m4a'));
+  check('video sound: an unknown rate stays unknown', V.buildVideoSiteInfo({ formats: [
+    { ...dub('unknown', 'en', 10, 0), filesize: undefined },
+  ] }).audioOptions[0].label === 'AAC');
+  check('video summary names the actual AAC rate', DO.youllGet({ mode: 'video', picked: at96[0], videoAudioKbps: 96, subtitleCount: 0 }).includes('AAC 96 kbps'));
   const dSmall = V.buildVideoSiteInfo(dubbed, { quality: 'small' });
   check('dubbed: a picked quality applies to every row', dSmall.options.filter((o) => o.audio).every((o) => o.audio.url.endsWith('139-en.m4a')));
   const tall = (h) => V.buildVideoSiteInfo({ formats: [{ format_id: 'u', url: 'https://a.test/u.mp4', ext: 'mp4', height: h, protocol: 'https' }] }).options.map((o) => o.height).filter((x) => x !== null);
@@ -1332,7 +1354,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     check('kotlin info: both builders pick photos the same way', read(`${KT}videosites/VideoSiteInfo.kt`).includes('fun photosOf') && read(`${KT}videosites/VideoSiteInfo.kt`).includes('photosOf(r),'));
     const opts = read('app/download-options.tsx');
     check('options: Photo saves one photo as a file and a carousel through the queue, each with its place', /photos\.length === 1[\s\S]{0,300}startDownload\(p\.url, \{ pageUrl: photoPage\(url, p\.position, photos\.length\)/.test(opts) && /videoQueueStart\(\{[\s\S]{0,200}quality: all \? allQueueQuality\(videoPrefs\.streamQuality\) : 'photo'/.test(opts));
-    check('options: All lists every photo and video to pick, and marks each photo in the queue', DO.postEntries(grid, 'https://www.instagram.com/p/example/', 'Garden', true).map(e => e.kind).join() === 'video,photo,photo' && opts.includes('entries: postEntries(itemTiles, url, base, all)') && /activeModeOf\(mode, choices, modeTouched\)/.test(opts) && /modeChoices\(displayed, photos\.length, videoItems\.length\)/.test(opts));
+    check('options: All lists every photo and video to pick, and marks each photo in the queue', DO.postEntries(grid, 'https://www.instagram.com/p/example/', 'Garden', true).map(e => e.kind).join() === 'video,photo,photo' && opts.includes('entries: postEntries(itemTiles, url, base, all)') && /activeModeOf\(mode, choices, modeTouched\)/.test(opts) && /modeChoices\(displayed, photos\.length, videoItems\.length, info\?\.audioSources\.length\)/.test(opts));
     check('queue grant: a read that used your account sends its site and the yes with the All and Photo queues, from the screen and from the card', /\.\.\.\(accountSite && accountOn \? \{ usedSite: accountSite, useAccount: true \} : \{\}\)/.test(opts) && /VideoJobs\.postQueueSpec\(items, link, noSession, v\.accountSite, generation\)/.test(flow) && /PlaylistQueue\.start\(app, granted\)/.test(flow));
     check('queue names: an All video is saved under the entry title, a playlist video under the site title', /e\.optString\("kind"\) == "video"\) e\.optString\("title"\)\.ifEmpty \{ null \} else null/.test(pq) && /addOptions\(info, row, url, folder, (?:batch|tag), named = named, noSite = hidden, account = account\)/.test(pq) && /cleanTitle\(named \?: info\.title\)/.test(read(`${KT}videosites/VideoSiteInfo.kt`)));
     check('queue retry: each entry keeps its kind from the engine to the retry request, so a retried photo stays a photo', /"kind" to \(if \(e\.has\("kind"\)\) e\.optString\("kind"\) else null\)/.test(pq) && /kind\?: 'photo' \| 'video' \| null/.test(read('modules/maglev-engine/src/MaglevEngine.types.ts')) && /url: e\.url, \.\.\.\(e\.kind === 'photo' \|\| e\.kind === 'video' \? \{ kind: e\.kind \} : \{\}\)/.test(read('app/choose-videos.tsx')));
@@ -2775,9 +2797,9 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
 
   const withSize = (src, bytes, exact) => ({ ...src, estBytes: bytes, sizeExact: exact });
   const r1 = (src) => AL.audioLadder([src], 'original')[0];
-  check('rungLabel: kbps, size (exact plain, estimate "~")', AL.rungLabel(r1(withSize(o160, 4300000, true)), 'original', 'variable', 100) === '160 kbps · 4.1 MB' && AL.rungLabel(r1(withSize(o160, 4300000, false)), 'original', 'variable', 100) === '160 kbps · ~4.1 MB');
+  check('rungLabel: kbps, size (exact plain, estimate "~")', AL.rungLabel(r1(withSize(o160, 4300000, true)), 'original', 'variable', 100) === 'Opus · 160 kbps · 4.1 MB' && AL.rungLabel(r1(withSize(o160, 4300000, false)), 'original', 'variable', 100) === 'Opus · 160 kbps · ~4.1 MB');
   check('rungLabel: Best and Smallest only on two or more rungs', AL.rungLabel(yt4[0], 'original', 'variable', 100).includes('160 kbps · Best · ') && AL.rungLabel(yt4[3], 'original', 'variable', 100).includes('50 kbps · Smallest · ') && !/Best|Smallest/.test(AL.rungLabel(yt4[1], 'original', 'variable', 100)) && !/Best|Smallest/.test(AL.rungLabel(one[0], 'original', 'variable', 100)));
-  check('rungLabel: lossless, no bitrate and an unknown size', AL.rungLabel(AL.audioLadder([withSize(SRC('f', 'flac', null), 32505856, true)], 'original')[0], 'original', 'variable', 100) === 'Lossless (FLAC) · 31.0 MB' && AL.rungLabel(AL.audioLadder([withSize(SRC('w', 'wav', null), 1, true)], 'original')[0], 'original', 'variable', 100).startsWith('Lossless (WAV)') && AL.rungLabel(r1(withSize(SRC('a', 'aac', null), 3145728, true)), 'original', 'variable', null) === 'Audio · 3.0 MB' && AL.rungLabel(r1(withSize(o160, null, false)), 'original', 'variable', null) === '160 kbps · —');
+  check('rungLabel: lossless, no bitrate and an unknown size', AL.rungLabel(AL.audioLadder([withSize(SRC('f', 'flac', null), 32505856, true)], 'original')[0], 'original', 'variable', 100) === 'Lossless (FLAC) · 31.0 MB' && AL.rungLabel(AL.audioLadder([withSize(SRC('w', 'wav', null), 1, true)], 'original')[0], 'original', 'variable', 100).startsWith('Lossless (WAV)') && AL.rungLabel(r1(withSize(SRC('a', 'aac', null), 3145728, true)), 'original', 'variable', null) === 'AAC · 3.0 MB' && AL.rungLabel(r1(withSize(o160, null, false)), 'original', 'variable', null) === 'Opus · 160 kbps · —');
   check('rungEstimate: an MP3 is always an estimate: constant bitrate times length, variable at most 190 or the source', JSON.stringify(AL.rungEstimate(r1(o160), 'mp3', '192', 100)) === '{"bytes":2400000,"exact":false}' && AL.rungEstimate(r1(o160), 'mp3', 'variable', 100).bytes === 2000000 && AL.rungEstimate(r1(SRC('h', 'aac', 320)), 'mp3', 'variable', 100).bytes === 2375000 && AL.rungEstimate(r1(o160), 'mp3', '192', null).bytes === null);
   // A rung with no source (the sound taken out of a combined video has no ladder) must size an MP3, never throw.
   const bare = (kbps = null) => ({ kbps, lossless: false, sources: [], best: true, smallest: true });
@@ -2890,6 +2912,13 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
   check('a ranked read with no AAC at all: the original track\'s Opus is found', ids(opusOriginal.audioSources) === 'en-o' && opusOriginal.trackKey === null);
   const noAac = V.buildVideoSiteInfo({ title: 'T', id: 'x', duration: 100, extractor_key: 'Youtube', formats: [fmtA('o', { ext: 'webm', acodec: 'opus', abr: 130 }), fmtA('o2', { ext: 'webm', acodec: 'opus', abr: 60 })] });
   check('opus only, no AAC at all: sources exist, trackKey is null, no Audio only row from the old rule', noAac.audioSources.length === 2 && noAac.trackKey === null && !noAac.options.some((o) => o.audioOnly));
+  const audioModes = DO.modeChoices(noAac.options, 0, 0, noAac.audioSources.length);
+  check('Opus-only pages open in Audio with Opus and MP3 available',
+    DO.activeModeOf('video', audioModes) === 'audio' && DO.modeOptions(audioModes).join() === 'audio' &&
+    AL.formatsOffered(noAac.audioSources).join() === 'best,original,opus,mp3');
+  const grouped = AL.audioLadder([SRC('aac', 'aac', 130), SRC('opus', 'opus', 124)], 'best')[0];
+  check('nearby rates: use the selected source for the codec, rate and MP3 warning',
+    AL.rungLabel(grouped, 'best', 'variable', 60).startsWith('Opus · 124 kbps') && AL.mp3AboveSource(grouped, '128') === 124);
   const surround = V.buildVideoSiteInfo({ title: 'T', id: 'x', duration: 100, extractor_key: 'Youtube', formats: [
     fmtA('st', { ext: 'm4a', acodec: 'mp4a.40.2', abr: 128, audio_channels: 2 }), fmtA('51', { ext: 'm4a', acodec: 'mp4a.40.2', abr: 384, audio_channels: 6 }),
   ] });

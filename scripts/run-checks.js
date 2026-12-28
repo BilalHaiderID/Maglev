@@ -218,6 +218,7 @@ test-page-url-sent|browser,downloads|The page URL is sent with every browser dow
 test-search-header-height|search,ui|The N of M sources button stays one line tall.
 test-selection-contrast|ui|Selected text reaches 4.5:1 in every theme and accent.
 test-video-sites|downloads|Video site detection, quality list, error copy and the parts options shape.
+test-download-audio|downloads|Download options sends the selected AAC rate, MP3 bitrate and Opus file to the engine.
 test-assistant-card|assistant|Proposal card state machine, one assertion per transition.
 test-assistant-plan|assistant|Plan card state machine, one assertion per transition.
 test-assistant-sanitize|assistant|Tool results are sanitised and session handles registered.

@@ -821,7 +821,9 @@ Kotlin only: `subtitleHash(pathOrUri)`, `saveSubtitle(video, fileName, base64, r
 
 ### Audio formats and the sound ladder (#453)
 
-An Audio download lists every sound-only file the site offers for the chosen sound track, not only AAC, and saves it in the format the person picks. Video downloads are unchanged: they keep joining AAC with the Small/Normal tiers.
+Download options shows the source codec and bitrate for each Audio choice. A page with only Opus sources can open directly in Audio. The format picker controls the saved file, so an MP3 output bitrate is separate from the source bitrate.
+
+Video downloads join a picture with AAC. Download options offers each distinct AAC bitrate for the selected language and shows the combined size. The automatic choice stays the highest rate, except at 144p and 240p when the lowest rate saves at least 25%. The Quick card and queue keep those automatic choices.
 
 **Sources.** `buildVideoSiteInfo` (`utils/videoSites.ts`) fills `audioSources` and `VideoSiteInfo.build` (Kotlin) fills `Info.audioSources`, row for row the same: every sound-only plain file of the chosen track whose codec is Opus (`acodec: opus`, in WebM or Ogg), AAC (`mp4a…`/`aac`, or ext `m4a`), MP3, FLAC or WAV (`pcm…` or ext `wav`), with the extension `opus`, `mp3` or `flac` standing in when no codec is given, skipping `-drc` format ids and `has_drm`, stereo preferred when the track has stereo. A file is sound only when the site says so (`vcodec: none`), or when it is a plain file with a sound extension (`mp3`, `m4a`, `aac`, `ogg`, `oga`, `opus`, `flac`, `wav`), no picture codec and no picture size; any other unmarked file is not guessed to be sound. A page whose only file is an MP3, FLAC or WAV gets one Audio only row that saves it as it is. Its bit rate is `abr`, else `tbr`, rounded. A read with no sound-only plain file keeps today's stream rule (the best AAC playlist), and a site with no sound-only file at all keeps today's Audio only taken out of a video, with M4A and MP3 only.
 

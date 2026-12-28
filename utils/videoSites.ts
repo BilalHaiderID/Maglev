@@ -152,13 +152,13 @@ export interface VideoSitePart {
   size: number | null;
 }
 
-/** #352's two sound qualities: Small is the smallest track when it is clearly smaller, Normal the best. */
-export type SoundQuality = 'small' | 'normal';
+/** Keep the two automatic defaults and allow an explicit AAC bitrate in between. */
+export type SoundQuality = 'small' | 'normal' | `kbps-${number}`;
 
 export interface VideoSiteAudioOption {
   tier: SoundQuality;
   id: string;
-  /** "Small · 4 MB", "Normal · 10 MB", or "Small" / "Normal" when the size is unknown. */
+  /** AAC bitrate and file size, when known. */
   label: string;
   abrKbps: number | null;
   estBytes: number | null;
@@ -927,9 +927,9 @@ function sizesTrusted(r: Record<string, unknown>): boolean {
   return page ? isVideoSiteUrl(page) : true;
 }
 
-/** #352's chip label: "Small (4 MB)", or the word alone when the size is unknown. */
-function audioChipLabel(word: string, est: number | null, exact: boolean): string {
-  return est ? `${word} (${sizeLabel(est, exact)})` : word;
+function audioRate(c: Cand): number | null {
+  const rate = num(c.fmt.abr) ?? num(c.fmt.tbr);
+  return rate === null ? null : Math.round(rate);
 }
 
 const rankOf = (c: Cand): number | null =>
@@ -944,24 +944,39 @@ function trackKeyOf(c: Cand): string {
   return isDescriptionTrack(c.fmt) ? `${base}#ad` : base;
 }
 
-/** The two sound qualities of one language: Normal is its best track, Small its smallest when clearly smaller. */
-function tiersOf(pool: Cand[]): { normal: Cand; small: Cand | null } | null {
+/** Offer each distinct AAC rate. Only a clear size saving changes the low-resolution default. */
+function tiersOf(pool: Cand[]): Map<SoundQuality, Cand> {
   // Prefer stereo/mono over multi-channel surround (e.g. YouTube 5.1 formats 256/258, two to three times the
   // stereo size) so low qualities don't carry a surround audio track bigger than a higher muxed quality.
   const stereo = pool.filter((c) => (num(c.fmt.audio_channels) ?? 2) <= 2);
   const use = stereo.length > 0 ? stereo : pool;
   const normal = best(use);
-  if (!normal) return null;
+  const tiers = new Map<SoundQuality, Cand>();
+  if (!normal) return tiers;
   const low = smallest(use);
-  return { normal, small: low && low !== normal && quality(low) <= quality(normal) * 0.75 ? low : null };
+  const small = low && low !== normal && quality(low) <= quality(normal) * 0.75 ? low : null;
+  const highRate = audioRate(normal);
+  const lowRate = small ? audioRate(small) : null;
+  if (small && lowRate !== highRate) tiers.set('small', small);
+  const rates = new Map<number, Cand>();
+  for (const c of use) {
+    const rate = audioRate(c);
+    if (!rate || rate === highRate || rate === lowRate) continue;
+    rates.set(rate, c);
+  }
+  for (const [rate, c] of [...rates].sort(([a], [b]) => a - b)) tiers.set(`kbps-${rate}`, c);
+  tiers.set('normal', normal);
+  return tiers;
 }
 
 function audioOption(tier: SoundQuality, c: Cand): VideoSiteAudioOption {
   const est = sizeOf(c.fmt);
+  const rate = audioRate(c);
+  const label = rate ? `AAC · ${rate} kbps` : 'AAC';
   return {
     tier,
     id: String(c.fmt.format_id ?? `audio-${c.index}`),
-    label: audioChipLabel(tier === 'small' ? 'Small' : 'Normal', est, isExactSize(c.fmt)),
+    label: est ? `${label} (${sizeLabel(est, isExactSize(c.fmt))})` : label,
     abrKbps: num(c.fmt.abr) ?? num(c.fmt.tbr),
     estBytes: est,
     sizeExact: est !== null && isExactSize(c.fmt),
@@ -986,8 +1001,7 @@ function audioCodecOf(f: RawFormat): AudioCodec | null {
 const SOURCE_EXT: Record<AudioCodec, string> = { opus: 'opus', aac: 'm4a', mp3: 'mp3', flac: 'flac', wav: 'wav' };
 
 function audioSource(c: Cand, codec: AudioCodec, duration: number | null): AudioSource {
-  const rate = num(c.fmt.abr) ?? num(c.fmt.tbr);
-  const kbps = rate === null ? null : Math.round(rate);
+  const kbps = audioRate(c);
   const listed = sizeOf(c.fmt);
   return {
     id: String(c.fmt.format_id ?? `audio-${c.index}`),
@@ -1148,7 +1162,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
   const singleEstimate = (fmt: RawFormat): number | null =>
     (isX ? xSizeOf(fmt, rawFormats, duration) : sizeOf(fmt)) ?? sizeOrRate(fmt, duration);
 
-  const savableAudio = all.filter((c) => kindOf(c.fmt) === 'audio' && (c.fmt.ext === 'm4a' || /^mp4a/.test(c.fmt.acodec ?? '')) && !/-drc$/.test(c.fmt.format_id ?? ''));
+  const savableAudio = all.filter((c) => kindOf(c.fmt) === 'audio' && audioCodecOf(c.fmt) === 'aac' && c.fmt.has_drm !== true && (c.fmt.ext === 'm4a' || /^mp4a/.test(c.fmt.acodec ?? '')) && !/-drc$/.test(c.fmt.format_id ?? ''));
   // A video with dubbed tracks lists every language at every bitrate, and the best bitrate can be a dub. yt-dlp ranks
   // the tracks in language_preference (YouTube: original 10, default 5, other dubs -1, audio description -10). The top
   // rank is taken over every audio track, not only the m4a ones we can save, so a dub can't win just because the
@@ -1172,7 +1186,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     return rankOf(a) === rankOf(b);
   };
 
-  // Every savable language, each with its own Small and Normal. Unranked sites give one track.
+  // Every savable language, each with its own AAC rates. Unranked sites give one track.
   const groups = new Map<string, Cand[]>();
   for (const c of savableAudio) {
     const key = ranked ? trackKeyOf(c) : 'default';
@@ -1181,9 +1195,11 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     else groups.set(key, [c]);
   }
   const audioTracks: VideoSiteAudioTrack[] = [];
+  const byTrack = new Map<string, Map<SoundQuality, Cand>>();
   for (const [key, list] of groups) {
     const t = tiersOf(list);
-    if (!t) continue;
+    if (!t.size) continue;
+    byTrack.set(key, t);
     const first = list.reduce((a, b) => (a.index < b.index ? a : b));
     const rank = ranked ? rankOf(first) : null;
     audioTracks.push({
@@ -1193,7 +1209,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
       isOriginal: rank === 10,
       isDescription: isDescriptionTrack(first.fmt),
       position: first.index,
-      tiers: [...(t.small ? [audioOption('small', t.small)] : []), audioOption('normal', t.normal)],
+      tiers: Array.from(t, ([tier, c]) => audioOption(tier, c)),
     });
   }
   // The default: the original (rank 10), else the top-ranked savable track, else the site's first listed track.
@@ -1205,20 +1221,17 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
   }
   const chosen = pick.track ? (audioTracks.find((t) => t.key === pick.track) ?? null) : defaultTrack;
   const selectedLead = chosen ? groups.get(chosen.key)?.[0] : pick.track ? referenceAudio.find((c) => trackKeyOf(c) === pick.track) : originalLead;
-  const chosenCands = chosen ? (groups.get(chosen.key) ?? []) : [];
-  const chosenTiers = tiersOf(chosenCands);
-  const audio = chosenTiers?.normal ?? null;
+  const chosenTiers = chosen ? byTrack.get(chosen.key) : undefined;
+  const audio = chosenTiers?.get('normal') ?? null;
   // People pick 144p or 240p to save data, and there the sound is most of the file: YouTube's 128 kbps track is
   // about twice the size of a 144p picture. Those qualities get the smallest track when it is clearly smaller
   // (YouTube's 48 kbps one). 360p and up keep the normal track, and so does Audio only, which is the row for
   // people who want the sound. A quality picked by hand applies to every row.
-  const smallAudio = chosenTiers?.small ?? audio;
-  const soundFor = (h: number | null): Cand | null => {
-    if (!audio) return null;
-    if (pick.quality === 'small') return smallAudio;
-    if (pick.quality === 'normal') return audio;
-    return h !== null && h <= SMALL_SOUND_MAX_HEIGHT && smallAudio ? smallAudio : audio;
+  const tierFor = (h: number | null): SoundQuality => {
+    if (pick.quality && chosenTiers?.has(pick.quality)) return pick.quality;
+    return h !== null && h <= SMALL_SOUND_MAX_HEIGHT && chosenTiers?.has('small') ? 'small' : 'normal';
   };
+  const soundFor = (h: number | null) => chosenTiers?.get(tierFor(h));
   const videos = all.filter((c) => kindOf(c.fmt) === 'video' && pictureJoins(c.fmt) && shortEdge(c.fmt));
   // An HDR row is an extra choice next to its SDR twin, so one the phone can't decode is left out rather than listed.
   const hdrVideos = all.filter(
@@ -1309,7 +1322,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
         sizeExact: exact,
         video: part(video.fmt),
         audio: part(sound.fmt),
-        sound: chosenTiers?.small && sound === chosenTiers.small ? 'small' : 'normal',
+        sound: tierFor(h),
         ...(plays(video) ? {} : { wontPlay: true }),
       });
     }
@@ -1341,13 +1354,13 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
       sizeExact: exact,
       video: part(video.fmt),
       audio: part(sound.fmt),
-      sound: chosenTiers?.small && sound === chosenTiers.small ? 'small' : 'normal',
+      sound: tierFor(h),
     });
   }
   // Only picture rows are in the list here (the sound rows follow), so this orders just those: tallest first, HDR after its SDR twin.
   options.sort((x, y) => (y.height ?? -1) - (x.height ?? -1) || Number(x.hdr === true) - Number(y.hdr === true));
   if (audio) {
-    const sound = pick.quality === 'small' && smallAudio ? smallAudio : audio;
+    const sound = soundFor(null) ?? audio;
     const est = sizeOf(sound.fmt);
     options.push({
       id: `audio-${sound.fmt.format_id ?? sound.index}`,
@@ -1359,7 +1372,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
       sizeExact: est !== null && isExactSize(sound.fmt),
       video: part(sound.fmt),
       audio: null,
-      sound: chosenTiers?.small && sound === chosenTiers.small ? 'small' : 'normal',
+      sound: tierFor(null),
     });
   } else {
     // Pick Audio only from every extractable AAC-in-MP4 single, independent of per-height winners and MAX_QUALITIES.
@@ -1700,7 +1713,7 @@ export function defaultSoundQuality(option: VideoSiteOption | null | undefined, 
 
 /** The rows with every separate sound file switched to [tier] of the track in use, keeping row ids stable (#352). */
 export function applySoundQuality(info: VideoSiteInfo, tier: SoundQuality): VideoSiteOption[] {
-  const pickedAudio = info.audioOptions.find((a) => a.tier === tier) ?? info.audioOptions[0];
+  const pickedAudio = info.audioOptions.find((a) => a.tier === tier) ?? info.audioOptions.find((a) => a.tier === 'normal');
   if (!pickedAudio) return info.options;
   return info.options.map((o) => {
     if (o.audio !== null) {
@@ -1951,7 +1964,7 @@ export function cleanTitle(title: string): string {
 }
 
 /** The file name without its extension: the cleaned title (else the site and id, else "Video"), then the height when there is one ("Title 1080p"). A sound has none: its height only says which video it came from. */
-export function suggestedBaseName(info: VideoSiteInfo, option: VideoSiteOption): string {
+export function suggestedBaseName(info: VideoSiteInfo, option: Pick<VideoSiteOption, 'height' | 'audioOnly' | 'hdr'>): string {
   const site = cleanTitle(info.site);
   const fallback = cleanTitle(site && info.id ? `${site} ${info.id}` : site || info.id) || 'Video';
   const title = cleanTitle(info.title);

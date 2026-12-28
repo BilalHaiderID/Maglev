@@ -2831,7 +2831,7 @@ export const audioCopy = {
   lyricsSent: 'If the site has none or is slow, looks them up online by title, artist, album and length. Not for private videos.',
   mp3Rates: { variable: 'Variable', '320': '320 kbps', '256': '256 kbps', '192': '192 kbps', '128': '128 kbps', '96': '96 kbps' },
   /** Download options: the section titles above the ladder, the format chips and the MP3 chips. */
-  soundQuality: 'Sound quality',
+  sourceQuality: 'Source audio',
   format: 'Format',
   mp3Bitrate: 'MP3 bitrate',
   /** The lead of a Transfers row while the sound is being converted. */
