@@ -48,7 +48,7 @@ import {
 import { coverPath, dropCover, fetchCover } from '../utils/audioCover';
 import {
   READ_WITH_ACCOUNT, applySoundQuality, baseNameProblem, buildVideoSiteInfo, defaultSoundQuality, defaultVideoOption, defaultSubtitlePicks, engineHeaders, errorEndsHere,
-  languageName, optionSoundIdentity, partsOption, phoneTrackKey, soundAfterLanguageChange, soundLanguageLabel, soundLanguageName, soundLanguageTag, suggestedBaseName,
+  languageName, optionSoundIdentity, partsOption, phoneTrackKey, soundAfterLanguageChange, soundChoice, soundLanguageLabel, soundLanguageName, soundLanguageTag, suggestedBaseName,
   linkKind, offersOtherApps, videoSiteErrorAction, videoSiteErrorMessage, isMusicLink, isPostLink, siteDisplayName, photoBaseName, photoPage, postLink, videoTagsOf, type SoundQuality, type VideoSiteErrorDetails,
   type VideoSiteOption, type VideoSitePhoto,
 } from '../utils/videoSites';
@@ -256,7 +256,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   const support = usePlaybackSupport();
   const info = useMemo(() => (raw ? buildVideoSiteInfo(raw, { track: trackKey }, support) : null), [raw, trackKey, support]);
   const spotlight = spotlightPage(url, info);
-  const selectedTier = info?.audioOptions.some((a) => a.tier === tier) ? tier : null;
+  const selectedTier = info?.audioOptions.find((a) => soundChoice(a) === tier)?.tier ?? null;
   const displayed = useMemo(() => (info ? (selectedTier ? applySoundQuality(info, selectedTier) : info.options) : []), [info, selectedTier]);
   const photos: VideoSitePhoto[] = info?.photos ?? [];
   const videoItems = info?.videoItems ?? [];
@@ -628,7 +628,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     haptic('select');
     const next = info?.audioTracks.find((t) => t.key === key) ?? null;
     setTrackKey(key);
-    setTier(soundAfterLanguageChange(next, activeTier));
+    if (tier) setTier(soundAfterLanguageChange(next, tier));
     setLangOpen(false);
   };
 
@@ -717,7 +717,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     setQueuedAdd(queued);
     if (!answerIsFresh(readAt, Date.now()) || refreshingRef.current) {
       // Keep the track the person saw at the tap, even if the refresh already started behind the form.
-      requestedTrack.current = itemMode ? null : optionSoundIdentity(picked, qualityPick);
+      requestedTrack.current = itemMode ? null : optionSoundIdentity(picked, qualityPick, activeMode === 'video' && selectedTier ? tier : null);
       queuedAfterReadRef.current = queued;
       startAfterReadRef.current = true;
       setStartAfterRead(true);
@@ -726,6 +726,13 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     }
     startAfterReadRef.current = false;
     setStartAfterRead(false);
+    // A quiet read can finish before the tap, leaving the automatic rate in place of the one picked.
+    if (activeMode === 'video' && tier && !selectedTier) {
+      setTier(null);
+      setAddStopped(false);
+      setAddError(`${C.qualityChanged} Tap Download or Add to queue again to confirm.`);
+      return;
+    }
     addingRef.current = true;
     let closing = false;
     try {
@@ -845,14 +852,16 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     // A sound with a name must keep it. One the site never named goes on while the same kind and quality are picked; a name
     // that came or went is a change the person hasn't seen.
     const asked = requestedTrack.current;
-    const sound = itemMode ? null : optionSoundIdentity(picked, qualityPick);
-    if (!itemMode && (!sound || asked?.key !== sound.key)) {
+    const sound = itemMode ? null : optionSoundIdentity(picked, qualityPick, activeMode === 'video' && selectedTier ? tier : null);
+    const rateChanged = asked?.key === sound?.key && asked?.rate !== sound?.rate;
+    if (!itemMode && (!sound || asked?.key !== sound.key || rateChanged)) {
       startAfterReadRef.current = false;
       setStartAfterRead(false);
       setAddStopped(false);
-      const notice = sound?.label
-        ? `The sound track is now ${sound.label}.`
-        : sound && asked && !asked.label ? C.qualityChanged : "We couldn't confirm the sound track.";
+      if (asked?.rate && !sound?.rate) setTier(null);
+      const notice = rateChanged || (sound && asked && !sound.label && !asked.label)
+        ? C.qualityChanged
+        : sound?.label ? `The sound track is now ${sound.label}.` : "We couldn't confirm the sound track.";
       setAddError(`${notice} Tap Download or Add to queue again to confirm.`);
       return;
     }
@@ -1171,6 +1180,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
   const showSoundLanguage = info.audioTracks.length > 1;
   const audioMode = activeMode === 'audio';
   // Only AAC can be joined to the video. Audio-only downloads have their own format picker.
+  const activeAudio = info.audioOptions.find((a) => a.tier === activeTier);
   const showSoundQuality = !audioMode && info.audioOptions.length > 0 && picked.audio !== null;
   const mp3Mode = audioMode && audioFormat === 'mp3';
   const outExtShown = audioMode ? (audioSave ? audioSave.ext : mp3Mode ? 'mp3' : picked.ext) : picked.ext;
@@ -1188,7 +1198,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
     mode: activeMode,
     picked: shownPicked,
     soundLanguage: showSoundLanguage && track ? soundLanguageName(track) : null,
-    videoAudioKbps: showSoundQuality ? info.audioOptions.find((a) => a.tier === activeTier)?.abrKbps : null,
+    videoAudioKbps: showSoundQuality ? activeAudio?.abrKbps : null,
     audio: audioMode ? { format: shownFormat, rate: audioRate, container: shownFormat === 'original' ? containerName(outExtShown) : null } : undefined,
     subtitleCount: subsOn && info.subtitles.length > 0 ? subLangs.length : 0,
   });
@@ -1277,8 +1287,8 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
           <ChipGroup
             label={C.soundQuality}
             caption={C.audioChoices(formats.includes('opus'))}
-            options={info.audioOptions.map((a) => ({ value: a.tier, label: a.label }))}
-            value={activeTier}
+            options={info.audioOptions.map((a) => ({ value: soundChoice(a), label: a.label }))}
+            value={activeAudio ? soundChoice(activeAudio) : null}
             onChange={(next) => {
               haptic('select');
               setTier(next);

@@ -152,7 +152,7 @@ export interface VideoSitePart {
   size: number | null;
 }
 
-/** Keep the two automatic defaults and allow an explicit AAC bitrate in between. */
+/** Automatic choices follow the picture height. An explicit choice follows the displayed AAC bitrate. */
 export type SoundQuality = 'small' | 'normal' | `kbps-${number}`;
 
 export interface VideoSiteAudioOption {
@@ -165,6 +165,11 @@ export interface VideoSiteAudioOption {
   /** True when `estBytes` is the file's real length, false when it is an estimate. */
   sizeExact: boolean;
   part: VideoSitePart;
+}
+
+/** The highest and lowest rates can change places on a new read. Match what the chip showed. */
+export function soundChoice(option: VideoSiteAudioOption): SoundQuality {
+  return option.abrKbps === null ? option.tier : `kbps-${Math.round(option.abrKbps)}`;
 }
 
 /**
@@ -812,19 +817,23 @@ function soundIdentity(f: RawFormat): VideoSitePart['soundIdentity'] {
 }
 
 /**
- * What a row's sound has to match after a read again. A renewed URL or different bitrate is fine. A different sound or a
+ * What a row's sound has to match after a read again. A renewed URL or different automatic bitrate is fine. A different sound or a
  * switch between Audio and Video needs review. A site that names no language has nothing more to compare, so the key is then
  * the kind of row and its quality [pick], with a null label: nothing the person saw has changed while both stay the same.
  * Null when the row's address holds several languages and the row doesn't say which.
  */
-export function optionSoundIdentity(option: VideoSiteOption | null, pick: string): { key: string; label: string | null } | null {
+export function optionSoundIdentity(
+  option: VideoSiteOption | null, pick: string, choice: SoundQuality | null = null,
+): { key: string; label: string | null; rate: SoundQuality | null } | null {
   if (!option) return null;
   const sound = (option.audio ?? option.video).soundIdentity;
+  const rate = option.audio ? choice : null;
   if (!sound) {
     if (option.video.sharedStreamSoundConflict || option.audio?.sharedStreamSoundConflict) return null;
-    return { key: JSON.stringify([option.audioOnly, null, pick]), label: null };
+    return { key: JSON.stringify([option.audioOnly, null, pick]), label: null, rate };
   }
   return {
+    rate,
     key: JSON.stringify([option.audioOnly, sound.language, sound.rank, sound.isDescription]),
     label: soundLabel(languageName(sound.language), sound.isDescription, sound.rank === 10),
   };
@@ -1736,9 +1745,11 @@ export function applySoundQuality(info: VideoSiteInfo, tier: SoundQuality): Vide
  * nearest one, Normal before Small.
  */
 export function soundAfterLanguageChange(track: VideoSiteAudioTrack | null | undefined, current: SoundQuality): SoundQuality {
-  const has = (q: SoundQuality) => track?.tiers.some((t) => t.tier === q) ?? false;
-  if (has(current)) return current;
-  return has('normal') ? 'normal' : 'small';
+  const match = track?.tiers.find((t) => soundChoice(t) === current || t.tier === current);
+  if (match) return current;
+  const normal = track?.tiers.find((t) => t.tier === 'normal');
+  if (!normal) return 'small';
+  return current.startsWith('kbps-') ? soundChoice(normal) : 'normal';
 }
 
 /**

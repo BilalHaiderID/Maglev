@@ -45,6 +45,11 @@ async function pick(formats, select) {
 (async () => {
   const [, joined] = await pick(mixed, async (app, press) => {
     assert.match(app.text, /AAC 128 kbps/);
+    await press('AAC · 48');
+    assert.equal(app.find('Chip', p => p.label.startsWith('AAC · 48')).selected, true);
+    assert.match(app.text, /AAC 48 kbps/);
+    await press('AAC · 128');
+    assert.match(app.text, /AAC 128 kbps/);
     await press('AAC · 96');
     assert.match(app.text, /AAC 96 kbps/);
   });
