@@ -471,6 +471,7 @@ pub struct TrackPlan {
 /// A stream ready to download: what to fetch, in which files.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolved {
+    tagged_aac_audio_only: bool,
     pub tracks: Vec<TrackPlan>,
     /// Only the selected audio rendition can supply this, never a video or a display name.
     pub audio_language: Option<String>,
@@ -479,7 +480,25 @@ pub struct Resolved {
     pub height: Option<u32>,
 }
 
+fn tagged_aac(codecs: Option<&str>, language: Option<&str>, audio_only: bool) -> bool {
+    let valid_language = language.is_some_and(|tag| {
+        if tag.len() > 255 { return false; }
+        let mut parts = tag.split(['-', '_']);
+        let primary = parts.next().unwrap_or("");
+        (2..=3).contains(&primary.len())
+            && primary.bytes().all(|b| b.is_ascii_alphabetic())
+            && !["und", "zxx", "mul", "mis"].iter().any(|s| primary.eq_ignore_ascii_case(s))
+            && parts.all(|part| (2..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+    });
+    audio_only && valid_language && codecs.is_some_and(|c| c.trim().eq_ignore_ascii_case("mp4a.40.2"))
+}
+
 impl Resolved {
+    /// A single track explicitly identified as AAC sound with a language tag.
+    pub fn is_tagged_aac_audio_only(&self) -> bool {
+        self.tagged_aac_audio_only && self.tracks.len() == 1
+    }
+
     /// Separate video and audio parts that Kotlin joins.
     pub fn mux_needed(&self) -> bool {
         self.tracks.len() > 1
@@ -544,6 +563,7 @@ pub fn parts_resolved(video_url: &str, parts: &PartsSpec) -> Resolved {
         _ => None,
     };
     Resolved {
+        tagged_aac_audio_only: false,
         audio_language: None,
         tracks: vec![
             TrackPlan { role: TrackRole::Video, items: part_items(video_url, parts.video.size), fmp4: true },
@@ -722,13 +742,18 @@ pub async fn resolve_for_mode(ctx: &fetch::ReqCtx, url: &str, spec: &StreamSpec,
                     }
                     None => tracks.push(track_of(TrackRole::Main, &video)),
                 }
-                Ok(Resolved { tracks, audio_language: sel.audio_language, duration_sec: video.duration_sec, est_bytes: est, height: sel.height })
+                let no_video_dimensions = m.variants.iter().filter(|v| v.uri == sel.video_uri)
+                    .all(|v| v.width.is_none() && v.height.is_none());
+                let tagged = tagged_aac(sel.codecs.as_deref(), sel.audio_language.as_deref(),
+                    sel.audio_uri.is_none() && no_video_dimensions);
+                Ok(Resolved { tagged_aac_audio_only: tagged, tracks, audio_language: sel.audio_language, duration_sec: video.duration_sec, est_bytes: est, height: sel.height })
             }
             hls::Doc::Media(p) => {
                 if !plan::matches_hls_media(&final_url, spec) {
                     return Err(StreamError::Unsupported.into());
                 }
                 Ok(Resolved {
+                    tagged_aac_audio_only: false,
                     audio_language: None,
                     tracks: vec![track_of(TrackRole::Main, &p)],
                     duration_sec: p.duration_sec,
@@ -759,7 +784,9 @@ pub async fn resolve_for_mode(ctx: &fetch::ReqCtx, url: &str, spec: &StreamSpec,
             }
             // In an audio-only MPD the first selected representation is itself the sound track.
             let audio_language = audio.or(d.video.is_empty().then_some(video)).and_then(|a| a.lang.clone());
-            Ok(Resolved { tracks, audio_language, duration_sec: d.duration_sec, est_bytes: est, height: video.height })
+            let tagged = tagged_aac(video.codecs.as_deref(), audio_language.as_deref(),
+                d.video.is_empty() && audio.is_none() && video.width.is_none() && video.height.is_none());
+            Ok(Resolved { tagged_aac_audio_only: tagged, tracks, audio_language, duration_sec: d.duration_sec, est_bytes: est, height: video.height })
         }
     }
 }
@@ -1208,7 +1235,7 @@ mod tests {
     fn extension_follows_the_tracks() {
         let seg = Segment::plain("https://a.test/a".into());
         let t = |role, fmp4| TrackPlan { role, items: vec![seg.clone()], fmp4 };
-        let one_ts = Resolved { audio_language: None, tracks: vec![t(TrackRole::Main, false)], duration_sec: 1.0, est_bytes: None, height: None };
+        let one_ts = Resolved { tagged_aac_audio_only: false, audio_language: None, tracks: vec![t(TrackRole::Main, false)], duration_sec: 1.0, est_bytes: None, height: None };
         assert_eq!(one_ts.extension(), "ts");
         assert!(!one_ts.mux_needed());
         let one_mp4 = Resolved { tracks: vec![t(TrackRole::Main, true)], ..one_ts.clone() };
@@ -1220,8 +1247,26 @@ mod tests {
     }
 
     #[test]
+    fn tagged_aac_requires_one_explicit_audio_codec_and_language() {
+        assert!(tagged_aac(Some("mp4a.40.2"), Some("es"), true));
+        assert!(!tagged_aac(None, Some("es"), true));
+        assert!(!tagged_aac(Some("mp4a.40.2"), None, true));
+        assert!(!tagged_aac(Some("mp4a.40.2"), Some(" "), true));
+        for invalid in ["und", "UND-US", "zxx", "mul", "mis", "e", "123", "english", "en-", "en--US", "en__US", "en-a", "en-123456789", " en"] {
+            assert!(!tagged_aac(Some("mp4a.40.2"), Some(invalid), true), "{invalid}");
+        }
+        assert!(!tagged_aac(Some("mp4a.40.2"), Some(&format!("en-{}", "abc-".repeat(64))), true));
+        assert!(tagged_aac(Some("mp4a.40.2"), Some("fr-CA"), true));
+        assert!(tagged_aac(Some("mp4a.40.2"), Some("zh_Hant_TW"), true));
+        assert!(!tagged_aac(Some("mp4a.40.2,avc1.4d401e"), Some("es"), true));
+        assert!(!tagged_aac(Some("opus"), Some("es"), true));
+        assert!(!tagged_aac(Some("mp4a.40.2"), Some("es"), false));
+    }
+
+    #[test]
     fn only_a_single_ts_track_of_an_hls_stream_is_rewrapped() {
         let main = Resolved {
+            tagged_aac_audio_only: false,
             audio_language: None,
             tracks: vec![TrackPlan { role: TrackRole::Main, items: vec![Segment::plain("https://a.test/a.ts".into())], fmp4: false }],
             duration_sec: 1.0,
@@ -1248,6 +1293,7 @@ mod tests {
         let seg = Segment::plain("https://a.test/a".into());
         let t = |role, fmp4| TrackPlan { role, items: vec![seg.clone(), seg.clone()], fmp4 };
         let split = Resolved {
+            tagged_aac_audio_only: false,
             audio_language: Some("fr".into()),
             tracks: vec![t(TrackRole::Video, true), t(TrackRole::Audio, true)],
             duration_sec: 9.0,
@@ -1261,11 +1307,11 @@ mod tests {
         assert!(!a.mux_needed());
         assert_eq!((a.height, a.est_bytes), (None, None));
         // One track stays whole (muxed sound, or an audio-only playlist), minus the picture height.
-        let one = Resolved { audio_language: None, tracks: vec![t(TrackRole::Main, false)], duration_sec: 9.0, est_bytes: Some(500), height: Some(480) };
+        let one = Resolved { tagged_aac_audio_only: false, audio_language: None, tracks: vec![t(TrackRole::Main, false)], duration_sec: 9.0, est_bytes: Some(500), height: Some(480) };
         let b = one.audio_only();
         assert_eq!((b.tracks.len(), b.est_bytes, b.height), (1, Some(500), None));
         // Two tracks with no sound track are left alone: Kotlin then reports a video with no sound.
-        let silent = Resolved { audio_language: None, tracks: vec![t(TrackRole::Video, true), t(TrackRole::Video, true)], duration_sec: 1.0, est_bytes: None, height: None };
+        let silent = Resolved { tagged_aac_audio_only: false, audio_language: None, tracks: vec![t(TrackRole::Video, true), t(TrackRole::Video, true)], duration_sec: 1.0, est_bytes: None, height: None };
         assert_eq!(silent.audio_only().tracks.len(), 2);
     }
 

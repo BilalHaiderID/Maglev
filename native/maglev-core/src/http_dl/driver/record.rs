@@ -152,6 +152,9 @@ pub struct DlRecord {
     pub ts_fallback: Option<String>,
     /// Download a single video file, then extract its audio track into `<name>` during `Verifying`.
     pub extract_audio: bool,
+    /// An audio-only stream that needs the extraction step to save its language. Distinguishes it from an explicit audio request.
+    #[serde(default)]
+    pub auto_extract_audio: bool,
     /// Set when the extracted sound is converted (MP3). `None` keeps the site's sound as it is.
     pub audio_convert: Option<AudioConvert>,
     /// How far the conversion has come, in thousandths. Not saved: a restart starts the conversion over. `None` = unknown.
@@ -321,6 +324,7 @@ impl Default for DlRecord {
             remux_to_mp4: false,
             ts_fallback: None,
             extract_audio: false,
+            auto_extract_audio: false,
             audio_convert: None,
             mux_progress: None,
             allowed_anyway: false,
