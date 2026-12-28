@@ -2501,6 +2501,7 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
         if (data == """{"gone":true}""") {
             withdrawDeclarations(reply)
             sniffers.remove(reply)
+            inspections.remove(reply)
             playing.gone(reply)
             schedulePlaying()
             return

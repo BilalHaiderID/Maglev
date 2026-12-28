@@ -304,7 +304,7 @@ async function main() {
         if (ready) { sent.shift(); bind('A'); }
         const feed = (names) => observer(({ getEntries: () => names.map(name => ({ name, initiatorType: 'fetch' })) }));
         return { win, sent, timers, bind, ready, buffering,
-          blob: () => events.play({ target: { tagName: 'VIDEO', src: 'blob:local' } }), fire: key => events[key]?.({ isTrusted: true, persisted: true }),
+          blob: (tagName = 'VIDEO') => events.play({ target: { tagName, src: 'blob:local' } }), fire: key => events[key]?.({ isTrusted: true, persisted: true }),
           capture: () => observer, started: () => started, peak: () => peak, feed };
       };
       // Modern resource timing can be present and still describe a playlist as CSS or plain text.
@@ -746,6 +746,8 @@ async function main() {
         player.feed([same]);
         await sleep(0);
         check(world + ' cached document can bind again', player.sent.at(-1)?.n === 'A2');
+        player.blob('AUDIO');
+        check(world + ' audio blob triggers inspection after rebind', player.sent.at(-1)?.t === 'b' && player.sent.at(-1).n === 'A2');
       }
       const queued = await run(() => '', true);
       queued.feed(Array.from({ length: 8 }, (_, i) => 'https://cdn.test/pending/' + i));
