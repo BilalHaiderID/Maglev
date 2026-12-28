@@ -1027,6 +1027,23 @@ function hidden(r, elements, turns = 6) {
   return log;
 }
 
+check('repeated feed rows need no empty batch, and new leaf and nested names still reach the hider', () => {
+  let scans = 0;
+  const el = (name, children = []) => ({
+    nodeType: 1, classList: [name], childElementCount: children.length,
+    querySelectorAll() { scans++; return children; },
+  });
+  const log = hidden({ generichide: false }, [el('card'), el('image')]);
+  const add = (...addedNodes) => log.observers[0]([{ type: 'childList', addedNodes }]);
+  for (let i = 0; i < 20; i++) add(el('card', [el('image')]), el('image'));
+  assert.strictEqual(scans, 20, 'only the containers have descendants to search');
+  assert.strictEqual(log.timers.length, 0);
+  add(el('card', [el('sponsor')]), el('banner'));
+  assert.strictEqual(log.timers.length, 1);
+  log.timers.shift()();
+  assert.deepStrictEqual(log.asked.map(q => q.classes), [['card', 'image'], ['sponsor', 'banner']]);
+});
+
 check('the hider leaves out a name no list has, so that it cannot push a whole question over its cap', () => {
   const el = (id, ...names) => ({ nodeType: 1, id, classList: names });
   const log = hidden({ generichide: false }, [el('x'.repeat(70000), 'ad', 'y'.repeat(70000)), el('banner', 'z'.repeat(129))]);

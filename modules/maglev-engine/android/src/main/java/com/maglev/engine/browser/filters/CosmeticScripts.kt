@@ -45,7 +45,7 @@ object CosmeticScripts {
     }
     function scan(root) {
       note(root);
-      if (root.querySelectorAll) {
+      if (root.childElementCount !== 0 && root.querySelectorAll) {
         var all = root.querySelectorAll('[class],[id]');
         for (var i = 0; i < all.length; i++) note(all[i]);
       }
@@ -62,7 +62,8 @@ object CosmeticScripts {
       }
       if (newC.length || newI.length) later();
     }
-    function later() { if (!gTimer) gTimer = setTimeout(flush, 300); }
+    // Feed updates often reuse only names already checked. No batch means no wakeup.
+    function later() { if (!gTimer && (newC.length || newI.length)) gTimer = setTimeout(flush, 300); }
     // The frames in a page share an allowance, so one that asks late can find it used up. Its names go back in line, and it
     // asks nothing at all until the ten seconds the allowance is for are over. Every name gets its turn that way, and a
     // page that makes names without end is refused once in that time, not at every pass.
