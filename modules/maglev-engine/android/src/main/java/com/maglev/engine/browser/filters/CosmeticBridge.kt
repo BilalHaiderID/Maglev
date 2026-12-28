@@ -14,6 +14,7 @@ import androidx.webkit.WebViewFeature
 import com.maglev.engine.browser.LocalHost
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
@@ -63,7 +64,7 @@ class CosmeticBridge(
     private val worldIdCalls = Window(MAX_ID_CALLS, WINDOW_MS)
     private val topIdCalls = Window(MAX_ID_CALLS, WINDOW_MS)
     private val caches = ReplyCaches()
-    @Volatile private var worldSession: Any? = null
+    @Volatile private var worldSession: WorldExceptions? = null
 
     /**
      * Registers the start script, the JavaScript interface and, where the WebView has isolated worlds, the world and its
@@ -80,7 +81,7 @@ class CosmeticBridge(
             start = WebViewCompat.addDocumentStartJavaScript(webView, CosmeticScripts.start(withHider = !world, once = false), rules)
             if (world) {
                 val w = WebViewCompat.getExecutionWorld(webView, CosmeticScripts.WORLD_NAME)
-                val session = Any()
+                val session = WorldExceptions()
                 worldSession = session
                 WebViewCompat.addWebMessageListener(webView, CosmeticScripts.WORLD_OBJECT, rules, w) { _, m, _, main, r ->
                     onWorldMessage(session, m, main, r)
@@ -106,7 +107,10 @@ class CosmeticBridge(
     }
 
     /** Forgets every address private pages asked for. Call when a private page or its WebView goes. */
-    fun dropPrivate() = caches.dropPrivate()
+    fun dropPrivate() {
+        worldSession?.clear()
+        caches.dropPrivate()
+    }
 
     /**
      * The CSS selectors, procedural filters and generic-hide state for [url]. `{}` when nothing applies, [CHECKS_ONLY] when
@@ -233,7 +237,8 @@ class CosmeticBridge(
      */
     internal fun answerIds(classes: String?, ids: String?, exceptions: String?, fromWorld: Boolean, top: Boolean = false): String {
         if (classes == null || ids == null || exceptions == null) return EMPTY
-        if (classes.length > MAX_ARG_CHARS || ids.length > MAX_ARG_CHARS || exceptions.length > MAX_ARG_CHARS) return EMPTY
+        val exceptionCap = if (fromWorld) MAX_REPLY_CHARS else MAX_ARG_CHARS
+        if (classes.length > MAX_ARG_CHARS || ids.length > MAX_ARG_CHARS || exceptions.length > exceptionCap) return EMPTY
         val calls = if (!fromWorld) idCalls else if (top) topIdCalls else worldIdCalls
         if (!calls.take()) return ASK_AGAIN
         // The hider only exists on a page that got a non-empty answer, but a page can call this directly.
@@ -252,26 +257,29 @@ class CosmeticBridge(
         return JSONObject().put("selectors", out).toString()
     }
 
-    /** The isolated world's questions: `{t:"init", url, borrowed}` and `{t:"ids", n, classes, ids, exceptions, frame}`. */
+    /** Isolated ID questions carry the init reply's exception key and resend the array only if it is missing. */
     private fun onWorldMessage(
-        session: Any,
+        session: WorldExceptions,
         message: WebMessageCompat,
         isMainFrame: Boolean,
         reply: JavaScriptReplyProxy,
     ) {
         if (worldSession !== session) return
         val data = message.data ?: return
-        if (data.length > MAX_ARG_CHARS * 3) return
+        if (data.length > MAX_ARG_CHARS * 2 + MAX_REPLY_CHARS + 1024) return
         val m = try { JSONObject(data) } catch (_: Exception) { return }
         val type = m.optString("t")
         if (type != "init" && type != "ids") return
         val top = isMainFrame && if (type == "init") !m.optBoolean("borrowed") else !m.optBoolean("frame")
         val worker = if (top) topWorldWorker else frameWorldWorker
+        val generation = session.generation
         try {
             worker.execute {
-                if (worldSession !== session) return@execute
-                val answer = answerWorldMessage(m, isMainFrame)
-                mainHandler.post { if (worldSession === session) reply.postMessage(answer) }
+                if (worldSession !== session || session.generation != generation) return@execute
+                val answer = answerWorldMessage(session, generation, m, isMainFrame)
+                mainHandler.post {
+                    if (worldSession === session && session.generation == generation) reply.postMessage(answer)
+                }
             }
         } catch (_: RejectedExecutionException) {
             val again = JSONObject(ASK_AGAIN).put("t", type)
@@ -280,18 +288,27 @@ class CosmeticBridge(
         }
     }
 
-    private fun answerWorldMessage(m: JSONObject, isMainFrame: Boolean): String =
+    private fun answerWorldMessage(session: WorldExceptions, generation: Long, m: JSONObject, isMainFrame: Boolean): String =
         when (m.optString("t")) {
             "init" -> {
                 // isMainFrame comes from the WebView, not from the page.
                 val a = answerUrl(m.optString("url"), isMainFrame, LookupBucket.WORLD)
-                worldReply(a, startScriptActive, m.optBoolean("borrowed")).toString()
+                val answer = worldReply(a, startScriptActive, m.optBoolean("borrowed"))
+                if (!answer.optBoolean("generichide", true)) {
+                    val exceptions = answer.optJSONArray("exceptions")?.toString() ?: "[]"
+                    answer.put("exceptionKey", session.remember(generation, exceptions))
+                }
+                answer.toString()
             }
             "ids" -> {
                 // frame: the page's script asks for a blank frame in it, so it counts with the frames.
-                val a = JSONObject(
-                    answerIds(m.optJSONArray("classes")?.toString(), m.optJSONArray("ids")?.toString(), m.optJSONArray("exceptions")?.toString(), fromWorld = true, top = isMainFrame && !m.optBoolean("frame")),
+                val key = m.optString("exceptionKey")
+                val inline = m.optJSONArray("exceptions")?.toString()
+                val exceptions = if (key.isEmpty() || session.belongs(generation, key)) session.find(generation, key) ?: inline else null
+                val a = if (exceptions == null) JSONObject().put("missingExceptions", true) else JSONObject(
+                    answerIds(m.optJSONArray("classes")?.toString(), m.optJSONArray("ids")?.toString(), exceptions, fromWorld = true, top = isMainFrame && !m.optBoolean("frame")),
                 )
+                if (inline != null && key.isNotEmpty()) session.restore(generation, key, inline)
                 a.put("t", "ids").put("n", m.optInt("n")).toString()
             }
             else -> EMPTY
@@ -701,4 +718,38 @@ internal class CosmeticCache(
 
     @Synchronized
     fun chars(): Long = totalChars
+}
+
+/** Exact selector lists for isolated hiders of one WebView. The page cannot read or supply these keys. */
+internal class WorldExceptions {
+    private val entries = LinkedHashMap<String, String>(16, 0.75f, true)
+
+    @Volatile var generation = 0L
+        private set
+
+    @Synchronized
+    fun clear() {
+        generation++
+        entries.clear()
+    }
+
+    @Synchronized
+    fun remember(expected: Long, exceptions: String): String {
+        val key = "$expected:${UUID.randomUUID()}"
+        restore(expected, key, exceptions)
+        return key
+    }
+
+    @Synchronized
+    fun find(expected: Long, key: String): String? = if (generation == expected) entries[key] else null
+
+    fun belongs(expected: Long, key: String): Boolean = generation == expected && key.startsWith("$expected:")
+
+    @Synchronized
+    fun restore(expected: Long, key: String, exceptions: String) {
+        if (!belongs(expected, key) || exceptions.length > CosmeticBridge.MAX_REPLY_CHARS) return
+        if (entries[key] != null) return
+        entries[key] = exceptions
+        if (entries.size > 8) entries.remove(entries.keys.first())
+    }
 }

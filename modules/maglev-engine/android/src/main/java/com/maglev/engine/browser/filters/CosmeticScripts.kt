@@ -31,7 +31,7 @@ object CosmeticScripts {
   var ownDocument = document;
   function Hider(host, r, blankFrame) {
     var document = blankFrame || ownDocument;
-    var exceptions = r.exceptions || [];
+    var exceptions = r.exceptions || [], exceptionKey = r.exceptionKey || 0;
     var seenC = {}, seenI = {}, newC = [], newI = [], gTimer = 0;
     // The longest name in the lists is half as long. A page could use one to push a whole batch over the cap on a question.
     var BATCH = 400, NAME = 128;
@@ -55,7 +55,9 @@ object CosmeticScripts {
       resting = false;
       var c = newC.splice(0, BATCH), n = newI.splice(0, BATCH);
       if (c.length || n.length) {
-        host.ask('ids', { classes: c, ids: n, exceptions: exceptions }, function (sel) {
+        var question = { classes: c, ids: n, exceptions: exceptions };
+        if (exceptionKey) question.exceptionKey = exceptionKey;
+        host.ask('ids', question, function (sel) {
           if (!sel) askLater(c, n);
           else if (sel.length) host.hide(sel);
         });
@@ -199,7 +201,11 @@ object CosmeticScripts {
       var act = f.action;
       for (var i = 0; i < els.length; i++) {
         var e = els[i];
-        if (!act) e.style.setProperty('display', 'none', 'important');
+        if (!act) {
+          if (e.style.getPropertyValue('display') !== 'none' || e.style.getPropertyPriority('display') !== 'important') {
+            e.style.setProperty('display', 'none', 'important');
+          }
+        }
         else if (act.type === 'remove') e.remove();
         else if (act.type === 'style') applyStyle(e, act.arg);
         else if (act.type === 'remove-attr') e.removeAttribute(act.arg);
@@ -458,8 +464,10 @@ object CosmeticScripts {
         new MutationObserver(function (list) {
           for (var i = 0; i < list.length; i++) {
             var m = list[i];
-            if (m.type === 'attributes') sweepFrames(m.target);
-            else for (var j = 0; j < m.addedNodes.length; j++) sweepFrames(m.addedNodes[j]);
+            if (m.type === 'attributes') {
+              var target = m.target;
+              if (target.localName === 'iframe' || target.localName === 'frame') collapseFrame(target);
+            } else for (var j = 0; j < m.addedNodes.length; j++) sweepFrames(m.addedNodes[j]);
           }
         }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
         // Frames parsed before this script's observer existed are checked once now.
@@ -699,8 +707,19 @@ object CosmeticScripts {
     var page = frameAddress(), borrowed = page !== location.href, waits = [1000, 4000, 11000];
     function init() { h.postMessage(JSON.stringify({ t: 'init', url: page, borrowed: borrowed })); }
     var askIds = function (kind, payload, cb) {
-      var n = ++seq; waiting[n] = cb;
+      var n = ++seq;
       payload.t = 'ids'; payload.n = n;
+      var exceptions = payload.exceptions;
+      if (payload.exceptionKey) delete payload.exceptions;
+      waiting[n] = function receive(m) {
+        if (m.missingExceptions && payload.exceptionKey && !payload.exceptions) {
+          payload.exceptions = exceptions;
+          waiting[n] = receive;
+          h.postMessage(JSON.stringify(payload));
+          return;
+        }
+        cb(m.again ? null : m.selectors || []);
+      };
       h.postMessage(JSON.stringify(payload));
     };
     // WebView takes this script's questions for the page's own, so those for a blank frame say what they are.
@@ -732,7 +751,7 @@ object CosmeticScripts {
         // Last, and on its own: whatever a page does to these, its ads are hidden.
         if (m.script_calls) { try { runIsolatedCalls(m.script_calls); } catch (e) {} }
       } else if (m.t === 'ids' && waiting[m.n]) {
-        var cb = waiting[m.n]; delete waiting[m.n]; cb(m.again ? null : m.selectors || []);
+        var cb = waiting[m.n]; delete waiting[m.n]; cb(m);
       }
     };
     // Longer than the part Maglev looks a page up by, and far below what a message may hold.
