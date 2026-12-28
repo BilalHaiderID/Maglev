@@ -1,7 +1,6 @@
 package com.maglev.engine.browser.filters
 
 import org.json.JSONArray
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -146,9 +145,12 @@ object FilterFetch {
      * them together stay under [MAX_BYTES], so a list can't make the phone fetch a chain of files that adds up to
      * more than one list may be.
      */
-    private fun expandIncludes(text: String, folder: String, host: String?, allowed: () -> Boolean): String {
+    internal fun expandIncludes(
+        text: String, folder: String, host: String?, allowed: () -> Boolean,
+        readInclude: (String) -> String? = { url -> get(url, null, host, allowed = allowed).second },
+    ): String {
         if (!text.contains("!#include")) return text
-        val out = StringBuilder(text.length * 2)
+        val out = StringBuilder(text.length + 1)
         var total = byteCount(text)
         var includes = 0
         for (line in text.lineSequence()) {
@@ -161,7 +163,7 @@ object FilterFetch {
             // Same folder only, as uBlock Origin itself allows; one level, which is all its lists use.
             if (!SAME_FOLDER.matches(name)) continue
             if (++includes > MAX_INCLUDES) throw FetchException("LIST_TOO_LARGE", "That list includes too many files.", host)
-            val (_, sub, _) = get(folder + name, null, host, allowed = allowed)
+            val sub = readInclude(folder + name)
             total += byteCount(sub ?: "")
             if (total > MAX_BYTES) throw FetchException("LIST_TOO_LARGE", "That list is too big (over 10 MB).", host)
             out.append(INCLUDE_MARK).append(name).append(" ***\n")
@@ -240,7 +242,7 @@ object FilterFetch {
                 if (code == 304 && validators != null) return Triple(304, null, validators)
                 if (code != 200) throw FetchException("HTTP_STATUS", "The list server answered $code.", host)
                 if (conn.contentLengthLong > MAX_BYTES) throw FetchException("LIST_TOO_LARGE", "That list is too big (over 10 MB).", host)
-                val text = conn.inputStream.use { readCapped(it, host) }
+                val text = conn.inputStream.use { readCapped(it, host, conn.contentLengthLong) }
                 return Triple(200, text, Validators(conn.getHeaderField("ETag"), conn.getHeaderField("Last-Modified")))
             } catch (e: FetchException) {
                 throw e
@@ -252,17 +254,21 @@ object FilterFetch {
         }
     }
 
-    private fun readCapped(input: InputStream, host: String?): String {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(16 * 1024)
+    internal fun readCapped(input: InputStream, host: String?, contentLength: Long = -1): String {
+        // The header is a hint, never authority: both the buffer and bytes read remain capped if it is wrong.
+        val start = if (contentLength in 1..MAX_BYTES.toLong()) contentLength.toInt() else 16 * 1024
+        var bytes = ByteArray(start)
         var total = 0
         while (true) {
-            val n = input.read(buf)
+            if (total == MAX_BYTES) {
+                if (input.read() >= 0) throw FetchException("LIST_TOO_LARGE", "That list is too big (over 10 MB).", host)
+                break
+            }
+            if (total == bytes.size) bytes = bytes.copyOf(minOf(MAX_BYTES, maxOf(bytes.size * 2, total + 1)))
+            val n = input.read(bytes, total, bytes.size - total)
             if (n < 0) break
             total += n
-            if (total > MAX_BYTES) throw FetchException("LIST_TOO_LARGE", "That list is too big (over 10 MB).", host)
-            out.write(buf, 0, n)
         }
-        return out.toString(Charsets.UTF_8.name())
+        return String(bytes, 0, total, Charsets.UTF_8)
     }
 }
