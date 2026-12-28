@@ -978,8 +978,8 @@ function tiersOf(pool: Cand[]): Map<SoundQuality, Cand> {
   return tiers;
 }
 
-function audioOption(tier: SoundQuality, c: Cand): VideoSiteAudioOption {
-  const est = sizeOf(c.fmt);
+function audioOption(tier: SoundQuality, c: Cand, duration: number | null): VideoSiteAudioOption {
+  const est = sizeOf(c.fmt) ?? streamSizeOf(c.fmt, duration);
   const rate = audioRate(c);
   const label = rate ? `AAC · ${rate} kbps` : 'AAC';
   return {
@@ -1218,7 +1218,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
       isOriginal: rank === 10,
       isDescription: isDescriptionTrack(first.fmt),
       position: first.index,
-      tiers: Array.from(t, ([tier, c]) => audioOption(tier, c)),
+      tiers: Array.from(t, ([tier, c]) => audioOption(tier, c, duration)),
     });
   }
   // The default: the original (rank 10), else the top-ranked savable track, else the site's first listed track.
@@ -1314,8 +1314,8 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     } else if (video) {
       const sound = soundFor(h);
       if (!sound) continue;
-      const v = sizeOf(video.fmt);
-      const a = sizeOf(sound.fmt);
+      const v = sizeOrRate(video.fmt, duration);
+      const a = sizeOf(sound.fmt) ?? streamSizeOf(sound.fmt, duration);
       const est = v !== null && a !== null ? v + a : null;
       const vExact = v !== null && isExactSize(video.fmt);
       const exact = est !== null && vExact && isExactSize(sound.fmt);
@@ -1345,8 +1345,8 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     const topRank = Math.min(...here.map((c) => hdrCodecRank(c.fmt.vcodec)));
     const video = best(here.filter((c) => hdrCodecRank(c.fmt.vcodec) === topRank));
     if (!video) continue;
-    const v = sizeOf(video.fmt);
-    const a = sizeOf(sound.fmt);
+    const v = sizeOrRate(video.fmt, duration);
+    const a = sizeOf(sound.fmt) ?? streamSizeOf(sound.fmt, duration);
     const est = v !== null && a !== null ? v + a : null;
     const vExact = v !== null && isExactSize(video.fmt);
     const exact = est !== null && vExact && isExactSize(sound.fmt);

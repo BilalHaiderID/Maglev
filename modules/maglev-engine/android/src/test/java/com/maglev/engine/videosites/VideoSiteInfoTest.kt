@@ -8,6 +8,20 @@ import org.junit.Test
 
 /** The Kotlin pick gives the rows scripts/test-video-sites.js expects from the TypeScript pick, on the same saved reads. */
 class VideoSiteInfoTest {
+    @Test fun joinedSizeUsesBothRatesWhenLengthsAreMissing() {
+        val read = JSONObject("""{"duration":80,"formats":[
+          {"format_id":"v","url":"https://media.test/v.mp4","protocol":"https","ext":"mp4","height":720,"vcodec":"avc1.4d401f","acodec":"none","tbr":1000},
+          {"format_id":"a","url":"https://media.test/a.m4a","protocol":"https","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","abr":128}
+        ]}""")
+        val row = VideoSiteInfo.build(read).options.first()
+        assertEquals(11_280_000L, row.estBytes)
+        assertFalse(row.sizeExact)
+        assertEquals(null, row.video.size)
+        assertEquals(null, row.audio?.size)
+        read.remove("duration")
+        assertEquals(null, VideoSiteInfo.build(read).options.first().estBytes)
+    }
+
     private fun fixture(name: String) = JSONObject(java.io.File("../../../scripts/fixtures/video-sites/$name.json").readText())
 
     @Test fun formatSafetyMatchesTheApp() {
