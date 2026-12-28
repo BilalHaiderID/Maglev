@@ -1605,7 +1605,9 @@ fn legacy_staged_writer_owes_a_copy_after_switching_to_direct_on_the_same_drive(
 
 #[test]
 fn refreshed_confirmed_link_cannot_take_a_slot_on_a_full_destination() {
-    let (rt, dir) = (rt(), tmp("refreshed_confirmed_slot"));
+    // Observe synchronous slot admission before the transfer task can try the fixture URL.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let dir = tmp("refreshed_confirmed_slot");
     let d = manager(&rt, &dir, &[]);
     *d.space_test.lock() = Some(Space { free: 30 * GIB, total: 64 * GIB });
     d.set_target_snapshot(8 * GIB as i64, TargetSpaces {
