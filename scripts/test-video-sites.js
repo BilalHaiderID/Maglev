@@ -46,6 +46,13 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     /if \(ticket && cached\?\.holder == holder\)[\s\S]*?sharedPlaylist = null[\s\S]*?if \(share && cached\.url == clean[\s\S]*?cached\.at in 0 until PLAYLIST_HANDOFF_MS/.test(playlistSites) &&
     /playlistHandoffRemaining\(result\.readAt\)/.test(playlistCard) &&
     /const readId = handoff \?\? newReadId\(privateList\)/.test(playlistPicker));
+  check('a private playlist stays private when the picker opens after private browsing ends',
+    playlistCard.includes('playlistResult(answer.json, handoff, readAt, held)') &&
+    playlistCard.includes('val privatePage = held || o.optBoolean("private_read")') &&
+    playlistCard.includes('handoff.takeUnless { privatePage }, readAt, privatePage') &&
+    playlistCard.includes('launchLink("choose-videos", link, keepPrivate = current?.privateRead != false)') &&
+    playlistCard.includes('launchLink("choose-videos", link, keepPrivate = video?.privateRead != false)') &&
+    playlistCard.includes('if (!held && playlist === current)'));
   check('a transferred playlist expires or is cleared by its holder without disturbing later tickets',
     /limitTimer\.schedule\(\{\s*synchronized\(readsLock\) \{\s*if \(sharedPlaylist\?\.holder == holder\) sharedPlaylist = null\s*\}\s*\}, remaining/.test(playlistSites) &&
     /fun cancel\(holder: String\)[\s\S]*?if \(sharedPlaylist\?\.holder == holder\) \{\s*sharedPlaylist = null/.test(playlistSites));
