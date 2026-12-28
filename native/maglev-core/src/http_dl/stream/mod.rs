@@ -56,6 +56,10 @@ pub fn set_low_memory(low: bool) {
     LOW_MEMORY.store(low, Ordering::Relaxed);
 }
 
+pub(crate) fn low_memory() -> bool {
+    LOW_MEMORY.load(Ordering::Relaxed)
+}
+
 /// The byte budget for `chunks` segments in flight.
 pub fn in_flight_bytes_cap(chunks: u32) -> u64 {
     (u64::from(chunks.clamp(1, MAX_IN_FLIGHT as u32)) * IN_FLIGHT_BYTES_PER_CHUNK).min(MAX_IN_FLIGHT_BYTES)
@@ -140,7 +144,7 @@ impl SegmentMemory {
 
     /// The memory this phone has for it.
     pub fn for_this_phone() -> Arc<SegmentMemory> {
-        let low = LOW_MEMORY.load(Ordering::Relaxed);
+        let low = low_memory();
         SegmentMemory::new(if low { LOW_MEMORY_IN_FLIGHT_BYTES } else { MAX_IN_FLIGHT_BYTES })
     }
 
