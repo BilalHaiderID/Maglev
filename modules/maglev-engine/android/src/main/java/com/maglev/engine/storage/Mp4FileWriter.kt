@@ -487,21 +487,6 @@ internal class Mp4FileWriter(private val out: SeekableMuxerOutput) : AutoCloseab
         /** Far more pictures than any encoder shuffles (H.264 and H.265 allow 16). */
         const val WINDOW = 512
 
-        /** Use Media3's ISO aliases, but reject malformed tags and languages it cannot turn into three letters. */
-        fun primaryLanguage(tag: String?): String? {
-            val normalized = Util.normalizeLanguageCode(tag?.trim() ?: return null)
-            return try {
-                val locale = Locale.Builder().setLanguageTag(normalized).build()
-                val code = locale.language
-                // A valid three-letter code can lack a translated name on older Android versions.
-                code.takeIf { it != "und" && (it.length == 3 || (it.length == 2 && locale.isO3Language.length == 3)) }
-            } catch (_: IllformedLocaleException) {
-                null
-            } catch (_: MissingResourceException) {
-                null
-            }
-        }
-
         fun ints(vararg v: Int) = Bytes(ByteBuffer.allocate(v.size * 4).also { b -> v.forEach { b.putInt(it) } }.array())
 
         fun scale(v: Long, by: Long, over: Long): Long = Util.scaleLargeValue(v, by, over, RoundingMode.HALF_UP)
@@ -523,5 +508,20 @@ internal class Mp4FileWriter(private val out: SeekableMuxerOutput) : AutoCloseab
                 .putLong(b.getInt(12).toLong() and 0xFFFFFFFFL).putLong(b.getInt(16).toLong() and 0xFFFFFFFFL)
                 .put(box, 20, gap).putLong(duration).put(box, at + 4, box.size - at - 4).array()
         }
+    }
+}
+
+/** Use Media3's ISO aliases, but reject malformed tags and languages it cannot turn into three letters. */
+internal fun primaryLanguage(tag: String?): String? {
+    val normalized = Util.normalizeLanguageCode(tag?.trim() ?: return null)
+    return try {
+        val locale = Locale.Builder().setLanguageTag(normalized).build()
+        val code = locale.language
+        // A valid three-letter code can lack a translated name on older Android versions.
+        code.takeIf { it != "und" && (it.length == 3 || (it.length == 2 && locale.isO3Language.length == 3)) }
+    } catch (_: IllformedLocaleException) {
+        null
+    } catch (_: MissingResourceException) {
+        null
     }
 }

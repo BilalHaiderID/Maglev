@@ -4,7 +4,7 @@ import { maglevEngine, type DownloadOptions, type DownloadSnapshot, type EngineR
 import { useEngineActions, useEngineState, useEngineTelemetry } from '../../context/EngineContext';
 import { useSettings } from '../../context/SettingsContext';
 import { useUpdatePrefs } from '../../utils/prefs/update';
-import { buildVideoSiteInfo, engineHeaders, partsOption, photoPage, postLink, videoSiteName } from '../../utils/videoSites';
+import { buildVideoSiteInfo, engineHeaders, audioLanguageOption, partsOption, photoPage, postLink, videoSiteName } from '../../utils/videoSites';
 import { isVideoSiteUrl } from '../../utils/videoSites';
 import { loadPlaybackSupport } from '../../utils/playbackSupport';
 import { privateReadMode } from '../../utils/signIn';
@@ -133,6 +133,7 @@ async function readAgain(d: DownloadSnapshot, refreshDownloadUrl: RefreshUrl, up
     const parts = partsOption(option);
     // `fromRead`: this link came from a read, so Kotlin adds the cookies that read set (the engine ignores the mark here).
     return offer(refreshDownloadUrl, d.id, option.video.url, {
+      ...audioLanguageOption(option),
       headers: engineHeaders(option.video),
       pageUrl,
       fromRead: true,

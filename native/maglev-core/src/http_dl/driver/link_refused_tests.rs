@@ -937,11 +937,12 @@ async fn extract_audio_waits_in_verifying_survives_retry_and_cleans_part_on_fini
     let dir = tmpdir("extract_flow");
     let port = serve().await;
     let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
-    let opts = r#"{"segments":1,"extract_audio":true,"name":"clip.m4a","headers":{"User-Agent":"PageUA/1","Referer":"https://page.test/v","Origin":"https://page.test","Cookies":[{"host":"127.0.0.1","cookie":"sid=abc"}]}}"#;
+    let opts = r#"{"audio_language":"gu","segments":1,"extract_audio":true,"name":"clip.m4a","headers":{"User-Agent":"PageUA/1","Referer":"https://page.test/v","Origin":"https://page.test","Cookies":[{"host":"127.0.0.1","cookie":"sid=abc"}]}}"#;
     let id = d.add(&format!("http://127.0.0.1:{port}/a.mp4"), opts).unwrap().id;
     let snap = wait_state(&d, "verifying").await;
     assert_eq!(snap["mux_needed"], true);
     assert_eq!(snap["extract_audio"], true);
+    assert_eq!(snap["mux_language"], "gu");
     assert_eq!(snap["name"], "clip.m4a");
     assert!(dir.join("clip.m4a.part").is_file());
     assert!(!dir.join("clip.m4a").exists());

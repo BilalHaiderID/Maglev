@@ -17,6 +17,7 @@ object VideoSiteInfo {
         val headers: Map<String, String>,
         val size: Long?,
         val streamSoundConflict: StreamSoundConflict? = null,
+        val language: String? = null,
     )
 
     /** Two identified languages share the reader's HLS URL and height. The selected row can itself be unlabelled. */
@@ -449,7 +450,7 @@ object VideoSiteInfo {
     private fun part(f: JSONObject): Part {
         val headers = LinkedHashMap<String, String>()
         f.optJSONObject("http_headers")?.let { h -> h.keys().forEach { k -> headers[k] = h.optString(k) } }
-        return Part(str(f, "url") ?: "", headers, num(f, "filesize")?.toLong())
+        return Part(str(f, "url") ?: "", headers, num(f, "filesize")?.toLong(), language = identifiedLanguage(f.opt("language")))
     }
 
     private fun sizeOf(f: JSONObject): Long? = (num(f, "filesize") ?: num(f, "filesize_approx"))?.toLong()
@@ -1056,6 +1057,7 @@ object VideoSiteInfo {
         }
         if (folder != null) opts["folder"] = folder
         val a = o.audio
+        (a ?: o.video).language?.let { opts["audioLanguage"] = it }
         if (a != null) {
             fun side(p: Part): Map<String, Any?> = if (p.size != null) mapOf("url" to p.url, "size" to p.size) else mapOf("url" to p.url)
             opts["parts"] = mapOf("video" to side(o.video), "audio" to side(a))

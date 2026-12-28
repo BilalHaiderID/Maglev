@@ -52,7 +52,7 @@ import { afterCheck, mayBeReaderPage } from '../utils/readerSites';
 import { readerStartHelp, videoSitesCopy } from '../constants/selfUpdateCopy';
 import {
   applySoundQuality, baseNameProblem, buildVideoSiteInfo, defaultSoundQuality, defaultVideoOption, engineHeaders, errorEndsHere, errorOffersBrowser, offersOtherApps,
-  isMusicLink, isNoVideoError, videoSiteErrorAction, isPostLink, isVideoLink, offersReaderUpdate, linkKind, partsOption, readingLine, suggestedBaseName, videoSiteErrorMessage,
+  isMusicLink, isNoVideoError, videoSiteErrorAction, isPostLink, isVideoLink, offersReaderUpdate, linkKind, audioLanguageOption, partsOption, readingLine, suggestedBaseName, videoSiteErrorMessage,
   type SoundQuality, type VideoSiteErrorDetails, type VideoSiteInfo,
 } from '../utils/videoSites';
 import { startVideoSiteStream } from '../utils/videoSiteStream';
@@ -866,6 +866,7 @@ export default function AddDownloadScreen() {
           }
         : {};
       const base = {
+        ...audioLanguageOption(picked),
         headers: engineHeaders(picked.video),
         pageUrl: spotlight ?? urlRef.current,
         ...(spotlight && picked.audioOnly ? { sound: true } : {}),

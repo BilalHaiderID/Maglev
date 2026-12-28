@@ -145,6 +145,12 @@ class Mp4FileWriterTest {
             assertEquals("$selected over $source", listOf(expected), languages(ours(listOf(format), sound(1, 0), audioLanguage = selected)))
         }
         check(null, null, "und")
+        check("gu", "en", "guj")
+        check("te", null, "tel")
+        check("ml", null, "mal")
+        check("mr", null, "mar")
+        check("pa", null, "pan")
+        check("ur", null, "urd")
         check("es", null, "spa")
         check("en", null, "eng")
         check("ar-EG", null, "ara")
@@ -224,6 +230,9 @@ class Mp4FileWriterTest {
     @Test fun aVideoOverThirteenHoursGetsA64BitLength() {
         val hour = 3_600_000_000L
         val times = (0..14L * 60).map { Sample(0, it * hour / 60, true, byteArrayOf(1, 2, 3)) }
+        val longSound = ours(listOf(aac), times.map { Sample(0, it.us * 2, true, it.bytes) }, audioLanguage = "gu")
+        assertEquals(1, longSound[at(longSound, "mdhd") + 8].toInt())
+        assertEquals(listOf("guj"), languages(longSound))
         val b = ours(listOf(vp9), times)
         val mdhd = at(b, "mdhd")
         val box = ByteBuffer.wrap(b)

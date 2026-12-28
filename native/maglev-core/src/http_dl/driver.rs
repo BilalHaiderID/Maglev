@@ -865,9 +865,18 @@ fn site_of(host: &str) -> String {
     labels[n.saturating_sub(take)..].join(".")
 }
 
+fn mux_language(tag: Option<&str>) -> Option<String> {
+    tag.map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 255 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        .map(str::to_owned)
+}
+
 /// A taken link from a read names the video the download now is, so a later link is compared with that one. A
 /// record with no video (from an older build, or a read with no id) takes it from the link.
 fn take_video(rec: &mut DlRecord, opts: &DownloadOptions) {
+    if opts.from_read || opts.parts.is_some() {
+        rec.mux_language = mux_language(opts.audio_language.as_deref());
+    }
     let Some(o) = opts.video.as_ref().map(|v| v.origin.trim()).filter(|o| !o.is_empty()) else {
         return;
     };

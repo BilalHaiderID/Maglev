@@ -48,7 +48,7 @@ import {
 import { coverPath, dropCover, fetchCover } from '../utils/audioCover';
 import {
   READ_WITH_ACCOUNT, applySoundQuality, baseNameProblem, buildVideoSiteInfo, defaultSoundQuality, defaultVideoOption, defaultSubtitlePicks, engineHeaders, errorEndsHere,
-  languageName, optionSoundIdentity, partsOption, phoneTrackKey, soundAfterLanguageChange, soundChoice, soundLanguageLabel, soundLanguageName, soundLanguageTag, suggestedBaseName,
+  languageName, optionSoundIdentity, audioLanguageOption, partsOption, phoneTrackKey, soundAfterLanguageChange, soundChoice, soundLanguageLabel, soundLanguageName, soundLanguageTag, suggestedBaseName,
   linkKind, offersOtherApps, videoSiteErrorAction, videoSiteErrorMessage, isMusicLink, isPostLink, siteDisplayName, photoBaseName, photoPage, postLink, videoTagsOf, type SoundQuality, type VideoSiteErrorDetails,
   type VideoSiteOption, type VideoSitePhoto,
 } from '../utils/videoSites';
@@ -759,6 +759,7 @@ function DownloadOptions({ url, holder, since, file, handoff, ticketSite, accoun
       let res;
       try {
         const base = {
+          ...audioLanguageOption(picked),
           headers: engineHeaders(picked.video),
           pageUrl: spotlight ?? url,
           ...(spotlight && activeMode === 'audio' ? { sound: true } : {}),

@@ -129,6 +129,13 @@ check('the join waits in verifying, once per wait, on an IO thread, then tells R
   assert(/StreamMuxer\.mux\(/.test(body) && /nativeFinishMux\(id, ok,/.test(body), 'must mux then call nativeFinishMux');
 });
 
+check('rewrap and both tagged and fallback M4A extraction carry the selected language', () => {
+  const route = read(KT + '/storage/M4aRoute.kt');
+  assert.strictEqual((route.match(/StreamMuxer.extractAudio.*audioLanguage/g) || []).length, 2);
+  assert.strictEqual((muxer.match(/rewrap = true, audioLanguage = audioLanguage/g) || []).length, 2);
+  assert.strictEqual((host.match(/StreamMuxer.remux.*job.audioLanguage/g) || []).length, 2);
+});
+
 check('both join routes pass the resolved language to the audio track', () => {
   const calls = host.match(/StreamMuxer\.mux\([^;]*?audioLanguage = job\.audioLanguage/g) || [];
   assert((host.match(/StreamMuxer\.extractAudio\(.*audioLanguage = job\.audioLanguage/g) || []).length === 2);
@@ -245,7 +252,7 @@ check('a single MPEG-TS stream is rewrapped into MP4 and kept as .ts when that f
   // The .ts name is saved before the rename, so a restart between the two finds the renamed file.
   assert(/pub ts_fallback: Option<String>/.test(driver) && /self\.save\(\);\s*self\.dispatch_if/.test(run), 'the .ts name is saved before the rename');
   // Kotlin rewraps through the existing join with the one file as both inputs; no platform muxer, no ADTS unpacker.
-  assert(/writeJoin\(source, source, dest, durable, rewrap = true\)/.test(muxer), 'StreamMuxer.remux reuses writeJoin');
+  assert(/writeJoin\(source, source, dest, durable, rewrap = true, audioLanguage = audioLanguage\)/.test(muxer), 'StreamMuxer.remux reuses writeJoin');
   assert(/fun canRewrap\(/.test(muxer) && /timeJumps\(/.test(muxer), 'codec and timestamp checks before and during the rewrap');
   assert(!/android\.media\.MediaMuxer/.test(muxer) && !fs.existsSync(path.join(ROOT, `${KT}/storage/AdtsAac.kt`)), 'no platform muxer path');
   assert(/StreamMuxer\.remux\(/.test(host), 'EngineHost hands the rewrap to StreamMuxer.remux');

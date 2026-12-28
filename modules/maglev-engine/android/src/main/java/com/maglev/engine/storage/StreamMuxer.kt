@@ -373,14 +373,14 @@ object StreamMuxer {
      * other. Throws [MuxException] when it can't be done ([canRewrap], [timeJumps], the muxer refusing); the caller
      * then keeps the `.ts`.
      */
-    fun remux(context: Context, id: String, source: File, output: File, finish: Finisher? = null): JoinReport =
+    fun remux(context: Context, id: String, source: File, output: File, finish: Finisher? = null, audioLanguage: String? = null): JoinReport =
         runWithRoute(context, id, source.length(), output, finish = finish) { dest, durable ->
-            writeJoin(source, source, dest, durable, rewrap = true)
+            writeJoin(source, source, dest, durable, rewrap = true, audioLanguage = audioLanguage)
         }
 
     /** [remux] straight into the save folder, through `<output>.mux.tmp`. */
-    fun remux(source: File, output: File) = writeDirect(output) { dest, durable ->
-        writeJoin(source, source, dest, durable, rewrap = true)
+    fun remux(source: File, output: File, audioLanguage: String? = null) = writeDirect(output) { dest, durable ->
+        writeJoin(source, source, dest, durable, rewrap = true, audioLanguage = audioLanguage)
     }
 
     /**

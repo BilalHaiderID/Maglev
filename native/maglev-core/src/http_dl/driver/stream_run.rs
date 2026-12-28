@@ -1402,9 +1402,10 @@ impl Downloads {
             r.held = held;
             r.size = Some(held);
             r.mux_needed = mux;
-            r.mux_language = resolved.audio_language.as_deref().map(str::trim)
-                .filter(|tag| !tag.is_empty() && tag.len() <= 255 && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-                .map(str::to_owned);
+            // Separate files carry the site's language on the record, without a manifest.
+            if !r.stream.as_ref().is_some_and(|s| s.kind == StreamKind::Parts) {
+                r.mux_language = mux_language(resolved.audio_language.as_deref());
+            }
             r.mux_progress = None;
             if let Some(s) = r.stream.as_mut() {
                 s.segments_done = s.segments_total;

@@ -56,7 +56,7 @@ async function scenario(video, queued, alreadyReading, blocked) {
     token: ref(0), readIdRef: ref(null), limitTimer: ref(null), refreshingRef: ref(false), addingRef: ref(false),
     startAfterReadRef: ref(false), queuedAfterReadRef: ref(false), accountModeRef: ref(null), previousTiles: ref([]),
     modeRef: ref({ mode: 'audio' }), leftRef: ref(true), maglevEngine: { videoSitesOptions: () => new Promise(resolve => { finish = resolve; }) },
-    audioSave: null, audioFormat: 'original', partsOption: () => null, partsSegments: noop, fetchCover: async () => null, coverPath: noop, dropCover: noop,
+    audioSave: null, audioFormat: 'original', audioLanguageOption: () => ({}), partsOption: () => null, partsSegments: noop, fetchCover: async () => null, coverPath: noop, dropCover: noop,
     engineHeaders: noop, statsOption: noop, spotlight: null, audioFormatOf: noop, durationSec: null, baseName: 'Song',
     sanitizeFileName: x => x, saveOptions: noop, save: { remember: noop }, noteAdded: noop, haptic: noop,
     settleMorph: noop, showNotice: noop, queuedNotice: noop,

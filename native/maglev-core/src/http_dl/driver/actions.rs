@@ -171,6 +171,7 @@ impl Downloads {
                 sound: opts.sound,
                 stats: opts.stats.clone().and_then(StatsTag::cleaned),
                 extract_audio: opts.extract_audio,
+                mux_language: mux_language(opts.audio_language.as_deref()),
                 secret_link: opts.secret_link,
                 debrid_job_id: opts.debrid_job_id.clone(),
                 debrid_owner_instance: opts.debrid_job_id.as_ref().and(instance_candidate.clone()),
@@ -582,7 +583,9 @@ impl Downloads {
         next.split_off = false;
         next.boost_off = false;
         next.mux_needed = false;
-        next.mux_language = None;
+        if next.stream.is_some() {
+            next.mux_language = None;
+        }
         next.mux_progress = None;
         next.notice = None;
         next.status = None;
