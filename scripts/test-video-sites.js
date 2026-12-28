@@ -34,6 +34,70 @@ const ktUnder = (rel) => {
 const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`));
 
 (async () => {
+  const playlistSites = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/VideoSites.kt');
+  const playlistCard = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/share/QuickVideoFlow.kt');
+  const playlistPicker = read('app/choose-videos.tsx');
+  check('public YouTube reads opt into the wrapper cache without account or private data',
+    /if \(youtube && acct == null && !read\.memoryOnly &&[\s\S]*?LinkSignIn\.heldBack\(context\)[\s\S]*?request\.addOption\("--cache-dir"/.test(playlistSites) && /playerCache\.clear\(playerCacheDir\(context\)\)/.test(playlistSites));
+  check('only an anonymous first playlist page can transfer from Quick Share to its picker',
+    /playlist === current\) current\?\.handoff\?\.let \{ VideoSites\.holdPlaylistPage\(link, it, current\.readAt\)/.test(playlistCard) &&
+    /answer\.takeIf \{ !held && how == SIGN_AUTO && !it\.signIn\.used && !it\.keepsCookies \}/.test(playlistCard) &&
+    /if \(answer\.signIn\.used \|\| answer\.keepsCookies\) return null/.test(playlistSites) &&
+    /if \(ticket && cached\?\.holder == holder\)[\s\S]*?sharedPlaylist = null[\s\S]*?if \(share && cached\.url == clean[\s\S]*?cached\.at in 0 until PLAYLIST_HANDOFF_MS/.test(playlistSites) &&
+    /playlistHandoffRemaining\(result\.readAt\)/.test(playlistCard) &&
+    /const readId = handoff \?\? newReadId\(privateList\)/.test(playlistPicker));
+  check('a private playlist stays private when the picker opens after private browsing ends',
+    playlistCard.includes('playlistResult(answer.json, handoff, readAt, held)') &&
+    playlistCard.includes('val privatePage = held || o.optBoolean("private_read")') &&
+    playlistCard.includes('handoff.takeUnless { privatePage }, readAt, privatePage') &&
+    playlistCard.includes('launchLink("choose-videos", link, keepPrivate = current?.privateRead != false)') &&
+    playlistCard.includes('launchLink("choose-videos", link, keepPrivate = video?.privateRead != false)') &&
+    playlistCard.includes('if (!held && playlist === current)'));
+  check('a transferred playlist expires or is cleared by its holder without disturbing later tickets',
+    /limitTimer\.schedule\(\{\s*synchronized\(readsLock\) \{\s*if \(sharedPlaylist\?\.holder == holder\) sharedPlaylist = null\s*\}\s*\}, remaining/.test(playlistSites) &&
+    /fun cancel\(holder: String\)[\s\S]*?if \(sharedPlaylist\?\.holder == holder\) \{\s*sharedPlaylist = null/.test(playlistSites));
+  check('private playlist pages preserve privacy and explicit sign-in choices',
+    /val held = queueId == null && runCatching \{ LinkSignIn\.heldBack\(context\) \}[\s\S]*?val mode = if \(privateRead && requestedMode == SIGN_IN_AUTO\) SIGN_IN_OFF else requestedMode/.test(playlistSites) &&
+    /if \(privateRead\) out\.put\("private_read", true\)/.test(playlistSites) &&
+    /raw\?\.private_read === true\) rememberPrivatePage\(\)/.test(playlistPicker) &&
+    /if \(privateRead\) read\.cache\.makePrivate\(\)/.test(playlistSites) &&
+    /if \(modeRef\.current !== 'on'\) modeRef\.current = 'off'/.test(playlistPicker) &&
+    /const privateQueue = privateOpen \|\| privateUrl\.current === url/.test(playlistPicker));
+  check('the picker remounts for a different URL and carries native privacy into failures',
+    /<PickerView key=\{url\}/.test(playlistPicker) &&
+    (playlistPicker.match(/res\.details\?\.private_read === true\) rememberPrivatePage\(\)/g) ?? []).length === 2 &&
+    /privateLink=\{privatePage\}/.test(playlistPicker) &&
+    /if \(!privatePage \|\| getBrowserPrefs\(\)\.privateBrowsing\) openBrowser/.test(playlistPicker));
+  {
+    const ts = require('typescript');
+    const vm = require('node:vm');
+    const start = playlistPicker.indexOf('    const button = (step: VideoSiteErrorStep)');
+    const end = playlistPicker.indexOf('    const hideBrowser', start);
+    const js = ts.transpileModule(playlistPicker.slice(start, end), {}).outputText;
+    const actions = [];
+    const prefs = { privateBrowsing: true };
+    const browserAction = vm.runInNewContext(js + "\nbutton('browser')", {
+      prefs, privatePage: true, getBrowserPrefs: () => prefs, url: 'https://example.test/private',
+      signInCopy: { openInBrowser: 'Browser' }, BROWSER_ACTION_ACCESSIBILITY_LABEL: 'Open in browser',
+      C: { back: 'Back' }, onClose: () => actions.push('close'), router: {},
+      openBrowser: (_, { url }) => actions.push(url),
+    });
+    browserAction.onPress();
+    prefs.privateBrowsing = false;
+    browserAction.onPress();
+    check('a private playlist cannot open in a browser that left private mode',
+      actions.length === 1 && actions[0] === 'https://example.test/private');
+  }
+  check('returning a signed-in cached answer rechecks the current grant',
+    /cachedAccount\(context, read\.url, source, site\)\?\.let \{ cached ->[\s\S]*?if \(SignInGrants\.allows\(context, site, need\)\) return cached[\s\S]*?throw VideoSitesException\(SignInCodes\.NEEDS_LOGIN/.test(playlistSites));
+
+  const playlistQueue = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/videosites/PlaylistQueue.kt');
+  check('only a definite same-site account retry can prefer a live queue grant',
+    /knownSite == SignInSites\.siteOf\(x\.optString\("url"\)\)/.test(playlistQueue) &&
+    /accountRetrySite = e\.optString\("accountRetrySite"\)/.test(playlistQueue) &&
+    /retrySite == linkSite[\s\S]*?Need\.Grant\(read\.queueId, grantOnly = true\)/.test(playlistSites) &&
+    /e\.code != SignInCodes\.NEEDS_LOGIN \|\| SignInGrants\.allows\(context, retrySite, need\)/.test(playlistSites));
+
   const V = await import('../utils/videoSites.ts');
   const { defaultVideoOption } = V;
 
@@ -490,7 +554,7 @@ const fixture = (n) => JSON.parse(read(`scripts/fixtures/video-sites/${n}.json`)
     quickText.includes('const val OPEN_IN_BROWSER = "Browser"'));
   check('media error screens share the Browser label and still open the link',
     ['add-download', 'choose-videos', 'download-options'].every(name =>
-      /label: signInCopy\.openInBrowser, accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL, onPress: \(\) => openBrowser\(router,/.test(read('app/' + name + '.tsx'))));
+      /label: signInCopy\.openInBrowser,\s*accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL,\s*onPress:[\s\S]{0,170}openBrowser\(router,/.test(read('app/' + name + '.tsx'))));
   // "Media" until Maglev knows what a link is: only a video site's link is called a video, and only a music site's a song.
   {
     const PIN = 'https://pin.it/abc', PAGE = 'https://example.com/a', CLIP = 'https://youtu.be/dQw4w9WgXcQ', SONG = 'https://www.jiosaavn.com/song/a/b';

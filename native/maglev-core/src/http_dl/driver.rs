@@ -212,6 +212,8 @@ fn parse_options(json: &str) -> Result<DownloadOptions, EngineError> {
 /// Runtime only: credentials, request headers, the task and the speed meter.
 #[derive(Default)]
 struct Live {
+    /// Single-use handoff to the immediately following stream transfer. Never persisted or kept while queued.
+    probed_stream: Option<(Instant, String, StreamSpec, super::stream::Resolved)>,
     /// A failed write must not let the next manual action skip saving a revoked restore receipt.
     backup_disarm_pending: bool,
     /// What the last 401 to this download asked for. The record keeps it once the download waits (`asks_password`).
@@ -1874,7 +1876,7 @@ pub(super) fn build_client(proxy: Option<&str>, scope: LanScope) -> Result<Clien
 
 /// `loopback_direct` is false only for Boost's relay, which is itself the way out for every host it is given.
 ///
-/// Requests start over HTTP/1.1; a host that refuses one is asked again over HTTP/2, and back (see `http_dl::client`).
+/// HTTPS negotiates the first request and tries HTTP/1.1 on refusal (see `http_dl::client`).
 pub(super) fn build_client_with(proxy: Option<&str>, scope: LanScope, loopback_direct: bool) -> Result<Client, String> {
     let proxy = proxy.map(str::to_string);
     Client::build(move |proto| build_one(proxy.as_deref(), scope.clone(), loopback_direct, proto))

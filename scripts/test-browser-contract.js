@@ -249,7 +249,7 @@ check('request interception fails blocked loads as a network error and counts pe
   // A player's playlist, segments and byte-range reads are tried as media and XHR, and blocked when one blocks and none has an
   // exception over it, so a list's typed player exception wins over an untyped domain rule while a typed block still holds.
   assert(/in media, in streams -> return PLAYER/.test(rtype) && /header\(headers, "Range"\) != null\) return PLAYER/.test(rtype), 'player requests are media or XHR');
-  assert(/val types = RequestType\.candidates\(false, headers, url\)/.test(view) && /FilterVerdict\.candidates\(types\) \{ FilterStore\.verdict\(url, from, it, method\) \}/.test(view) && /if \(verdict == FilterVerdict\.ALLOW\)/.test(view), 'blocked when a candidate blocks and none is excepted');
+  assert(/val types = RequestType\.candidates\(false, headers, url\)/.test(view) && /FilterVerdict\.candidates\(types\) \{ FilterStore\.verdict\(url, from, it, method\) \}/.test(view) && /if \(!verdict\.blocked\)/.test(view), 'blocked when a candidate blocks and none is excepted');
   assert(/val frame = frameSource\(request\.requestHeaders, page\)/.test(view) && /val from = if \(frame != null && type !in LOADED_BY_STYLESHEETS\) frame else source/.test(view), 'a cross-site frame\'s requests are judged against that frame');
   assert(/"media" !in types && CnameUncloak\.eligible\(host, page\)/.test(view), 'a first-party video is not uncloaked into a third party');
   assert(/EMPTY_FRAME =[\s\S]*?background:transparent/.test(view), 'the frame page is transparent');
@@ -259,11 +259,11 @@ check('request interception fails blocked loads as a network error and counts pe
   assert(scripts.includes('b.blockBeacon') && bridge.includes('fun blockBeacon'), 'beacons are checked through a yes/no bridge call');
   // A $redirect stub is still served as a 200 the page can load, including redirect-only `script` lookup after blocking.
   // Which requests may be a script is RequestType.mayBeScript (RequestTypeTest): a player or an XHR gets the failure it handles.
-  assert(/val stub = FilterVerdict\.replacement\(verdict, types\) \{ RedirectResponse\.responseFor\(url, from, it, method\) \}\s*\?: if \(RequestType\.mayBeScript\(types, headers, method\)\) RedirectResponse\.responseFor\(url, from, "script", method\) else null\s*if \(!privateTab\) logBlocked\([^\n]*\)\s*return stub \?: failedLoad\(headers\)/.test(view), 'redirects first, then a script\'s stand-in for what may be a script, then failure');
+  assert(/val stub = verdict\.replacement \{ RedirectResponse\.responseFor\(url, from, it, method\) \}\s*\?: if \(RequestType\.mayBeScript\(types, headers, method\)\) RedirectResponse\.responseFor\(url, from, "script", method\) else null\s*if \(!privateTab\) logBlocked\([^\n]*\)\s*return stub \?: failedLoad\(headers\)/.test(view), 'redirects first, then a script\'s stand-in for what may be a script, then failure');
   // What counts as the site's own XHR is RequestType.isFetch (RequestTypeTest): never the fallback guess, which is also how
   // a hidden tracker's script looks and would switch every $third-party rule off for it.
   assert(/val cnameFrom = if \(RequestType\.isFetch\(types, headers\)\) "https:\/\/\$target\/" else from/.test(view), 'only a sure XHR is judged as first-party under its CNAME');
-  assert(/FilterVerdict\.replacement\(cnameVerdict, types\) \{ RedirectResponse\.responseFor\(swapped, cnameFrom, it, method\)/.test(view), 'CNAME block checks redirect stubs on swapped target and cnameFrom');
+  assert(/cnameVerdict\.replacement \{ RedirectResponse\.responseFor\(swapped, cnameFrom, it, method\)/.test(view), 'CNAME block checks redirect stubs on swapped target and cnameFrom');
   const redirect = stripKotlinComments(read(`${BROWSER}/filters/RedirectResponse.kt`));
   assert(/200,\s*"OK"/.test(redirect), 'redirect resources are a 200');
   // The page counter moves once per blocked sub-resource, in the view's own check only.
@@ -524,7 +524,7 @@ check('the APK carries the nine filter lists, eight fetched at build time, one c
   assert(/target\.delete\(\)\s+synchronized\(lock\) \{ if \(id in kept\) waiting = waiting \+ id \}/.test(fetched) && /synchronized\(lock\) \{ loseTextLocked\(id\) \}\s+if \(!mayDownloadAside\(byHand\)\)/.test(fetched) && /runFetch\(e, ids, kind, user, byHand = user \|\| again\)/.test(start), 'a full disk keeps the text, a damaged one is downloaded, by one tap of Update now');
   // What nothing uses any more goes: files the manifest doesn't name, a text whose list the loaded engine has, and the
   // generation before, which at start is not the one in use.
-  assert(/listFiles\(\)\?\.forEach \{ if \(it\.name !in named\) it\.delete\(\) \}/.test(fn('loadKeptLocked')) && /dropKeptLocked\(gen\.have\)\s+afterLiveLocked\(\)/.test(fn('startUp')) && /it\.name\.startsWith\("gen-"\) && it != promoted\.dir\) it\.deleteRecursively\(\)/.test(swapped), 'left-over texts are deleted');
+  assert(/listFiles\(\)\?\.forEach \{ if \(it\.name !in named\) it\.delete\(\) \}/.test(fn('loadKeptLocked')) && /dropKeptLocked\(gen\.have\)\s+afterLiveLocked\(\)/.test(fn('startUp')) && /obsolete = root\(c\)\.listFiles\(\).orEmpty\(\)\.filter \{ it\.name\.startsWith\("gen-"\) && it != promoted\.dir \}[\s\S]*obsolete\.forEach \{ it\.deleteRecursively\(\) \}/.test(swapped), 'left-over texts are deleted');
   // Staying on, it would fail the daily update every day if it were compiled together with it.
   assert(/epoch to \(enabled - kept\.keys\)/.test(bare) && /failedFirst = failedFirst - kept\.keys\s+if \(byHand\) asked = kept\.keys/.test(fn('retryAsideLocked')) && (fn('update').match(/retryAsideLocked\(byHand = !background\)/g) || []).length === 1 && /startAsideLocked\(\)/.test(fn('update')) && /val others = missing - kept\.keys/.test(live), 'an update leaves it out, and it is tried on its own afterwards');
   // An update waits for the job that runs, then goes before the lists set aside. On a 2 GB phone the daily one waits the
@@ -834,6 +834,18 @@ check('injected frame script: blocked iframes are hidden, existing ones swept, b
   assert.strictEqual(moved.style.got.display, undefined);
 });
 
+check('src mutations check only a frame whose own src changed', () => {
+  const p = fakePage();
+  p.run('FRAMES');
+  const changed = ['img', 'script', 'video', 'iframe'].map((tag) => {
+    const target = p.element(tag, { src: `https://page.test/${tag}` });
+    target.querySelectorAll = () => { throw new Error('src changes must not sweep descendants'); };
+    return { type: 'attributes', target };
+  });
+  p.log.observers[0].cb(changed);
+  assert.deepStrictEqual(p.log.asked, [['frame', 'https://page.test/iframe']]);
+});
+
 check('injected frame script: a frame it hid is shown again, with the page\'s own display, once its src is allowed', () => {
   const p = fakePage({ blockFrame: (u) => u === 'https://ads.test/frame' });
   p.run('FRAMES');
@@ -889,11 +901,22 @@ check('bridge methods are capped per host and ignore a caller-supplied page', ()
   const start = read(`${BROWSER}/filters/CosmeticScripts.kt`).split('fun start(')[1].split('fun isolated()')[0];
   const gate = start.indexOf("typeof r.generichide !== 'boolean') return");
   assert(gate > 0 && gate < start.indexOf('append(SOCKETS)') && gate < start.indexOf('append(FRAMES)'), 'an answer with generichide is what gets sockets and frames wrapped');
-  assert(/answerUrl\(m\.optString\("url"\), isMainFrame, LookupBucket\.WORLD\)\s*reply\.postMessage\(worldReply\(a, startScriptActive, m\.optBoolean\("borrowed"\)\)/.test(bridge), 'the isolated world has an allowance no page can spend');
+  assert(/answerUrl\(m\.optString\("url"\), isMainFrame, LookupBucket\.WORLD, question\.asker, question\.cache\)\s*val answer = worldReply\(a, startScriptActive, m\.optBoolean\("borrowed"\)\)/.test(bridge), 'the isolated world has an allowance no page can spend');
+  const worldMessage = bridge.slice(bridge.indexOf('private fun onWorldMessage('), bridge.indexOf('private fun answerWorldMessage('));
+  const enqueue = worldMessage.indexOf('worker.execute');
+  assert(worldMessage.slice(0, enqueue).includes('val question = WorldQuestion(page(), caches)') &&
+    worldMessage.slice(enqueue).includes('answerWorldMessage(session, generation, m, isMainFrame, question)') &&
+    bridge.includes('LookupBucket.WORLD, question.asker, question.cache)') &&
+    bridge.includes('asker = question.asker, fromWorld = true'),
+    'private work must keep the page and cache chosen before queueing, even across a mode change');
+  assert(enqueue > 0 && worldMessage.indexOf('JSONObject(data)') > enqueue &&
+    worldMessage.indexOf('deliver(if (session.generation') > worldMessage.indexOf('mainHandler.post'),
+    'decode runs on the worker and a live document receives a retry if its generation changed');
+  assert(/if \(isMainFrame && !frame\) topWorldWorker else frameWorldWorker/.test(bridge) && /ArrayBlockingQueue<Runnable>\(32\)/.test(bridge), 'frame work cannot fill the page queue, and the queues are bounded');
   // A page that spent this could hold back the hiding for as long as it likes.
-  assert(/fun hiddenIds\([^)]*\): String = answerIds\(classes, ids, exceptions, fromWorld = false\)/.test(bridge) && /"ids" -> \{[\s\S]{0,300}?fromWorld = true/.test(bridge), 'the isolated world\'s class and id questions are not counted with the page\'s');
+  assert(/fun hiddenIds\([^)]*\): String = answerIds\(classes, ids, exceptions, fromWorld = false\)/.test(bridge) && /"ids" -> \{[\s\S]{0,650}?fromWorld = true/.test(bridge), 'the isolated world\'s class and id questions are not counted with the page\'s');
   // The page and its ad frames sharing one, a page full of ads could keep its own new ones on screen.
-  assert(/"ids" -> \{[\s\S]{0,300}?fromWorld = true, top = isMainFrame && !m\.optBoolean\("frame"\)\)/.test(bridge), 'WebView says which class and id questions come from the page, and its script which of those are for a blank frame');
+  assert(/"ids" -> \{[\s\S]{0,650}?fromWorld = true, top = isMainFrame && !m\.optBoolean\("frame"\)\)/.test(bridge), 'WebView says which class and id questions come from the page, and its script which of those are for a blank frame');
   // Any frame can say it is the top one and name any site: believed, the answer would tell whether that site is in Allowed sites.
   // Whom to believe is BridgePage.topHost, run by CosmeticBridgeTest.
   assert(/val own = if \(bucket == LookupBucket\.WORLD\) uri\.host else asker\.topHost\(uri\.host\)\s*val on = isOn\(asker, top, own\)/.test(bridge), 'only the isolated world, where WebView names the top frame, is taken at its word');
@@ -1121,6 +1144,23 @@ check('injected :remove-class() writes nothing once the class is gone', () => {
   const run = hidden({ generichide: true, procedural: [filter, filter] }, [{ nodeType: 1, id: '', classList }]);
   assert.deepStrictEqual([names, writes], [['page'], 1]);
   assert.strictEqual(run.asked.length, 0);
+});
+
+check('procedural hiding writes display only when the inline value or priority differs', () => {
+  let value = 'none', priority = '', writes = 0;
+  const style = {
+    getPropertyValue: () => value,
+    getPropertyPriority: () => priority,
+    setProperty: (name, nextValue, nextPriority) => {
+      assert.strictEqual(name, 'display');
+      value = nextValue;
+      priority = nextPriority;
+      writes++;
+    },
+  };
+  const rule = JSON.stringify({ selector: [{ type: 'css-selector', arg: '.ad' }] });
+  hidden({ generichide: true, procedural: [rule, rule] }, [{ nodeType: 1, style }]);
+  assert.deepStrictEqual([value, priority, writes], ['none', 'important', 1]);
 });
 
 // The isolated world's script, put together from its strings and run against a Maglev that gives the answers in turn.
@@ -1762,6 +1802,8 @@ check('both scripts, put together, work in a sandboxed frame that may not have s
     const h = { postMessage(text) {
       const m = JSON.parse(text);
       got.asked.push(m);
+      if (m.t === 'init') assert.match(text, /^\{"t":"init","borrowed":true,"url":/);
+      else assert.match(text, /^\{"t":"ids","n":\d+,"frame":false,"classes":/);
       const calls = [call('setLocalStorageItem', 'k', 'true'), call('removeAttr', 'data-lock')];
       h.onmessage({ data: JSON.stringify(m.t === 'init' ? { t: 'init', ...rules, script_calls: calls } : { t: 'ids', n: m.n, selectors: ['.ad'] }) });
     } };
@@ -1888,7 +1930,7 @@ check('hundreds of blank frames share the allowance of the frames, and the page 
   const bridge = read(`${BROWSER}/filters/CosmeticBridge.kt`);
   const max = Number(/MAX_ID_CALLS = (\d+)/.exec(bridge)[1]);
   // The bridge's own words for whose question it is. The script is the top frame's, so WebView says that of all it sends.
-  const ofPage = /"ids" -> \{[\s\S]{0,400}?fromWorld = true, top = (.+)\),\n/.exec(bridge)[1];
+  const ofPage = /"ids" -> \{[\s\S]{0,650}?fromWorld = true, top = (.+)\),\n/.exec(bridge)[1];
   const used = {}, asked = [];
   const p = pageWithFrames(
     (q) => Array.from({ length: 300 }, (_, i) => q.frame({ doc: q.docOf(`frame${i}`, 'about:blank', [], [`ad${i}`]) })),
@@ -1913,6 +1955,26 @@ check('hundreds of blank frames share the allowance of the frames, and the page 
     const times = asked.filter((q) => q.classes.includes(`ad${i}`)).map((q) => q.at);
     assert(times.every((at, k) => !k || at - times[k - 1] > WINDOW), 'and is refused at most once in a window');
   }
+});
+
+check('isolated hiders resend the exact exceptions only when their cache entry is missing', () => {
+  const messages = [];
+  const exceptions = ['.allowed', '#banner > .ad'];
+  const p = pageWithFrames(() => [], () => ({ generichide: false, exceptions, exceptionKey: 1 }), (m) => {
+    messages.push(m);
+    if (messages.length === 1) return { missingExceptions: true };
+    return { selectors: ['.ad'] };
+  });
+  p.shows('ad');
+  p.runTo(1000);
+  p.shows('more');
+  p.runTo(2000);
+  assert.strictEqual(messages.length, 3);
+  assert.strictEqual(messages[0].exceptionKey, 1);
+  assert.strictEqual(messages[0].exceptions, undefined);
+  assert.strictEqual(messages[0].n, messages[1].n);
+  assert.deepStrictEqual(messages[1].exceptions, exceptions);
+  assert.strictEqual(messages[2].exceptions, undefined);
 });
 
 check('both worlds tell the hider when Maglev had no room for its question', () => {

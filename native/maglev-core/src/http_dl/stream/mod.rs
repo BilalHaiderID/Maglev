@@ -655,6 +655,22 @@ pub async fn probe(ctx: &fetch::ReqCtx, url: &str, interactive: bool) -> Result<
 
 /// Reads the playlists again for the variant (and audio track) the download was added with.
 pub async fn resolve(ctx: &fetch::ReqCtx, url: &str, spec: &StreamSpec) -> Result<Resolved, ResolveFail> {
+    resolve_for_mode(ctx, url, spec, false).await
+}
+
+/// Reject known unsupported sound codecs only when separate tracks would be joined.
+pub(crate) fn incompatible_join_audio(codecs: Option<&str>) -> bool {
+    let Some(codecs) = codecs else { return false };
+    let tokens: Vec<String> = codecs.split(',').map(|c| c.trim().to_ascii_lowercase()).collect();
+    // HLS CODECS can describe several renditions in a group, so an AAC alternative makes the chosen one uncertain.
+    if tokens.iter().any(|c| c == "aac" || c == "mp4a" || c.starts_with("mp4a.40.")) { return false; }
+    tokens.iter().any(|c| {
+        ["opus", "ac-3", "ec-3", "flac", "vorbis", "mp3", "mp4a.69", "mp4a.6b"].iter()
+            .any(|prefix| c == prefix || c.starts_with(&format!("{prefix}.")))
+    })
+}
+
+pub async fn resolve_for_mode(ctx: &fetch::ReqCtx, url: &str, spec: &StreamSpec, audio_only: bool) -> Result<Resolved, ResolveFail> {
     let (text, final_url) = fetch::fetch_text(ctx, url).await?;
     let found = detect(&text)?;
     let want = match found {
@@ -668,6 +684,9 @@ pub async fn resolve(ctx: &fetch::ReqCtx, url: &str, spec: &StreamSpec) -> Resul
         Detected::Hls => match hls::parse(&text, &final_url)? {
             hls::Doc::Master(m) => {
                 let sel = plan::select_hls(&m, spec)?;
+                if !audio_only && sel.audio_uri.is_some() && incompatible_join_audio(sel.codecs.as_deref()) {
+                    return Err(StreamError::Unsupported.into());
+                }
                 let video = fetch_media(ctx, &sel.video_uri);
                 let (video, audio) = match &sel.audio_uri {
                     Some(uri) => {
@@ -712,6 +731,9 @@ pub async fn resolve(ctx: &fetch::ReqCtx, url: &str, spec: &StreamSpec) -> Resul
         Detected::Dash => {
             let d = dash::parse(&text, &final_url)?;
             let (video, audio) = plan::select_dash(&d, spec)?;
+            if !audio_only && audio.is_some_and(|a| incompatible_join_audio(a.codecs.as_deref())) {
+                return Err(StreamError::Unsupported.into());
+            }
             let vp = video.plan()?;
             let mut tracks = Vec::new();
             let mut est = plan::est_bytes(video.bandwidth, d.duration_sec);
@@ -734,6 +756,17 @@ pub async fn resolve(ctx: &fetch::ReqCtx, url: &str, spec: &StreamSpec) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsupported_join_audio_is_detected_without_rejecting_unknown_or_aac() {
+        for codec in ["opus", "ac-3", "ec-3", "flac", "vorbis", "mp3", "mp4a.69", "mp4a.6B"] {
+            assert!(incompatible_join_audio(Some(codec)), "{codec}");
+        }
+        assert!(incompatible_join_audio(Some("avc1.640028,opus")));
+        for codec in [None, Some(""), Some("mp4a.40.2"), Some("avc1.640028,mp4a.40.2"), Some("avc1,mp4a.40.2,ec-3")] {
+            assert!(!incompatible_join_audio(codec), "{codec:?}");
+        }
+    }
 
     /// Exercise the same playlist reader the Android quality sheet calls, with no external server.
     async fn probe_ladder(statuses: &[u16], interactive: bool) -> (Result<plan::StreamProbe, ResolveFail>, Vec<String>) {

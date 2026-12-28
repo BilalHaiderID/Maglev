@@ -64,6 +64,7 @@ struct Tpl {
     media: String,
     start: u64,
     timescale: f64,
+    presentation_time_offset: u64,
     duration: Option<u64>,
     /// `(t, d, r)` of every `<S>`.
     timeline: Vec<(Option<u64>, u64, i64)>,
@@ -269,6 +270,7 @@ fn template_src(
         media,
         start: first("startNumber").and_then(|v| v.trim().parse().ok()).unwrap_or(1),
         timescale: first("timescale").and_then(|v| v.trim().parse::<f64>().ok()).filter(|t| *t > 0.0).unwrap_or(1.0),
+        presentation_time_offset: first("presentationTimeOffset").and_then(|v| v.trim().parse().ok()).unwrap_or(0),
         duration: first("duration").and_then(|v| v.trim().parse().ok()),
         timeline,
         rep_id: rep_id.to_string(),
@@ -364,7 +366,8 @@ impl DashRep {
                 };
                 let mut segments: Vec<Segment> = Vec::new();
                 if !t.timeline.is_empty() {
-                    let end_ticks = (self.period_dur * t.timescale) as u64;
+                    let end_ticks = ((self.period_dur * t.timescale) as u64)
+                        .checked_add(t.presentation_time_offset).ok_or(StreamError::Unsupported)?;
                     let mut cursor: u64 = 0;
                     let mut number = t.start;
                     for (i, (tt, d, r)) in t.timeline.iter().enumerate() {
@@ -451,7 +454,7 @@ pub fn parse(text: &str, base: &str) -> Result<Dash, StreamError> {
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
 
-    let (mpd_base, _) = base_of(root, base);
+    let (mpd_base, mpd_has) = base_of(root, base);
     let (period_base, period_has) = base_of(period, &mpd_base);
     let mut video = Vec::new();
     let mut audio = Vec::new();
@@ -470,7 +473,7 @@ pub fn parse(text: &str, base: &str) -> Result<Dash, StreamError> {
             let (rep_base, rep_has) = base_of(rep, &adapt_base);
             let prefix = if kind == Kind::Video { "v" } else { "a" };
             let id = format!("{prefix}{ai}.{ri}");
-            let r = build_rep(rep, adapt, period, &rep_base, period_has || adapt_has || rep_has, id, duration_sec)?;
+            let r = build_rep(rep, adapt, period, &rep_base, mpd_has || period_has || adapt_has || rep_has, id, duration_sec)?;
             if kind == Kind::Video {
                 video.push(r);
             } else {
@@ -507,6 +510,24 @@ mediaPresentationDuration=\"PT30S\">{body}</MPD>"
 
     fn urls(p: &MediaPlan) -> Vec<String> {
         p.segments.iter().map(|s| s.url.clone()).collect()
+    }
+
+    #[test]
+    fn open_timeline_ends_at_period_offset_plus_duration() {
+        let text = r#"<MPD type="static" mediaPresentationDuration="PT6S"><Period><AdaptationSet mimeType="video/mp4"><SegmentTemplate timescale="1000" presentationTimeOffset="90000" media="$Time$.m4s"><SegmentTimeline><S t="90000" d="2000" r="-1"/></SegmentTimeline></SegmentTemplate><Representation id="v"/></AdaptationSet></Period></MPD>"#;
+        let plan = parse(text, BASE).unwrap().video[0].plan().unwrap();
+        assert_eq!(plan.segments.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(), vec![
+            "https://cdn.test/dash/90000.m4s", "https://cdn.test/dash/92000.m4s", "https://cdn.test/dash/94000.m4s"
+        ]);
+    }
+
+    #[test]
+    fn mpd_level_base_url_resolves_single_file_representation() {
+        let text = r#"<MPD type="static" mediaPresentationDuration="PT6S"><BaseURL>movie.mp4</BaseURL><Period><AdaptationSet mimeType="video/mp4"><Representation id="v"><SegmentBase indexRange="0-10"/></Representation></AdaptationSet></Period></MPD>"#;
+        let plan = parse(text, BASE).unwrap().video[0].plan().unwrap();
+        assert_eq!(plan.segments.len(), 1);
+        assert!(plan.segments[0].whole_file);
+        assert_eq!(plan.segments[0].url, "https://cdn.test/dash/movie.mp4");
     }
 
     #[test]

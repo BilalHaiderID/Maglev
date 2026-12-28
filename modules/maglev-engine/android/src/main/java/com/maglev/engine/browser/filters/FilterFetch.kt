@@ -1,6 +1,7 @@
 package com.maglev.engine.browser.filters
 
 import org.json.JSONArray
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -255,20 +256,37 @@ object FilterFetch {
     }
 
     internal fun readCapped(input: InputStream, host: String?, contentLength: Long = -1): String {
-        // The header is a hint, never authority: both the buffer and bytes read remain capped if it is wrong.
-        val start = if (contentLength in 1..MAX_BYTES.toLong()) contentLength.toInt() else 16 * 1024
-        var bytes = ByteArray(start)
-        var total = 0
-        while (true) {
-            if (total == MAX_BYTES) {
+        val limited = object : FilterInputStream(input) {
+            private var remaining = MAX_BYTES
+
+            private fun atLimit(): Int {
                 if (input.read() >= 0) throw FetchException("LIST_TOO_LARGE", "That list is too big (over 10 MB).", host)
-                break
+                return -1
             }
-            if (total == bytes.size) bytes = bytes.copyOf(minOf(MAX_BYTES, maxOf(bytes.size * 2, total + 1)))
-            val n = input.read(bytes, total, bytes.size - total)
-            if (n < 0) break
-            total += n
+
+            override fun read(): Int {
+                if (remaining == 0) return atLimit()
+                val byte = input.read()
+                if (byte >= 0) remaining--
+                return byte
+            }
+
+            override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                if (length == 0) return 0
+                if (remaining == 0) return atLimit()
+                val count = input.read(bytes, offset, minOf(length, remaining))
+                if (count > 0) remaining -= count
+                return count
+            }
         }
-        return String(bytes, 0, total, Charsets.UTF_8)
+        val reader = limited.reader(Charsets.UTF_8)
+        // The byte count is only a small allocation hint for the decoded string.
+        val text = StringBuilder(contentLength.coerceIn(0, 64 * 1024L).toInt())
+        val chars = CharArray(8 * 1024)
+        while (true) {
+            val count = reader.read(chars)
+            if (count < 0) return text.toString()
+            text.append(chars, 0, count)
+        }
     }
 }

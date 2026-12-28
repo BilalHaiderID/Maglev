@@ -393,6 +393,8 @@ export interface ResolveActivity {
 
 /** Additional engine error facts. Never holds a cookie name or value. */
 export interface ErrorDetails {
+  /** The failed playlist read used private browsing rules. */
+  private_read?: boolean;
   /** The transfer was retired but file cleanup could not be confirmed. */
   rowRemoved?: boolean;
   /** The site that asked for an account (`youtube.com`), after the alias table. */

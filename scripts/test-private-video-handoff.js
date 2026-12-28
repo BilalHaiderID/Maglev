@@ -254,11 +254,11 @@ const checks = {
   },
   'an explicitly used private playlist site is independent of the next-time question'() {
     const picker = read('app/choose-videos.tsx');
-    assert(picker.includes("setPrivateSite(privateOpen && mode === 'on' && used ? res.signIn : null)"));
+    assert(picker.includes("setPrivateSite((privateOpen || privateUrl.current === url) && mode === 'on' && used ? res.signIn : null)"));
     assert(picker.includes('postGeneration: privateSite.postGeneration'));
     assert(sites.includes('val postGeneration: String = SignInGrants.postGeneration()') && sites.includes('use.copy(postGeneration = read.postGeneration)'));
     assert(picker.includes('setPrivateSite(null)'));
-    assert(picker.includes('const queueSite = privateOpen ? privateSite?.site : accountSite'));
+    assert(picker.includes('const queueSite = privateQueue ? privateSite?.site : accountSite'));
     assert(picker.includes('...(queueSite ? { usedSite: queueSite, useAccount } : {})'));
   },
   'private takeover discards a prepared disk write before the last release'() {

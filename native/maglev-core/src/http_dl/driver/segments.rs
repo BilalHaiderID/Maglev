@@ -1201,7 +1201,8 @@ impl Downloads {
                     },
                     _ = tick.tick() => {
                         let now = Instant::now();
-                        let held = held_of(&shared.snapshot());
+                        let layout = shared.snapshot();
+                        let held = held_of(&layout);
                         let bytes = shared.bytes.load(Ordering::Relaxed);
                         let delta = bytes.saturating_sub(last_bytes);
                         last_bytes = bytes;
@@ -1255,11 +1256,10 @@ impl Downloads {
                         }
                         if last_flush.elapsed() >= SIDECAR_FLUSH {
                             last_flush = Instant::now();
-                            if let Some(ev) = self.flush_parts(id, &shared, &mut side, &side_path) {
+                            if let Some(ev) = self.checkpoint_changes(id, &shared, &layout, &mut side, &side_path) {
                                 break Outcome::Event(ev);
                             }
                         }
-                        let layout = shared.snapshot();
                         for r in running.values() {
                             if r.trial && r.started.elapsed() >= ROOM_ANSWER && !r.moved(&layout) && stopped.insert(r.idx()) {
                                 r.abort.abort();
@@ -1630,6 +1630,16 @@ impl Downloads {
         PartsEnd::Fallback
     }
 
+    /// A paced part can spend many ticks filling a write buffer or waiting for Retry-After.
+    /// Compare the entire layout, since moving a boundary need not change the total held.
+    /// Stop and final flushes always go through the unconditional path.
+    fn checkpoint_changes(
+        &self, id: &str, shared: &PartsShared, layout: &[Segment], side: &mut Sidecar, path: &Path,
+    ) -> Option<Event> {
+        if layout == side.segments { return None; }
+        self.flush_parts(id, shared, side, path)
+    }
+
     /// Saves the layout of a split run, once its bytes are on storage. When they can't be put there the older record stays,
     /// and what comes back is the event to stop with (`sync_failed`).
     fn flush_parts(&self, id: &str, shared: &PartsShared, side: &mut Sidecar, path: &Path) -> Option<Event> {
@@ -1641,7 +1651,10 @@ impl Downloads {
             match self.sync_bytes(id, || shared.file.sync_data()) {
                 Ok(Synced::OnStorage) => {
                     side.segments = segments;
-                    self.save_side(id, ticket, side, path);
+                    if !self.save_side(id, ticket, side, path) {
+                        // Retry publication even if no further bytes arrive.
+                        side.segments.clear();
+                    }
                     None
                 }
                 Ok(Synced::NoSyncHere) => None,
@@ -3743,6 +3756,24 @@ mod tests {
             });
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn idle_ticks_skip_sync_but_changed_layouts_still_sync() {
+        let (_rt, dir, d, file) = super::super::tests::gap_download("idle_part_checkpoint");
+        let path = sidecar_path(&dir, "a.bin");
+        let mut side = Sidecar::new("https://x.test/a.bin", "a.bin", Some(1000), Some("\"v\"".into()));
+        let shared = PartsShared::new(file, vec![Segment { start: 0, end: 999, pos: 600 }], 1000, "\"v\"".into(), 0, Arc::default());
+        assert!(d.flush_parts("dl_a", &shared, &mut side, &path).is_none());
+        assert_eq!(Sidecar::load(&path).unwrap().segments, shared.snapshot());
+        *d.sync_fails_test.lock() = Some(libc::ENOSPC);
+        for _ in 0..5 {
+            assert!(d.checkpoint_changes("dl_a", &shared, &shared.snapshot(), &mut side, &path).is_none());
+        }
+        *shared.segs.lock() = vec![Segment { start: 0, end: 799, pos: 600 }, Segment { start: 800, end: 999, pos: 800 }];
+        assert!(d.checkpoint_changes("dl_a", &shared, &shared.snapshot(), &mut side, &path).is_some());
+        assert_eq!(Sidecar::load(&path).unwrap().segments.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // A device file takes no sync, so it stands for a file system that has none. Nothing was lost there, so the download

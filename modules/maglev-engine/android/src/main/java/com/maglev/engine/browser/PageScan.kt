@@ -1544,7 +1544,7 @@ object StreamSniff {
     function media(ev){
       if (playing) playing.follow(ev);
       var v = ev.target;
-      if (detached || blobSent || !v || v.tagName !== 'VIDEO') return;
+      if (detached || blobSent || !v || (v.tagName !== 'VIDEO' && v.tagName !== 'AUDIO')) return;
       if (!/^blob:/i.test(String(v.currentSrc || v.src || ''))) return;
       if (owner) notifyBlob();
       else if (first) earlyBlob = true;

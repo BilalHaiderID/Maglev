@@ -8,6 +8,8 @@ import com.maglev.engine.browser.filters.HostBudget
 import com.maglev.engine.browser.filters.LookupBucket
 import com.maglev.engine.browser.filters.ReplyCaches
 import com.maglev.engine.browser.filters.UrlAnswer
+import com.maglev.engine.browser.filters.WorldExceptions
+import com.maglev.engine.browser.filters.WorldQuestion
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -18,6 +20,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CosmeticBridgeTest {
+    @Test
+    fun worldExceptionsAreBoundedAndStayWithTheirWebView() {
+        val cache = WorldExceptions()
+        val selectors = """[".ad", "#slot > .ad"]"""
+        val generation = cache.generation
+        val key = cache.remember(generation, selectors)
+        assertEquals(selectors, cache.find(generation, key))
+        assertNull(WorldExceptions().find(generation, key))
+        cache.restore(generation, key, "[]")
+        assertEquals(selectors, cache.find(generation, key))
+        repeat(8) { cache.remember(generation, """[".other-$it"]""") }
+        assertNull(cache.find(generation, key))
+        cache.restore(generation, key, selectors)
+        assertEquals(selectors, cache.find(generation, key))
+        cache.clear()
+        cache.restore(generation, key, selectors)
+        assertNull(cache.find(cache.generation, key))
+        cache.restore(cache.generation, key, selectors)
+        assertNull(cache.find(cache.generation, key))
+        val tooLarge = cache.remember(cache.generation, "x".repeat(CosmeticBridge.MAX_REPLY_CHARS + 1))
+        assertNull(cache.find(cache.generation, tooLarge))
+    }
+
     @Test fun bucketsAreIsolatedPerSurface() {
         var now = 1_000L
         val budget = HostBudget(maxHosts = 4, maxCalls = 2, windowMs = 10_000L, clock = { now })
@@ -450,6 +475,20 @@ class CosmeticBridgeTest {
     @Test fun aTabNeverFindsWhatAnotherTabAskedFor() {
         ReplyCaches().of(privatePage = false).put(1L, address, "{}")
         assertNull(ReplyCaches().of(privatePage = false).get(1L, address))
+    }
+
+    @Test fun queuedPrivateQuestionsKeepTheOriginalPageAndRetiredCache() {
+        val caches = ReplyCaches()
+        val page = BridgePage("private.example", "https", true) { true }
+        val queued = WorldQuestion(page, caches)
+        val original = caches.of(true)
+        caches.dropPrivate()
+        val next = WorldQuestion(BridgePage("normal.example", "https", false) { true }, caches)
+        queued.cache.put(1L, address, "{}")
+        assertSame(page, queued.asker)
+        assertSame(original, queued.cache)
+        assertNull(next.cache.get(1L, address))
+        assertNull(caches.of(true).get(1L, address))
     }
 
     @Test fun privateAnswersGoWithTheirPageAndALateOneDoesNotComeBack() {

@@ -4,7 +4,7 @@
 //! math) are in `http_dl::stream`; this file holds what needs the list, the files and the machine:
 //!
 //! - `do_probe_stream`: reads the playlist, picks the name, sets the size estimate (`estBytes`).
-//! - `transfer_stream`: reads the playlist again, then fetches the segments of each track: as many at once as the
+//! - `transfer_stream`: takes the probe plan or resolves again, then fetches the segments of each track: as many at once as the
 //!   setting says, written strictly in order, each through the download client (headers, proxy, LAN rules). A segment
 //!   that has arrived waits in memory for the ones before it and gives its request to the next segment. A server that
 //!   takes fewer requests than the setting gets as many as it takes, each free one at once for the next segment; it is
@@ -510,9 +510,9 @@ impl Downloads {
         new_parts: Option<&PartsSpec>,
     ) -> Result<Resolved, ResolveFail> {
         if spec.kind != StreamKind::Parts {
-            let resolved = stream::resolve(ctx, url, spec).await?;
             // An audio save (`.m4a`, or `.mp3` made from it) takes only the sound of the stream.
             let audio = self.update(id, |r, _| r.extract_audio).unwrap_or(false);
+            let resolved = stream::resolve_for_mode(ctx, url, spec, audio).await?;
             return Ok(if audio { resolved.audio_only() } else { resolved });
         }
         // A relink brings its own two links, which are stored only once the link is accepted.
@@ -601,6 +601,17 @@ impl Downloads {
                 // The name is fixed at the first probe. A later probe (a new link, a restart) that no longer finds one
                 // MPEG-TS track has bytes that already end as the `.mp4` the name says, with no rewrap.
                 rec.remux_to_mp4 = false;
+            }
+            // Keep signed segment URLs only for this task's direct handoff. Queues, relinks and
+            // interrupted transfers release the plan in step_locked and must resolve afresh.
+            if st.kind != StreamKind::Parts && rec.existing.is_none() && rec.held == 0 && rec.url == url
+                && matches!(rec.state, State::Resolving | State::Downloading)
+            {
+                if let Some(live) = inner.live.get_mut(id) {
+                    if live.task.as_ref().map(|t| t.id()) == tokio::task::try_id() {
+                        live.probed_stream = Some((Instant::now(), url, st.spec(), resolved));
+                    }
+                }
             }
         }
         Ok(())
@@ -1016,6 +1027,16 @@ impl Downloads {
 
     /// The transfer task of a stream download.
     pub(super) async fn transfer_stream(self: Arc<Self>, id: String) {
+        let mut expired = false;
+        self.clone().stream_attempt(id.clone(), &mut expired).await;
+        if expired && self.state_of(&id) == Some(State::Downloading) {
+            // The single-use plan has been consumed. Drop the first attempt's files, lanes and
+            // pending bodies before resolving again. A second expiry follows normal status handling.
+            self.stream_attempt(id, &mut expired).await;
+        }
+    }
+
+    async fn stream_attempt(self: Arc<Self>, id: String, expired: &mut bool) {
         // A download restored before its probe ran has no name yet.
         let probed = self.update(&id, |r, _| !r.name.is_empty()).unwrap_or(false);
         if !probed {
@@ -1095,11 +1116,16 @@ impl Downloads {
             return;
         };
 
-        // Read the playlists again: segment links are never saved. Verify a
-        // recovered prefix against the exact resolved plan the writer will use.
+        // A fresh start already fetched these playlists. Never reuse that plan for a retry or recovery.
+        let mut initial = self.update(&id, |_, live| live.probed_stream.take()).flatten()
+            .filter(|(when, source, pick, _)| !verify && bytes == 0 && done == 0
+                && source == &url && pick == &spec && when.elapsed() < Duration::from_secs(10))
+            .map(|(_, _, _, plan)| plan);
+        let reused_probe = initial.is_some();
         let (resolved, mut runs) = loop {
             let active = || self.state_of(&id) == Some(State::Downloading);
             if !active() { return; }
+            if let Some(plan) = initial.take() { break (plan, Vec::new()); }
             let failure = match self.resolve_stream(&id, &ctx, &url, &spec, None).await {
                 Ok(r) if !verify => break (r, Vec::new()),
                 Ok(r) => {
@@ -1318,6 +1344,10 @@ impl Downloads {
                         if !self.stall_retry(&id, Some(&mut clock)).await {
                             return;
                         }
+                    }
+                    TrackEnd::Status(404 | 410, _) if reused_probe && runs.iter().all(|r| r.done == 0 && r.bytes == 0) => {
+                        *expired = true;
+                        return;
                     }
                     TrackEnd::Status(s, ra) => {
                         if !self.stream_kept(&c, &mut runs) {
@@ -2486,6 +2516,8 @@ mod tests {
 
     #[derive(Default)]
     struct HlsStats {
+        playlists: AtomicUsize,
+        expire_plan: AtomicBool,
         redistribute: std::sync::atomic::AtomicBool,
         /// Path of every segment request and whether it came through the Boost relay.
         nets: Mutex<Vec<(String, bool)>>,
@@ -2629,6 +2661,7 @@ mod tests {
             return sock.shutdown().await;
         }
         if matches!(path.as_str(), "/index.m3u8" | "/english.m3u8" | "/hindi.m3u8" | "/large.m3u8") {
+            st.playlists.fetch_add(1, Ordering::SeqCst);
             let mut m = String::from("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n");
             if st.keyed.load(Ordering::SeqCst) {
                 m.push_str("#EXT-X-KEY:METHOD=AES-128,URI=\"key\",IV=0x00000000000000000000000000000000\n");
@@ -2659,10 +2692,17 @@ mod tests {
                 let index = if position == PIECES { 4 * PIECES } else { first + position };
                 m.push_str(&format!("#EXTINF:{duration},\nseg{index}.ts\n"));
             }
+            if st.expire_plan.swap(false, Ordering::SeqCst) {
+                m = m.replace("seg0.ts", "expired.ts");
+            }
             m.push_str("#EXT-X-ENDLIST\n");
             let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/vnd.apple.mpegurl\r\nConnection: close\r\n\r\n", m.len());
             sock.write_all(head.as_bytes()).await?;
             sock.write_all(m.as_bytes()).await?;
+            return sock.shutdown().await;
+        }
+        if path == "/expired.ts" {
+            sock.write_all(b"HTTP/1.1 410 Gone\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await?;
             return sock.shutdown().await;
         }
         if path == "/key" {
@@ -2780,11 +2820,12 @@ mod tests {
         crate::boost::set_network(0);
     }
 
-    async fn run_hls(tag: &str, refuse_mobile: bool, boost_enabled: bool) -> (Arc<Downloads>, PathBuf, Arc<HlsStats>, Value, u64) {
+    async fn run_hls(tag: &str, refuse_mobile: bool, boost_enabled: bool, expire_plan: bool) -> (Arc<Downloads>, PathBuf, Arc<HlsStats>, Value, u64) {
         boost_on(tag);
         crate::boost::set_enabled(boost_enabled);
         let d = dir(tag);
         let (port, stats) = serve_hls(refuse_mobile).await;
+        stats.expire_plan.store(expire_plan, Ordering::SeqCst);
         let m = Downloads::build(tokio::runtime::Handle::current(), None, &d, &d, None, vec![]);
         m.boost_test.store(true, Ordering::Relaxed);
         let url = format!("http://127.0.0.1:{port}/index.m3u8");
@@ -2818,7 +2859,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stream_segments_also_come_over_mobile_data_and_are_written_in_order() {
         let _g = crate::boost::test_lock();
-        let (_m, d, stats, snap, most_mobile) = run_hls("hls-on", false, true).await;
+        let (_m, d, stats, snap, most_mobile) = run_hls("hls-on", false, true, false).await;
         let name = snap["name"].as_str().unwrap().to_string();
         assert_eq!(std::fs::read(d.join(&name)).unwrap(), whole_stream());
         let nets = stats.nets.lock();
@@ -2844,7 +2885,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refused_mobile_segment_turns_boost_off_and_wifi_fetches_it_again() {
         let _g = crate::boost::test_lock();
-        let (m, d, stats, snap, _) = run_hls("hls-403", true, true).await;
+        let (m, d, stats, snap, _) = run_hls("hls-403", true, true, false).await;
         let name = snap["name"].as_str().unwrap().to_string();
         assert_eq!(std::fs::read(d.join(&name)).unwrap(), whole_stream());
         assert!(stats.refused.load(Ordering::SeqCst) >= 1, "mobile data was never refused");
@@ -3208,9 +3249,19 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expired_first_segment_refreshes_the_probe_once_before_writing() {
+        let _g = crate::boost::test_lock();
+        let (_m, d, stats, snap, _) = run_hls("expired-plan", false, false, true).await;
+        assert_eq!(stats.playlists.load(Ordering::SeqCst), 2);
+        assert_eq!(std::fs::read(d.join(snap["name"].as_str().unwrap())).unwrap(), whole_stream());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn with_boost_off_stream_segments_never_use_the_relay() {
         let _g = crate::boost::test_lock();
-        let (_m, d, stats, snap, _) = run_hls("hls-off", false, false).await;
+        let (_m, d, stats, snap, _) = run_hls("hls-off", false, false, false).await;
+        assert_eq!(stats.playlists.load(Ordering::SeqCst), 1, "immediate transfer repeated the probe");
         assert_eq!(std::fs::read(d.join(snap["name"].as_str().unwrap())).unwrap(), whole_stream());
         assert!(stats.nets.lock().iter().all(|(_, mobile)| !*mobile));
         assert_eq!(snap["bytes_mobile"].as_u64(), Some(0));

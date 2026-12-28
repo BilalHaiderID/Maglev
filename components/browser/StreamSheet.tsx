@@ -509,7 +509,7 @@ export function StreamSheet({ item, pageTitle, userAgent = '', pageUrl = '', all
             variant="secondary"
             fullWidth
             onPress={() => {
-              void onCopyLink(it.url).then((ok) => ok && flashCopied(copiedCopy.link));
+              void onCopyLink(headerTarget().url).then((ok) => ok && flashCopied(copiedCopy.link));
             }}
             disabled={adding}
           />
