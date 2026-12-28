@@ -153,6 +153,14 @@ class CosmeticBridgeTest {
         assertTrue(budget.take(LookupBucket.WORLD, "shop.example"))
     }
 
+    @Test fun rejectedAndAlreadyBoundQuestionsDoNotReadTheCurrentPage() {
+        val bridge = CosmeticBridge(page = { error("unexpected page lookup") })
+        val original = BridgePage("shop.example", "https", privatePage = true) { false }
+        assertEquals(CosmeticBridge.EMPTY, bridge.hiddenIds(null, "[]", "[]"))
+        assertEquals(CosmeticBridge.EMPTY, bridge.hiddenIds("x".repeat(CosmeticBridge.MAX_ARG_CHARS + 1), "[]", "[]"))
+        assertEquals(CosmeticBridge.EMPTY, bridge.answerIds("[]", "[]", "[]", fromWorld = true, asker = original))
+    }
+
     // The page is read only for a question that is within its allowance, so the reads count those.
     @Test fun aPageCannotSpendTheIsolatedWorldsClassAndIdQuestions() {
         var reads = 0
