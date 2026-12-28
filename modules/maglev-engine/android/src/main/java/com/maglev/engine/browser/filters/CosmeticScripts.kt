@@ -705,10 +705,11 @@ object CosmeticScripts {
     var waiting = {}, seq = 0, started = false;
     // borrowed: a blank frame's address is that of the page that wrote it, so what Maglev noted of it says nothing of this frame.
     var page = frameAddress(), borrowed = page !== location.href, waits = [1000, 4000, 11000];
-    function init() { h.postMessage(JSON.stringify({ t: 'init', url: page, borrowed: borrowed })); }
-    var askIds = function (kind, payload, cb) {
+    function init() { h.postMessage(JSON.stringify({ t: 'init', borrowed: borrowed, url: page })); }
+    var askIds = function (kind, data, cb) {
       var n = ++seq;
-      payload.t = 'ids'; payload.n = n;
+      var payload = { t: 'ids', n: n, frame: !!data.frame, classes: data.classes, ids: data.ids, exceptions: data.exceptions };
+      if (data.exceptionKey) payload.exceptionKey = data.exceptionKey;
       var exceptions = payload.exceptions;
       if (payload.exceptionKey) delete payload.exceptions;
       waiting[n] = function receive(m) {
@@ -727,7 +728,7 @@ object CosmeticScripts {
     // The rules for the blank frames in this page, asked for once, when the first one is found. "borrowed" has Maglev send
     // the styles as well: what it gave this page's start script never got into those frames.
     var frameRules = null, inLine = [], frameWaits = waits.slice();
-    function askFrameRules() { h.postMessage(JSON.stringify({ t: 'init', url: page, borrowed: true })); }
+    function askFrameRules() { h.postMessage(JSON.stringify({ t: 'init', borrowed: true, url: page })); }
     var rulesForFrames = function (cb) {
       if (frameRules) { cb(frameRules); return; }
       if (inLine.push(cb) === 1) askFrameRules();

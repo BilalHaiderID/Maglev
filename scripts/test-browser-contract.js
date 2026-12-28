@@ -902,8 +902,12 @@ check('bridge methods are capped per host and ignore a caller-supplied page', ()
   const gate = start.indexOf("typeof r.generichide !== 'boolean') return");
   assert(gate > 0 && gate < start.indexOf('append(SOCKETS)') && gate < start.indexOf('append(FRAMES)'), 'an answer with generichide is what gets sockets and frames wrapped');
   assert(/answerUrl\(m\.optString\("url"\), isMainFrame, LookupBucket\.WORLD\)\s*val answer = worldReply\(a, startScriptActive, m\.optBoolean\("borrowed"\)\)/.test(bridge), 'the isolated world has an allowance no page can spend');
-  assert(/worker\.execute \{\s*if \(worldSession !== session \|\| session\.generation != generation\) return@execute\s*val answer = answerWorldMessage\(session, generation, m, isMainFrame\)\s*mainHandler\.post \{\s*if \(worldSession === session && session\.generation == generation\) reply\.postMessage\(answer\)/.test(bridge), 'the worker looks up isolated rules and the main thread sends the reply');
-  assert(/if \(top\) topWorldWorker else frameWorldWorker/.test(bridge) && /ArrayBlockingQueue<Runnable>\(32\)/.test(bridge), 'frame work cannot fill the page queue, and the queues are bounded');
+  const worldMessage = bridge.slice(bridge.indexOf('private fun onWorldMessage('), bridge.indexOf('private fun answerWorldMessage('));
+  const enqueue = worldMessage.indexOf('worker.execute');
+  assert(enqueue > 0 && worldMessage.indexOf('JSONObject(data)') > enqueue &&
+    worldMessage.indexOf('deliver(if (session.generation') > worldMessage.indexOf('mainHandler.post'),
+    'decode runs on the worker and a live document receives a retry if its generation changed');
+  assert(/if \(isMainFrame && !frame\) topWorldWorker else frameWorldWorker/.test(bridge) && /ArrayBlockingQueue<Runnable>\(32\)/.test(bridge), 'frame work cannot fill the page queue, and the queues are bounded');
   // A page that spent this could hold back the hiding for as long as it likes.
   assert(/fun hiddenIds\([^)]*\): String = answerIds\(classes, ids, exceptions, fromWorld = false\)/.test(bridge) && /"ids" -> \{[\s\S]{0,650}?fromWorld = true/.test(bridge), 'the isolated world\'s class and id questions are not counted with the page\'s');
   // The page and its ad frames sharing one, a page full of ads could keep its own new ones on screen.
@@ -1793,6 +1797,8 @@ check('both scripts, put together, work in a sandboxed frame that may not have s
     const h = { postMessage(text) {
       const m = JSON.parse(text);
       got.asked.push(m);
+      if (m.t === 'init') assert.match(text, /^\{"t":"init","borrowed":true,"url":/);
+      else assert.match(text, /^\{"t":"ids","n":\d+,"frame":false,"classes":/);
       const calls = [call('setLocalStorageItem', 'k', 'true'), call('removeAttr', 'data-lock')];
       h.onmessage({ data: JSON.stringify(m.t === 'init' ? { t: 'init', ...rules, script_calls: calls } : { t: 'ids', n: m.n, selectors: ['.ad'] }) });
     } };

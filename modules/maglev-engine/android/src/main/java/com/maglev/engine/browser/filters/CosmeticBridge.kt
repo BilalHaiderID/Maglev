@@ -266,25 +266,44 @@ class CosmeticBridge(
     ) {
         if (worldSession !== session) return
         val data = message.data ?: return
-        if (data.length > MAX_ARG_CHARS * 2 + MAX_REPLY_CHARS + 1024) return
-        val m = try { JSONObject(data) } catch (_: Exception) { return }
-        val type = m.optString("t")
-        if (type != "init" && type != "ids") return
-        val top = isMainFrame && if (type == "init") !m.optBoolean("borrowed") else !m.optBoolean("frame")
-        val worker = if (top) topWorldWorker else frameWorldWorker
+        // The isolated script writes these fields first. Only inspect the small header
+        // here, so a large selector list is decoded on the worker that handles it.
+        val header = data.take(64)
+        val ids = WORLD_IDS.find(header)
+        val init = WORLD_INIT.find(header)
+        if (ids == null && init == null) return
+        val type = if (ids != null) "ids" else "init"
+        val frame = (ids ?: init)?.groupValues?.last() == "true"
+        val sequence = ids?.groupValues?.get(1)?.toLongOrNull()
+        val worker = if (isMainFrame && !frame) topWorldWorker else frameWorldWorker
+        fun response(retry: Boolean): String = JSONObject().apply {
+            put("t", type)
+            if (sequence != null) put("n", sequence)
+            if (retry) put("again", true)
+        }.toString()
+        fun deliver(text: String) {
+            if (worldSession !== session) return
+            try { reply.postMessage(text) }
+            catch (_: IllegalStateException) { /* The receiving document went away. */ }
+        }
+        if (data.length > MAX_ARG_CHARS * 2 + MAX_REPLY_CHARS + 1024) {
+            deliver(response(retry = false))
+            return
+        }
         val generation = session.generation
         try {
             worker.execute {
-                if (worldSession !== session || session.generation != generation) return@execute
-                val answer = answerWorldMessage(session, generation, m, isMainFrame)
+                if (worldSession !== session) return@execute
+                val answer = if (session.generation == generation) {
+                    val m = try { JSONObject(data) } catch (_: Exception) { null }
+                    if (m != null) answerWorldMessage(session, generation, m, isMainFrame) else response(retry = false)
+                } else null
                 mainHandler.post {
-                    if (worldSession === session && session.generation == generation) reply.postMessage(answer)
+                    deliver(if (session.generation == generation && answer != null) answer else response(retry = true))
                 }
             }
         } catch (_: RejectedExecutionException) {
-            val again = JSONObject(ASK_AGAIN).put("t", type)
-            if (type == "ids") again.put("n", m.optInt("n"))
-            reply.postMessage(again.toString())
+            deliver(response(retry = true))
         }
     }
 
@@ -304,12 +323,12 @@ class CosmeticBridge(
                 // frame: the page's script asks for a blank frame in it, so it counts with the frames.
                 val key = m.optString("exceptionKey")
                 val inline = m.optJSONArray("exceptions")?.toString()
-                val exceptions = if (key.isEmpty() || session.belongs(generation, key)) session.find(generation, key) ?: inline else null
+                val exceptions = session.find(generation, key) ?: inline
                 val a = if (exceptions == null) JSONObject().put("missingExceptions", true) else JSONObject(
                     answerIds(m.optJSONArray("classes")?.toString(), m.optJSONArray("ids")?.toString(), exceptions, fromWorld = true, top = isMainFrame && !m.optBoolean("frame")),
                 )
                 if (inline != null && key.isNotEmpty()) session.restore(generation, key, inline)
-                a.put("t", "ids").put("n", m.optInt("n")).toString()
+                a.put("t", "ids").put("n", m.optLong("n")).toString()
             }
             else -> EMPTY
         }
@@ -371,6 +390,8 @@ class CosmeticBridge(
     companion object {
         private const val TAG = "CosmeticBridge"
         private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+        private val WORLD_IDS = Regex("""^\{"t":"ids","n":([0-9]{1,12}),"frame":(true|false),""")
+        private val WORLD_INIT = Regex("""^\{"t":"init","borrowed":(true|false),""")
 
         // The page's own work has room even when its children fill their queue. Share both workers across tabs.
         private val topWorldWorker = worldWorker("maglev-cosmetic-page")
