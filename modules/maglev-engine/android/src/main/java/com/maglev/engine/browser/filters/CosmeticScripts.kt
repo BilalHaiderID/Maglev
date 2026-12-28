@@ -85,9 +85,9 @@ object CosmeticScripts {
       var m = /^\/(.+)\/([imsu]*)$/.exec(arg);
       try { return m ? new RegExp(m[1], m[2]) : null; } catch (e) { return null; }
     }
-    function textMatch(arg, text) {
+    function textTest(arg) {
       var re = regexOf(arg);
-      return re ? re.test(text) : text.indexOf(arg) !== -1;
+      return re ? function (text) { return re.test(text); } : function (text) { return text.indexOf(arg) !== -1; };
     }
     function unquote(s) { s = s.trim(); return /^(["']).*\1$/.test(s) ? s.slice(1, -1) : s; }
     function nameValue(arg) {
@@ -99,20 +99,28 @@ object CosmeticScripts {
       if (re) return re;
       try { return new RegExp('^' + s.replace(/[.+?^()|[\]\\{}$]/g, '\\$&').replace(/\*/g, '.*') + '$'); } catch (e) { return null; }
     }
-    function attrMatch(el, arg) {
-      var nv = nameValue(arg), nr = globRe(nv[0]), vr = nv[1] === null ? null : globRe(nv[1]);
-      var names = el.getAttributeNames();
-      for (var i = 0; i < names.length; i++) {
-        if (!nr.test(names[i])) continue;
-        if (vr === null || vr.test(el.getAttribute(names[i]))) return true;
+    // Arguments are constant for the life of this filter. Compile once when a selector first has candidates.
+    // regexOf accepts no global or sticky flag, so a test never carries a cursor to the next element.
+    function elementTest(type, arg) {
+      if (type === 'has-text') {
+        var matches = textTest(arg);
+        return function (el) { return matches(el.textContent || ''); };
       }
-      return false;
-    }
-    function cssMatch(el, arg, pseudo) {
+      if (type === 'matches-attr') {
+        var nv = nameValue(arg), nr = globRe(nv[0]), vr = nv[1] === null ? null : globRe(nv[1]);
+        return function (el) {
+          var names = el.getAttributeNames();
+          for (var i = 0; i < names.length; i++) {
+            if (nr.test(names[i]) && (vr === null || vr.test(el.getAttribute(names[i])))) return true;
+          }
+          return false;
+        };
+      }
       var c = arg.indexOf(':');
-      if (c < 0) return false;
+      if (c < 0) return function () { return false; };
       var prop = arg.slice(0, c).trim(), re = globRe(arg.slice(c + 1).trim());
-      return !!re && re.test(getComputedStyle(el, pseudo || null).getPropertyValue(prop));
+      var pseudo = type === 'matches-css-before' ? '::before' : type === 'matches-css-after' ? '::after' : null;
+      return function (el) { return !!re && re.test(getComputedStyle(el, pseudo).getPropertyValue(prop)); };
     }
     function within(els, sel) {
       var out = [];
@@ -145,13 +153,15 @@ object CosmeticScripts {
           }
           els = xs;
         } else if (els === null) return [];
-        else if (t === 'has-text') els = els.filter(function (e) { return textMatch(a, e.textContent || ''); });
-        else if (t === 'min-text-length') els = els.filter(function (e) { return (e.textContent || '').length >= +a; });
-        else if (t === 'matches-attr') els = els.filter(function (e) { return attrMatch(e, a); });
-        else if (t === 'matches-css') els = els.filter(function (e) { return cssMatch(e, a, null); });
-        else if (t === 'matches-css-before') els = els.filter(function (e) { return cssMatch(e, a, '::before'); });
-        else if (t === 'matches-css-after') els = els.filter(function (e) { return cssMatch(e, a, '::after'); });
-        else if (t === 'matches-path') { if (!textMatch(a, location.pathname + location.search)) return []; }
+        else if (t === 'has-text' || t === 'matches-attr' || t === 'matches-css' || t === 'matches-css-before' || t === 'matches-css-after') {
+          if (!els.length) return [];
+          if (!ops[i].test) ops[i].test = elementTest(t, a);
+          els = els.filter(ops[i].test);
+        } else if (t === 'min-text-length') els = els.filter(function (e) { return (e.textContent || '').length >= +a; });
+        else if (t === 'matches-path') {
+          if (!ops[i].test) ops[i].test = textTest(a);
+          if (!ops[i].test(location.pathname + location.search)) return [];
+        }
         else if (t === 'upward') {
           var n = /^\d+$/.test(a) ? +a : 0, up = [];
           for (var k = 0; k < els.length; k++) {
@@ -223,24 +233,29 @@ object CosmeticScripts {
       }, gap);
     }
 
+    if (r.generichide && !procs.length) return;
     function observe() {
       var root = document.documentElement;
       if (!root) return false;
       new MutationObserver(function (list) {
-        for (var i = 0; i < list.length; i++) {
-          var m = list[i];
-          if (m.type === 'attributes') { note(m.target); }
-          else for (var j = 0; j < m.addedNodes.length; j++) scan(m.addedNodes[j]);
+        if (!r.generichide) {
+          for (var i = 0; i < list.length; i++) {
+            var m = list[i];
+            if (m.type === 'attributes') { note(m.target); }
+            else for (var j = 0; j < m.addedNodes.length; j++) scan(m.addedNodes[j]);
+          }
+          later();
         }
-        if (!r.generichide) later();
         laterProcs();
       }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] });
       return true;
     }
     // At once only when the page is parsed: before that there is little to find, and a phone has the most to do.
     function begin(parsed) {
-      if (document.documentElement) scan(document.documentElement);
-      if (!r.generichide) later();
+      if (!r.generichide) {
+        if (document.documentElement) scan(document.documentElement);
+        later();
+      }
       if (!procs.length) return;
       if (parsed) { cancelProcs(); runProcs(); } else laterProcs();
     }

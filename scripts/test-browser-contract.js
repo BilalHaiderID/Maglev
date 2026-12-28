@@ -1406,10 +1406,11 @@ check('script_calls stays optional and lossless, and names only the scriptlets t
 
 // The hider with procedural filters, in a page whose root, parsing and changes the test decides. `runs` counts how often
 // the first filter looked at the page; timers and idle callbacks wait until the test runs them.
-function hiderPage(filters, { state = 'loading', root = true, find = () => [] } = {}) {
+function hiderPage(filters, { state = 'loading', root = true, find = () => [], globals = {} } = {}) {
   const hider = /private const val HIDER_BODY = """([\s\S]*?)"""/.exec(read(`${BROWSER}/filters/CosmeticScripts.kt`))[1];
   const p = { runs: 0, timers: [], idle: [], observers: [], parsed: null };
-  const doc = { nodeType: 1, classList: [], querySelectorAll: () => [] };
+  p.scans = 0;
+  const doc = { nodeType: 1, classList: [], querySelectorAll: () => { p.scans++; return []; } };
   const document = {
     readyState: state,
     documentElement: root ? doc : null,
@@ -1421,7 +1422,7 @@ function hiderPage(filters, { state = 'loading', root = true, find = () => [] } 
   p.changes = () => p.observers[p.observers.length - 1].cb([{ type: 'attributes', target: doc }]);
   p.settle = () => { for (const t of p.timers.splice(0)) t.f(); for (const i of p.idle.splice(0)) i.f(); };
   vm.runInContext(`${hider}\nHider({ sheet: () => {}, ask: () => {} }, { generichide: true, procedural: ${JSON.stringify(filters.map((f) => JSON.stringify(f)))} });`, vm.createContext({
-    document, location: { pathname: '/', search: '' },
+    ...globals, document, location: { pathname: '/', search: '' },
     MutationObserver: class { constructor(cb) { this.cb = cb; p.observers.push(this); } observe() {} disconnect() {} },
     setTimeout: (f, ms) => p.timers.push({ f, ms }), clearTimeout: (id) => { p.timers.splice(id - 1, 1); },
     requestIdleCallback: (f, o) => p.idle.push({ f, ms: o.timeout }), cancelIdleCallback: (id) => { p.idle.splice(id - 1, 1); },
@@ -1447,6 +1448,31 @@ check('procedural filters run at once only when the page is parsed, and wait for
   p.settle();
   assert.strictEqual(p.runs, 2);
   assert.strictEqual(hiderPage([cssFilter('.ad')], { state: 'complete' }).runs, 1, 'a page that is parsed already');
+});
+
+check('procedural filters reuse patterns across candidates and mutations without collecting generic names', () => {
+  let compiled = 0, removed = 0;
+  const filter = cssFilter('.item', { type: 'remove' });
+  filter.selector.push(
+    { type: 'has-text', arg: '/sponsored/i' },
+    { type: 'matches-attr', arg: 'data-*=promo*' },
+    { type: 'matches-css-before', arg: 'color: red' },
+    { type: 'matches-path', arg: '/^[/]/' },
+  );
+  const nodes = Array.from({ length: 100 }, (_, i) => ({
+    textContent: i % 2 ? 'Sponsored' : 'Story',
+    getAttributeNames: () => ['data-tag'], getAttribute: () => 'promotion',
+    remove: () => removed++,
+  }));
+  const p = hiderPage([filter], { state: 'complete', find: () => nodes, globals: {
+    RegExp: class extends RegExp { constructor(...args) { super(...args); compiled++; } },
+    getComputedStyle: (_, pseudo) => ({ getPropertyValue: prop => pseudo === '::before' && prop === 'color' ? 'red' : 'blue' }),
+  } });
+  assert.deepStrictEqual([removed, compiled, p.scans], [50, 5, 0]);
+  p.observers[0].cb([{ type: 'childList', addedNodes: [{ nodeType: 1, classList: [], querySelectorAll: () => { p.scans++; return []; } }] }]);
+  p.settle();
+  assert.deepStrictEqual([removed, compiled, p.scans], [100, 5, 0]);
+  assert.strictEqual(hiderPage([], { state: 'complete' }).observers.length, 0);
 });
 
 check('a procedural filter works however long its argument is', () => {
