@@ -726,8 +726,8 @@ object VideoSiteInfo {
                 if (canExtractM4a(single.f)) extractable += single to o
             } else if (video != null && audio != null) {
                 val sound = if (h != null && h <= SMALL_SOUND_MAX_HEIGHT && smallAudio != null) smallAudio else audio
-                val v = sizeOf(video.f)
-                val a = sizeOf(sound.f)
+                val v = sizeOrRate(video.f, duration)
+                val a = sizeOf(sound.f) ?: streamSizeOf(sound.f, duration)
                 options += Option(
                     "${str(video.f, "format_id") ?: video.index}+${str(sound.f, "format_id") ?: sound.index}", h, false, false, "mp4",
                     if (v != null && a != null) v + a else null, part(video.f), part(sound.f),

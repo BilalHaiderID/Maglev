@@ -102,7 +102,7 @@ export function allQueueQuality(setting: string): 'best' | '1080p' | '720p' | '4
  */
 export function youllGet(p: {
   mode: DownloadMode;
-  picked: Pick<VideoSiteOption, 'height' | 'estBytes' | 'sizeExact' | 'hdr'> & { extractAudio?: boolean };
+  picked: Pick<VideoSiteOption, 'height' | 'estBytes' | 'sizeExact' | 'hdr'> & Partial<Pick<VideoSiteOption, 'audio' | 'extractAudio'>>;
   soundLanguage: string | null;
   soundQuality?: 'small' | 'normal' | null;
   videoAudioKbps?: number | null;
@@ -132,6 +132,11 @@ export function youllGet(p: {
     if (p.subtitleCount > 0) parts.push(`${p.subtitleCount} ${p.subtitleCount === 1 ? 'subtitle' : 'subtitles'}`);
   }
   const est = p.picked.estBytes;
+  if (p.mode === 'video' && p.picked.audio) {
+    // A joined row already includes its selected audio, even after a change of bitrate.
+    const total = est ? `${sizeLabel(est, p.picked.sizeExact)} total` : 'total size unknown';
+    return `${parts.join(', ')}\nVideo + audio · ${total}`;
+  }
   // M4A taken out of a video: the number is what is downloaded, the m4a that comes out is smaller.
   const converted = p.audio ? p.audio.format === 'mp3' || p.audio.format === 'opus' : !!p.mp3;
   const takenOut = p.mode === 'audio' && !converted && p.picked.extractAudio === true;
