@@ -563,7 +563,7 @@ impl Downloads {
             Some(k) => {
                 let Ok(key) = stream::fetch::fetch_vec(ctx, &k.uri, None, 64).await else { return false };
                 let Ok(key): Result<[u8; 16], _> = key.try_into() else { return false };
-                match stream::fetch::decrypt_aes128_cbc(&key, &k.iv, &raw) {
+                match stream::fetch::decrypt_aes128_cbc(&key, &k.iv, raw) {
                     Ok(d) => d,
                     Err(_) => return false,
                 }

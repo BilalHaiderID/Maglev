@@ -373,9 +373,8 @@ pub(super) struct PartsShared {
     refresh_direct: bool,
     /// The parts ask a share link's file address. Its refusals and checks mean that the address ran out.
     share: bool,
-    /// The most bytes one request asks for, or 0 for the whole rest of a part. Set once one part at a time is asked for,
-    /// from a server that slows a long request down.
-    piece: AtomicU64,
+    /// The most bytes one request asks for, or None for the whole rest of a part. Applied to every lane.
+    piece: Option<u64>,
     /// The parts of this run that began as a taken tail. Only locked while `segs` is, or alone.
     taken: Mutex<HashSet<usize>>,
 }
@@ -385,7 +384,7 @@ impl PartsShared {
         PartsShared {
             refresh_direct: false,
             share: false,
-            piece: AtomicU64::new(0),
+            piece: None,
             taken: Mutex::new(HashSet::new()),
             resting: AtomicU32::new(0),
             mobile_active: AtomicU32::new(0),
@@ -809,7 +808,7 @@ impl Downloads {
         typed_host: &str,
         may_refresh: bool,
     ) -> PartsEnd {
-        let Some((folder, name, total, validator, url, limit, has_direct, origin)) = self.update(id, |r, l| {
+        let Some((folder, name, total, validator, url, limit, has_direct, origin, piece)) = self.update(id, |r, l| {
             (
                 PathBuf::from(&r.folder),
                 r.name.clone(),
@@ -819,6 +818,7 @@ impl Downloads {
                 r.down_limit_bps,
                 l.direct.is_some(),
                 sidecar_origin(r),
+                chunk_span(&r.url),
             )
         }) else {
             return PartsEnd::Stop;
@@ -888,6 +888,7 @@ impl Downloads {
         let mut parts = PartsShared::new(file, segs, total, validator_key, limit, mobile_bytes);
         parts.refresh_direct = may_refresh && has_direct;
         parts.share = has_direct;
+        parts.piece = piece;
         let shared = Arc::new(parts);
         self.update(id, |r, live| {
             live.parts = Some(shared.clone());
@@ -1356,9 +1357,6 @@ impl Downloads {
                 Outcome::Fallback | Outcome::Refused => return self.fall_back(id, &shared, &mut side, &side_path),
                 Outcome::OneByOne => {
                     one_by_one = true;
-                    // YouTube slows one long request to a crawl, so its parts come in the pieces a plain connection uses.
-                    let piece = self.update(id, |rec, _| chunk_span(&rec.url)).flatten();
-                    shared.piece.store(piece.unwrap_or(0), Ordering::Relaxed);
                     room = Room::new(1);
                     resume_at = None;
                     mobile = None;
@@ -1722,9 +1720,9 @@ impl Downloads {
             if pos > part_end {
                 return SegEnd::Done;
             }
-            let end = match shared.piece.load(Ordering::Relaxed) {
-                0 => part_end,
-                piece => part_end.min(pos.saturating_add(piece - 1)),
+            let end = match shared.piece {
+                None => part_end,
+                Some(piece) => part_end.min(pos.saturating_add(piece - 1)),
             };
             if self.state_of(id) != Some(State::Downloading) {
                 return SegEnd::Stopped;
@@ -3121,8 +3119,16 @@ mod tests {
         tokio::join!(one(false), one(true));
     }
 
-    /// YouTube's media servers slow one long request down. Once a refused part leaves one connection, each part is asked for
-    /// in the pieces a plain connection uses, one after the other.
+    #[test]
+    fn only_adaptive_youtube_media_needs_short_ranges() {
+        let media = "https://rr3.googlevideo.com/videoplayback";
+        assert_eq!(chunk_span(media), Some(8 * 1024 * 1024));
+        assert_eq!(chunk_span(&format!("{media}?ratebypass=yes")), None);
+        assert_eq!(chunk_span("https://example.com/videoplayback"), None);
+        assert_eq!(chunk_span("https://rr3.googlevideo.com/other"), None);
+    }
+
+    /// Every lane uses bounded ranges from the first request, including after a refusal leaves one connection.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_refused_part_of_a_youtube_file_goes_on_in_pieces() {
         let dir = tmpdir("midway-pieces");
@@ -3140,8 +3146,9 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("big.bin")).unwrap(), *data);
         assert_eq!(stats.alone.lock().len(), 1);
         let plan = plan_split(data.len() as u64, 4);
-        let mut want: Vec<(u64, u64)> = plan.iter().map(|s| (s.start, s.end)).collect();
-        for s in &plan[1..3] {
+        // The middle lanes retry their refused first piece once.
+        let mut want: Vec<_> = plan[1..3].iter().map(|s| (s.start, s.start + PART_CHUNK - 1)).collect();
+        for s in &plan {
             want.push((s.start, s.start + PART_CHUNK - 1));
             want.push((s.start + PART_CHUNK, s.end));
         }

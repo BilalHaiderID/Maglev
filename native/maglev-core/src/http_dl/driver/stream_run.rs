@@ -1710,7 +1710,7 @@ impl Downloads {
                             Err(end) => return end,
                         },
                     };
-                    match tokio::task::block_in_place(|| fetch::decrypt_aes128_cbc(&key, &k.iv, &bytes)) {
+                    match tokio::task::block_in_place(|| fetch::decrypt_aes128_cbc(&key, &k.iv, bytes)) {
                         Ok(d) => d,
                         Err(_) => return TrackEnd::Fatal(Event::StreamRefused(DlError::StreamUnsupported)),
                     }
