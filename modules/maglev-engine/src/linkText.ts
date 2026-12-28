@@ -100,7 +100,8 @@ const endsLink = (word: string): boolean => word.length > MAX_LINK || linkStart(
  */
 export function joinLinks(text: string, typed = false): string {
   const src = text ?? '';
-  if (!/https?:\/\//i.test(src)) return src;
+  // Only literal spaces can join words. A filename*=UTF-8'' query also needs escaping.
+  if ((!src.includes(' ') && !src.includes("''")) || !/https?:\/\//i.test(src)) return src;
   const words: string[] = [];
   const gaps: string[] = []; // gaps[i] is what stands before words[i]
   let at = 0;
