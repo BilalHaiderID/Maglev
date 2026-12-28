@@ -1379,7 +1379,7 @@ Under **Video**, each row is one picture quality the site offers, such as **1080
 
 ## Sound and format
 
-In **Audio**, **Sound quality** lists the sound-only files the page offers, grouped by bitrate: **160 kbps · Best · 4.1 MB**, **Lossless (FLAC) · 31 MB**, or **Audio · 3 MB** when the bitrate is unknown. With more than one row, the top is marked **Best** and the bottom **Smallest**.
+In **Audio**, **Source audio** lists the sound-only files the page offers, grouped by bitrate: **160 kbps · Best · 4.1 MB**, **Lossless (FLAC) · 31 MB**, or **Audio · 3 MB** when the bitrate is unknown. With more than one row, the top is marked **Best** and the bottom **Smallest**.
 
 **Format** chooses what is saved: **Best quality**, **Original**, **Opus**, **M4A** or **MP3**. **Best quality** saves the best sound as it is: Opus stays Opus, AAC becomes M4A, MP3, FLAC and WAV are kept. **Original** keeps the site's own file. **Opus** and **M4A** appear only when the page has that sound; when your setting is not offered, Maglev picks the closest format that plays and says so.
 
@@ -1389,7 +1389,7 @@ With no sound-only file, **Audio** shows one **Audio only** row and the sound is
 
 ## Sound language
 
-In **Video**, the **Sound** section holds what the sound offers. **Sound language** appears with more than one sound track: tap it to pick one in the sheet. **Sound quality** appears when the sound has more than one version and the file keeps it, with chips such as **Normal** and **Small**: **Normal** keeps more of the sound, **Small** saves space. **Audio** has its own **Sound quality** rows instead.
+In **Video**, tap **Sound language** to choose between tracks when the site offers more than one. If Maglev can add a separate AAC track to your video, **Sound quality** lists the available rates, such as **AAC · 96 kbps**. If the links refresh, Maglev keeps the rate you picked. If it’s gone, check the new selection and tap **Download** or **Add to queue** again to confirm.
 
 ## Subtitles
 
@@ -3626,7 +3626,7 @@ When you open Maglev for the first time, a few short screens set up notification
 
 5. **Mobile data.** Choose **Wi-Fi only** or **Wi-Fi and mobile data**, then tap **Continue**. **Wi-Fi and mobile data** is selected at first. **Wi-Fi only** makes downloads wait until you are on Wi-Fi. **Continue** opens the reminders screen.
 
-6. **Want occasional reminders?** Choose **Keep off** or **Turn on reminders** to finish setup. Reminders offer tips, updates and ways to support Maglev at most once every 14 days. Download alerts stay the same. If you choose **Not now** on two reminders in a row, reminders stop for good on this installation.
+6. **Want occasional reminders?** The **Occasional reminders** switch starts on unless you’ve already turned it off. Choose whether to keep it on, then tap **Continue**. If Maglev can’t save your choice, tap **Retry** or **Continue without saving**. Reminders offer tips, updates and ways to support Maglev at most once every 14 days. Download alerts stay the same. If you choose **Not now** on two reminders in a row, reminders stop for good on this installation.
 
 ## What the screens look like
 
@@ -3804,7 +3804,7 @@ What changed in each Maglev release, newest first.
 
 #### 1.8 · What's new
 
-- **Tab groups** let you switch tabs with one tap in the new bottom strip.
+- **Tab groups** let you open links in the background and switch tabs from the bottom strip.
 - **Files** lets you search and filter videos, photos and other files on a page.
 - **Batch downloads** let you rename files and choose a folder before saving.
 - **Saved passwords** let you sign in to sites from Maglev’s browser.
@@ -3816,14 +3816,18 @@ What changed in each Maglev release, newest first.
 - **Site icons** appear in tabs, history, bookmarks and on the start page.
 - **Browser downloads** show progress on the download button when the size is known.
 - **Large downloads** can finish sooner when a free connection helps with a slow part.
+- **Sound quality** lets you pick an available audio bitrate for your video.
 - **Photo posts** let you preview pictures and choose which to save.
 - **Backups** let you choose what to save and restore.
 - **Temporary messages** can be swiped away without triggering Undo or Retry.
+- **Occasional reminders** start on unless you’ve already turned them off.
 
 #### 1.8 · What's fixed
 
 - **Bulk delete** tells you when Maglev can’t confirm that files were deleted.
 - **Wi-Fi downloads** can start before Android finishes checking a working connection.
+- **Closing the last tab** leaves the tab list empty, even after a restart.
+- **Streaming videos** no longer show a warning just because the player is still loading.
 - **Closing private tabs** keeps regular tabs signed in on phones that support separate browser profiles.
 - **Open folder** can take you to Downloads if the saved folder won’t open.
 - **Shared torrents** keep your queue choice if you have to pick the file again.
