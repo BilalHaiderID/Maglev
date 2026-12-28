@@ -90,6 +90,8 @@ fn probe_fail_of(r: ResolveFail, typed_host: &str) -> ProbeFail {
 
 /// One track's part file and how far it got.
 struct TrackRun {
+    /// Starts true even for resumed files. Only a successful sync clears it.
+    needs_sync: bool,
     file: Arc<File>,
     /// Segments written (the init segment counts as the first).
     done: usize,
@@ -965,13 +967,16 @@ impl Downloads {
     /// Saves where every track stands, once its bytes are on storage. None when an event came in between or the download
     /// was removed. The outer error is a failed sync: the older record stays, and it is the event to stop with
     /// (`sync_failed`), because the bytes since that record may be gone. The inner one is about the record alone.
-    fn flush_stream_side(&self, c: &StreamCtx<'_>, runs: &[TrackRun]) -> Option<Result<io::Result<()>, Event>> {
+    fn flush_stream_side(&self, c: &StreamCtx<'_>, runs: &mut [TrackRun]) -> Option<Result<io::Result<()>, Event>> {
         let (ticket, origin) = self.side_ticket(c.id, |r| r.video.as_ref().and_then(|v| v.sidecar_origin()))?;
         tokio::task::block_in_place(|| {
             let mut on_storage = true;
-            for r in runs {
+            // Audio and video advance separately. Keep the full resume record,
+            // but skip the barrier for a track unchanged since its last sync.
+            for r in runs.iter_mut().filter(|r| r.needs_sync) {
                 match self.sync_bytes(c.id, || r.file.sync_data()) {
-                    Ok(synced) => on_storage &= synced == Synced::OnStorage,
+                    Ok(Synced::OnStorage) => r.needs_sync = false,
+                    Ok(Synced::NoSyncHere) => on_storage = false,
                     Err(ev) => return Some(Err(ev)),
                 }
             }
@@ -999,7 +1004,7 @@ impl Downloads {
 
     /// `flush_stream_side` where a record that wasn't written doesn't matter, since the older one stays true. False when
     /// a sync failed: the download has been stopped, and so must the transfer.
-    fn stream_kept(self: &Arc<Self>, c: &StreamCtx<'_>, runs: &[TrackRun]) -> bool {
+    fn stream_kept(self: &Arc<Self>, c: &StreamCtx<'_>, runs: &mut [TrackRun]) -> bool {
         match self.flush_stream_side(c, runs) {
             Some(Err(ev)) => {
                 self.sync_failed(c.id, ev);
@@ -1208,7 +1213,7 @@ impl Downloads {
                     (done, bytes, last_len) = (0, 0, 0);
                 }
             }
-            runs.push(TrackRun { file: Arc::new(file), done, bytes, last_len });
+            runs.push(TrackRun { needs_sync: true, file: Arc::new(file), done, bytes, last_len });
         }
         let c = StreamCtx { id: &id, ctx: &ctx, folder: &folder, name: &name, url: &url, est, tracks };
         // A track that starts over loses its saved position before its bytes: with Maglev closed in between, that
@@ -1217,7 +1222,7 @@ impl Downloads {
             s.tracks.iter().enumerate().any(|(i, t)| runs.get(i).map_or(true, |r| r.bytes < t.bytes))
         });
         while behind {
-            match self.flush_stream_side(&c, &runs) {
+            match self.flush_stream_side(&c, &mut runs) {
                 Some(Ok(Ok(()))) => break,
                 Some(Ok(Err(e))) => {
                     self.dispatch(&id, storage_event(&e));
@@ -1242,7 +1247,8 @@ impl Downloads {
                 s.segments_done = done0;
             }
         });
-        for r in runs.iter().skip(opened) {
+        for r in runs.iter_mut().skip(opened) {
+            r.needs_sync = true;
             if let Err(e) = r.file.set_len(r.bytes) {
                 self.dispatch(&id, io_event(&e, 0));
                 return;
@@ -1299,7 +1305,7 @@ impl Downloads {
                     TrackEnd::Done => break,
                     TrackEnd::Stopped => return,
                     TrackEnd::Broken => {
-                        if !self.stream_kept(&c, &runs) {
+                        if !self.stream_kept(&c, &mut runs) {
                             return;
                         }
                         if !self.after_break(&id, &mut clock).await {
@@ -1314,7 +1320,7 @@ impl Downloads {
                         }
                     }
                     TrackEnd::Status(s, ra) => {
-                        if !self.stream_kept(&c, &runs) {
+                        if !self.stream_kept(&c, &mut runs) {
                             return;
                         }
                         let waiting_since = Instant::now();
@@ -1325,7 +1331,7 @@ impl Downloads {
                         clock.excuse(waiting_since.elapsed(), Instant::now());
                     }
                     TrackEnd::Send(e) => {
-                        if !self.stream_kept(&c, &runs) {
+                        if !self.stream_kept(&c, &mut runs) {
                             return;
                         }
                         if let Some(r) = refusal(&e, &typed_host) {
@@ -1339,7 +1345,7 @@ impl Downloads {
                     TrackEnd::Fatal(ev) => {
                         // Its own reason is the one to show. After a failed sync, only the transfer that still has the
                         // download may stop it.
-                        if matches!(self.flush_stream_side(&c, &runs), Some(Err(_))) {
+                        if matches!(self.flush_stream_side(&c, &mut runs), Some(Err(_))) {
                             self.sync_failed(&id, ev);
                         } else if ev != Event::StreamRefused(DlError::NotAFile) || !self.page_waits(&id) {
                             // A web page in place of a piece waits for you instead, with the pieces saved so far.
@@ -1509,6 +1515,7 @@ impl Downloads {
                 return end_of_fail(FetchFail::Page);
             }
             let prior_bytes: u64 = runs.iter().enumerate().filter(|(i, _)| *i != ti).map(|(_, r)| r.bytes).sum();
+            runs[ti].needs_sync = true;
             return match self.stream_body_with_base(c.id, resp, &file, 0, None, clock, prior_bytes).await {
                 Streamed::Done(pos) => {
                     let _ = tokio::task::block_in_place(|| file.set_len(pos));
@@ -1775,6 +1782,7 @@ impl Downloads {
                 clock.excuse(waiting_since.elapsed(), Instant::now());
             }
             let pos = runs[ti].bytes;
+            runs[ti].needs_sync = true;
             if let Err(e) = tokio::task::block_in_place(|| write_all_at(&file, slice, pos)) {
                 let n = self.update(c.id, |_, l| l.attempts).unwrap_or(0);
                 self.flush_stream_side(c, runs);
@@ -1854,7 +1862,7 @@ impl Downloads {
 
     /// Saves where every track stands and ends the run of this one with `end`, or with the storage's error when what was
     /// written can't be put there.
-    fn end_track(&self, c: &StreamCtx<'_>, runs: &[TrackRun], end: TrackEnd) -> TrackEnd {
+    fn end_track(&self, c: &StreamCtx<'_>, runs: &mut [TrackRun], end: TrackEnd) -> TrackEnd {
         match self.flush_stream_side(c, runs) {
             Some(Err(ev)) => TrackEnd::Fatal(ev),
             _ => end,
@@ -2002,7 +2010,7 @@ mod tests {
         let items = (0..3).map(|n| stream::Segment::plain(format!("http://127.0.0.1:1/{n}.ts"))).collect();
         let tracks = [TrackPlan { role: crate::http_dl::stream::TrackRole::Main, items, fmp4: false }];
         let c = StreamCtx { id: "dl_a", ctx: &ctx, folder: &dir, name: "a.bin", url: "http://127.0.0.1:1/index.m3u8", est: None, tracks: &tracks };
-        let mut runs = vec![TrackRun { file: Arc::new(file), done: 0, bytes: 0, last_len: 0 }];
+        let mut runs = vec![TrackRun { needs_sync: true, file: Arc::new(file), done: 0, bytes: 0, last_len: 0 }];
         let (budget, mut room, t0) = (Arc::new(stream::ByteBudget::new(1024)), Room::new(4), Instant::now());
         assert!(room.refused(0, t0, Some(Duration::from_secs(600)), t0));
         let (mut keys, mut clock, mut boost, mut window) = (HashMap::new(), StallClock::new(t0), None, Window(VecDeque::new()));
@@ -2142,6 +2150,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_an_unchanged_track_with_a_successful_sync_can_skip_its_next_barrier() {
+        use super::super::tests::{gap_download, STALE_URL};
+        let (_rt, dir, d, file) = gap_download("stream_checkpoint");
+        let Ok(ctx) = d.req_ctx("dl_a") else { panic!("no request context") };
+        let tracks = [TrackPlan { role: crate::http_dl::stream::TrackRole::Main, items: vec![], fmp4: false }];
+        let c = StreamCtx { id: "dl_a", ctx: &ctx, folder: &dir, name: "a.bin", url: STALE_URL, est: Some(1000), tracks: &tracks };
+        let mut runs = [TrackRun { needs_sync: true, file: Arc::new(file), done: 3, bytes: 300, last_len: 100 }];
+        d.sync_unsupported_test.store(true, Ordering::Relaxed);
+        assert!(matches!(d.flush_stream_side(&c, &mut runs), Some(Ok(Ok(())))));
+        assert!(runs[0].needs_sync);
+        d.sync_unsupported_test.store(false, Ordering::Relaxed);
+        assert!(matches!(d.flush_stream_side(&c, &mut runs), Some(Ok(Ok(())))));
+        assert!(!runs[0].needs_sync);
+        *d.sync_fails_test.lock() = Some(libc::EIO);
+        assert!(matches!(d.flush_stream_side(&c, &mut runs), Some(Ok(Ok(())))));
+        runs[0].needs_sync = true;
+        assert!(matches!(d.flush_stream_side(&c, &mut runs), Some(Err(_))));
+        assert!(runs[0].needs_sync);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // A stream's periodic write is flushed with the list unlocked: a pause, a removal or the shutdown in that gap wins,
     // and the older track counts never land after it.
     #[test]
@@ -2155,8 +2185,8 @@ mod tests {
                 let Ok(ctx) = d2.req_ctx("dl_a") else { panic!("no request context") };
                 let tracks = [TrackPlan { role: crate::http_dl::stream::TrackRole::Main, items: vec![], fmp4: false }];
                 let c = StreamCtx { id: "dl_a", ctx: &ctx, folder: &folder, name: "a.bin", url: STALE_URL, est: Some(1000), tracks: &tracks };
-                let runs = [TrackRun { file: Arc::new(file), done: 3, bytes: 300, last_len: 100 }];
-                d2.flush_stream_side(&c, &runs);
+                let mut runs = [TrackRun { needs_sync: true, file: Arc::new(file), done: 3, bytes: 300, last_len: 100 }];
+                d2.flush_stream_side(&c, &mut runs);
             });
             let _ = std::fs::remove_dir_all(&dir);
         }
