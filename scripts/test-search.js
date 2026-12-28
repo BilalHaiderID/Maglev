@@ -323,6 +323,9 @@ async function main() {
   check('torznab: respects its category list', tzAdult.length === 0);
 
   const copied = 'http://192.168.1.5:9117/api/v2.0/indexers/all/results/torznab/api?site=one%20two&%61pikey=old&T=caps&q=old&cat=9999&limit=1&offset=3#ignored';
+  check('torznab: pasted keys and query terms stay out of saved addresses',
+    tz.torznabAddress(copied) === copied.split('?')[0] + '?site=one%20two'
+    && tz.torznabAddress('https://example.org/1/?APIKEY=old#q') === 'https://example.org/1');
   const copiedProvider = agg.createTorznabProvider({ id: 'copied', name: 'Copied', url: copied, categories: [] }, 'new & key');
   const copiedRows = await copiedProvider.search('ubuntu linux', 'tv', 2, { baseUrl: copied, userBase: true, signal: new AbortController().signal, hideAdult: true, limit: 25 });
   const copiedUrl = new URL(tcalls[1].url);
