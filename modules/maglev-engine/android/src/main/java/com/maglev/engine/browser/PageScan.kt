@@ -67,7 +67,7 @@ object PageScan {
   if (window.__maglevN === N) { if (window.__maglevScanNow) window.__maglevScanNow(false); return; }
   window.__maglevN = N;
   var emeSent = false, lockSent = false;
-  // Many players ask which protection the phone has before they load anything, so asking brings the note and no more.
+  // Many players ask which protection the phone has before they load anything, so only lock() warrants a warning.
   function eme(){ if (emeSent) return; emeSent = true; post({ items: [], eme: true }); }
   // Protected media really plays here: the browser met encrypted data, or a player holds keys.
   function lock(){ if (lockSent) return; lockSent = emeSent = true; post({ items: [], eme: true, locked: true }); }

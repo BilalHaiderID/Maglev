@@ -1409,7 +1409,7 @@ async function main() {
           return { told, nav, heard };
         };
         const asks = page();
-        check('a page that asks about protection gets its answer and only the note', asks.nav.requestMediaKeySystemAccess('com.widevine.alpha', []) === 'answer' &&
+        check('a capability query reports no locked player', asks.nav.requestMediaKeySystemAccess('com.widevine.alpha', []) === 'answer' &&
           asks.told.length === 1 && asks.told[0].eme === true && !asks.told[0].locked, JSON.stringify(asks.told));
         asks.heard.encrypted({});
         asks.heard.encrypted({});
@@ -1460,6 +1460,8 @@ async function main() {
       /FilterStore.check\(referer, curUrl, "subdocument"/.test(viewKt) && /e.embedUrl/.test(viewKt));
     {
       const body = (name) => new RegExp('\\n( +)private fun ' + name + '\\([\\s\\S]*?\\n\\1\\}\\n').exec(viewKt)?.[0] ?? '';
+      check('only a locked player triggers the protection warning',
+        /if \(report\.locked\) \{\s+lockedSeen = true\s+takeBack\(scripted\.keys\.toSet\(\)\)\s+onPageNote\(mapOf\("note" to "drm"\)\)\s+\}/.test(body('onScanReport')));
       check('a protected page and a request that sent something list no file', /if \(streamFound \|\| lockedSeen\) return/.test(body('onWholeFile')) && /if \(!seen\.byGet/.test(body('onWholeFile')) && /if \(report\.locked\) \{\s+lockedSeen = true\s+takeBack\(scripted\.keys\.toSet\(\)\)/.test(viewKt) && (viewKt.match(/lockedSeen = true/g) ?? []).length === 1);
       const branches = [...(scanKt.split('fun parse(data: String?, documentId: String)')[1]?.split('private fun addresses')[0] ?? '').matchAll(/^ +((?:"\w", )*"\w") -> /gm)].flatMap((m) => m[1].match(/\w/g));
       const letters = [...new Set([...scanKt.matchAll(/send\(\{ t: ([^,]+),/g)].flatMap((m) => m[1].match(/'\w'/g)).map((l) => l[1]))];

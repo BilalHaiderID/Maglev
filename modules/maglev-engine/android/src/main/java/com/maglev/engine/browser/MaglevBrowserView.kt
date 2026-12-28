@@ -2700,8 +2700,8 @@ class MaglevBrowserView(context: Context, appContext: AppContext) : ExpoView(con
                 if (report.locked) {
                     lockedSeen = true
                     takeBack(scripted.keys.toSet())
+                    onPageNote(mapOf("note" to "drm"))
                 }
-                onPageNote(mapOf("note" to "drm"))
             }
         }
         if (report.blob) oweBlobNote(page)
