@@ -9,12 +9,15 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
+import android.os.SystemClock
 import android.text.Layout
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -29,43 +32,50 @@ enum class CardAction {
     DOWNLOAD, DOWNLOAD_ANYWAY, OPEN_IN_MAGLEV, FREE_UP_SPACE, FIND_VIDEOS, CLOSE, COPY_DETAILS, TRY_AGAIN,
     MORE_OPTIONS, OPEN_BROWSER, CHOOSE_VIDEOS, GET_PLAYLIST, READ_VIDEO, UPDATE,
     // Sign-in for video sites: Sign in to {site}, Try again with my account, Open (Download options), Use a cookies file
-    // and Open cookies file (the settings page), Open settings (Privacy and site data), and the next-time question's answers.
+    // and Open cookies file (the settings page), Open settings (Privacy and site data), and the account switch turned on or off.
     SIGN_IN, TRY_ACCOUNT, OPEN_OPTIONS, OTHER_WAYS, PRIVATE_SETTINGS, ASK_YES, ASK_NO,
     // Change, beside the Ask each time hint a card shows when Download right away is on.
     CHANGE_SETTINGS,
     // Paste another link, on a cloud share link with no file behind it: opens Add a link.
     PASTE_ANOTHER,
     // Add to queue: the same add as Download, but paused, so it waits on Transfers under Not started.
-    ADD_TO_QUEUE,
+    ADD_TO_QUEUE, RESTORE,
 }
 
 enum class Glyph { MAGNET, FILE, PAGE, WARNING }
 
-class CardButton(val action: CardAction, val label: String, val enabled: Boolean = true)
+open class CardButton(val action: CardAction, val label: String, val enabled: Boolean = true)
 
-/** A button on the video card: [primary] is the filled accent one. */
+/** A button on the video card. */
 class VButton(
-    val action: CardAction,
-    val label: String,
-    val primary: Boolean,
-    val enabled: Boolean = true,
-    /** A muted line under the button ("Opens Maglev's browser. Come back here when you're done."). */
+    action: CardAction,
+    label: String,
+    enabled: Boolean = true,
+    /** A muted line above the buttons, about the main one ("Opens Maglev's browser. Come back here when you're done."). */
     val caption: String? = null,
-)
+) : CardButton(action, label, enabled)
 
-/** The next-time question under a read that worked with your account: [text], the YouTube [risk] line, and Yes and No. */
-class Question(val text: String, val risk: String?, val yes: VButton, val no: VButton)
+/** The account switch after a read that worked with your account: [text], and a muted [note] with what turning it on means. */
+class Question(val text: String, val note: String, val on: Boolean, val enabled: Boolean)
 
 class VChip(val label: String, val checked: Boolean)
 
 /** Pixelarticons (MIT) the native card draws, as their 24x24 path data. Same family as the app's PixelIcon. */
 enum class Icon(val path: String) {
+    PLAY("M15 11h-2V9h2zm0 4h-2v-2h2zm-2 2h-2v-2h2zm0-8h-2V7h2zm-2-2H9V5h2zM9 21H7V3h2zm6-8h2v-2h-2zm-6 4h2v2H9z"),
     /** Pixelarticons "file-audio" (headphones), the tile of a song before its cover arrives. */
     AUDIO("M4 12h4v2H4zm-2 2h2v4H2zm2 4h4v2H4zM8 6h2v12H8zm10 0h2v12h-2zm-6 8h2v4h-2zm2-2h4v2h-4zm0 6h4v2h-4zM10 4h8v2h-8z"),
     VIDEO("M20 17V7h2v10zm-2-2V9h2v6zM2 7h2v10H2zm14 0h2v10h-2zM4 5h12v2H4zm0 12h12v2H4z"),
     QUEUE("M10 5h12v2H10zm0 4h8v2h-8zm0 4h12v2H10zm0 4h8v2h-8zm-4-6H4V9h2v2ZM4 9H2V7h2v2Zm4 0H6V7h2v2ZM6 7H4V5h2v2Zm-2 6h2v2H4zm0 4h2v2H4zm-2 0v-2h2v2zm4 0v-2h2v2z"),
+    LINK("M4 6h7v2H4zm0 10h7v2H4zM2 8h2v8H2zm18-2h-7v2h7zm0 10h-7v2h7zm2-8h-2v8h2zM7 11h10v2H7z"),
+    BROWSER("M18 22H6V20H18V22ZM6 20H4V18H6V20ZM20 20H18V18H20V20ZM10 16H12V18H10V19H8V10H10V16ZM4 18H2V6H4V18ZM22 18H20V6H22V18ZM14 16H12V14H14V16ZM16 14H14V8H12V6H14V5H16V14ZM13 13H11V11H13V13ZM12 10H10V8H12V10ZM6 6H4V4H6V6ZM20 6H18V4H20V6ZM18 4H6V2H18V4Z"),
     CLOCK("M6 2h12v2H6zM2 6h2v12H2zm18 0h2v12h-2zm-2-2h2v2h-2zM4 4h2v2H4zm2 18h12v-2H6zm12-2h2v-2h-2zM4 20h2v-2H4zm7-14h2v7h-2zm2 7h2v2h-2zm2 2h2v2h-2z"),
     LOCK("M5 8h14v2H5zm0 12h14v2H5zM3 10h2v10H3zm16 0h2v10h-2zM7 4h2v4H7zm2-2h6v2H9zm6 2h2v4h-2z"),
+    /** Pixelarticons "check", "close", "grid-3x2" and "file-image": the picture picker's tick, close and view buttons. */
+    CHECK("M10 18H8v-2h2v2Zm-2-2H6v-2h2v2Zm4-2v2h-2v-2h2Zm-6 0H4v-2h2v2Zm8 0h-2v-2h2v2Zm2-2h-2v-2h2v2Zm2-2h-2V8h2v2Zm2-2h-2V6h2v2Z"),
+    CLOSE("M7 19H5V17H7V19ZM19 19H17V17H19V19ZM9 15V17H7V15H9ZM17 17H15V15H17V17ZM11 15H9V13H11V15ZM15 15H13V13H15V15ZM13 13H11V11H13V13ZM11 11H9V9H11V11ZM15 11H13V9H15V11ZM9 9H7V7H9V9ZM17 9H15V7H17V9ZM7 7H5V5H7V7ZM19 7H17V5H19V7Z"),
+    GRID("M4 2h16v2H4zm0 18h16v2H4zM2 4h2v16H2zm18 0h2v16h-2zM4 11h16v2H4zM8 4h2v16H8zm6 0h2v16h-2z"),
+    IMAGE("M4 2h16v2H4zm0 18h16v2H4zM2 4h2v16H2zm18 0h2v16h-2zm-4 8h2v2h-2zm-2 2h2v2h-2zm4 0h2v2h-2zm-8 0h2v2h-2zm2 2h2v2h-2zm2 2h2v2h-2zM20 16h2v2h-2zM8 16h2v2H8zm-2 2h2v2H6zM8 6h2v2H8zM6 8h2v2H6zm2 2h2v2H8zm2-2h2v2h-2z"),
     WARNING("M2 10h2v2H2zm0 4h2v-2H2zm20-4h-2v2h2zm0 4h-2v-2h2zM4 8h2v2H4zm0 8h2v-2H4zm16-8h-2v2h2zm0 8h-2v-2h2zM6 6h2v2H6zm0 12h2v-2H6zM18 6h-2v2h2zm0 12h-2v-2h2zM8 4h2v2H8zm0 16h2v-2H8zm8-16h-2v2h2zm0 16h-2v-2h2zM10 2h2v2h-2zm0 20h2v-2h-2zm4-20h-2v2h2zm0 20h-2v-2h2zm-3-5h2v-2h-2zm0-4h2V7h-2z"),
 }
 
@@ -73,8 +83,8 @@ enum class Icon(val path: String) {
 class Notice(val icon: Icon, val title: String, val body: String, val meta: String?, val error: Boolean)
 
 /**
- * Everything the video card shows. [title] null means an error replaced the card ([notice] alone). [row] is the pair
- * of buttons side by side (More options, Download), [stack] full-width buttons under it, [hint] "Get the playlist".
+ * Everything the video card shows. [title] null means an error replaced the card ([notice] alone). [main] is the filled
+ * button at the bottom right, normally beside Close; [above] are the outlined ones over it, [hint] "Get the playlist".
  */
 class VideoCardState(
     val site: String,
@@ -89,18 +99,26 @@ class VideoCardState(
     val chips: List<VChip>,
     val warning: String?,
     val savesTo: String?,
-    val row: List<VButton>,
-    val stack: List<VButton>,
-    val hint: VButton?,
+    val above: List<VButton>,
+    val main: VButton,
+    val hint: VButton? = null,
     /** The Video | Audio switch: two choices, one checked. Empty when the card has no choice to offer. */
     val segment: List<VChip> = emptyList(),
-    /** "Use your account on {site} automatically next time?", above Download after a read with your account worked. */
+    /** "Use my YouTube account", above the buttons after a read with your account worked. */
     val question: Question? = null,
     /** The channel under the title (a YouTube video, from its oEmbed page until the read names it). Null shows nothing. */
     val channel: String? = null,
+    val post: PostChoices? = null,
+    /** May-need-account errors use the header as their one Close action. */
+    val showAccountClose: Boolean = false,
+    /** Presentation only: the existing account actions can use the compact card for this site. */
+    val compactAccountSite: String? = null,
 )
 
-/** Everything the card shows. The activity builds one per state; [QuickShareCard.render] draws it. */
+/**
+ * Everything the card shows. The activity builds one per state; [QuickShareCard.render] draws it. [primary] is the filled
+ * button at the bottom right, beside Close, which the card adds by itself. [secondary] sits above it.
+ */
 data class CardState(
     val glyph: Glyph,
     val title: String,
@@ -108,10 +126,10 @@ data class CardState(
     val savesTo: String?,
     val warning: String?,
     val primary: CardButton,
-    val secondary: CardButton?,
+    val secondary: CardButton? = null,
     /** A moving bar under the text: the card is waiting on something with no amount to show. */
     val busy: Boolean = false,
-    /** Add to queue, above the primary button. Null where adding makes no sense (an error, or already in Maglev). */
+    /** Add to queue, on top of the other buttons. Null where adding makes no sense (an error, or already in Maglev). */
     val queue: CardButton? = null,
 )
 
@@ -123,7 +141,7 @@ class CardPalette(
 
 /**
  * The bottom card, drawn with plain Android Views (no Compose): void dim, surface card, 1px hairline, no shadow,
- * accent primary button, 44dp targets.
+ * accent primary button and 48dp targets. Most cards keep their last row in the footer; account errors can use a header Close.
  */
 class QuickShareCard(
     private val context: Context,
@@ -139,6 +157,12 @@ class QuickShareCard(
         private const val PRIMARY_SHARE = 0.4f
         private const val SECONDARY_SHARE = 0.25f
         private val SWEEP_EASING = android.view.animation.PathInterpolator(0.4f, 0f, 0.2f, 1f)
+
+        /** How long a button that took the place of another one ignores a finger (specs/share-card, `ButtonChange.tla`). */
+        const val GUARD_MS = 500L
+
+        /** True for a finger that came down too soon after the change to have seen the new button. Both are uptime millis. */
+        fun tooSoon(downAt: Long, changedAt: Long) = downAt - changedAt < GUARD_MS
 
         /** `mode` is the saved Appearance mode: oled, dim, light or system (system follows the phone). */
         fun palette(context: Context, mode: String): CardPalette {
@@ -173,7 +197,6 @@ class QuickShareCard(
             Glyph.WARNING to listOf("...XX...", "...XX...", "..X..X..", "..X..X..", ".X.XX.X.", ".X.XX.X.", "X......X", "XXXXXXXX"),
         )
         private const val NOTICE_TITLE = "notice-title"
-        private val CLOSE = listOf("X......X", ".X....X.", "..X..X..", "...XX...", "...XX...", "..X..X..", ".X....X.", "X......X")
     }
 
     private val density = context.resources.displayMetrics.density
@@ -183,8 +206,17 @@ class QuickShareCard(
     private lateinit var headerLabel: TextView
     private lateinit var headerMark: View
     private lateinit var headerTag: TextView
+    private lateinit var headerClose: FrameLayout
+    private var headerCloseSince = 0L
+    private var headerCloseEarly = false
     private val card = LinearLayout(context)
     private val body = LinearLayout(context)
+    private val scroll = CardScroll(context)
+    /** Holds the last row, under the part that scrolls. */
+    private val footer = FrameLayout(context)
+    /** What each button place shows and when it took over from another one (0 for the first). The main button is place 0, the rest count upwards. */
+    private val places = HashMap<Int, Pair<CardAction, Long>>()
+    private var drawn = false
 
     val view: View get() = root
 
@@ -198,49 +230,79 @@ class QuickShareCard(
             setStroke(dp(1), palette.border)
             cornerRadii = floatArrayOf(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), 0f, 0f, 0f, 0f)
         }
-        val side = dp(16)
-        card.setPadding(side, dp(8), side, side)
+        // The margin belongs to the three parts, not to the card, so a row of pictures can run to the card's edge.
+        val side = dp(CARD_SIDE)
+        card.setPadding(0, dp(8), 0, side)
         root.addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         // Edge to edge (Android 15+): keep the buttons clear of the navigation bar.
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            card.setPadding(side + bars.left, dp(8), side + bars.right, side + bars.bottom)
+            card.setPadding(bars.left, dp(8), bars.right, side + bars.bottom)
+            root.setPadding(0, bars.top, 0, 0) // a card as tall as the screen ends under the status bar
             insets
         }
         body.orientation = LinearLayout.VERTICAL
-        card.addView(header())
-        card.addView(body)
+        body.setPadding(side, 0, side, 0)
+        body.clipToPadding = false
+        fun within() = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(side, 0, side, 0) }
+        card.addView(header(), within())
+        // Only as tall as its content; on a small screen or with large text it gives way and scrolls, so the last row stays.
+        scroll.addView(body)
+        card.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        card.addView(footer, within())
         card.alpha = 0f
         card.translationY = dp(48).toFloat()
         root.post { card.animate().alpha(1f).translationY(0f).setDuration(160).start() }
     }
 
+    @android.annotation.SuppressLint("ClickableViewAccessibility") // Touch guard only; accessibility clicks still reach the listener.
     private fun header(): View {
         val row = LinearLayout(context)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
+        row.minimumHeight = dp(32)
         // The real Maglev mark (res/drawable/maglev_mark.xml, generated by scripts/build-logo.py), not a redrawn copy.
         headerMark = ImageView(context).apply {
             setImageResource(R.drawable.maglev_mark)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        row.addView(headerMark)
-        headerLabel = label("Maglev", 13f, palette.muted, bold = true).apply { setPadding(dp(8), 0, 0, 0) }
-        row.addView(headerLabel)
+        val names = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        names.addView(headerMark)
+        headerLabel = label("Maglev", 13f, palette.muted, bold = true).apply { setPaddingRelative(dp(8), 0, 0, 0) }
+        names.addView(headerLabel)
         // "Experimental" next to a video site's name while video links are experimental: text, not colour alone.
         headerTag = label(QuickShareText.EXPERIMENTAL, 11f, palette.muted, bold = true).apply {
             setPadding(dp(7), dp(2), dp(7), dp(2))
             background = GradientDrawable().apply { setStroke(dp(1), palette.border); cornerRadius = dp(10).toFloat() }
             visibility = View.GONE
         }
-        row.addView(headerTag, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(8) })
-        row.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
-        val close = FrameLayout(context)
-        close.contentDescription = QuickShareText.CLOSE
-        close.isClickable = true
-        close.setOnClickListener { onDismiss() }
-        close.addView(PixelView(context, CLOSE, mapOf('X' to palette.text), dp(2)), FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-        row.addView(close, LinearLayout.LayoutParams(dp(44), dp(44)))
+        names.addView(headerTag, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+        names.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
+            val tagWidth = (headerTag.paint.measureText(headerTag.text.toString()) + headerTag.paddingStart + headerTag.paddingEnd + 0.5f).toInt()
+            val max = if (headerClose.visibility == View.VISIBLE) (right - left - tagWidth - dp(8)).coerceAtLeast(0) else Int.MAX_VALUE
+            if (headerLabel.maxWidth != max) headerLabel.maxWidth = max
+        }
+        row.addView(names, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headerClose = FrameLayout(context).apply {
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            contentDescription = QuickShareText.CLOSE
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = android.widget.Button::class.java.name
+                }
+            }
+            addView(IconView(context, Icon.CLOSE, palette.text, dp(20)).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO },
+                FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            setOnClickListener { onAction(CardAction.CLOSE) }
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) headerCloseEarly = tooSoon(event.eventTime, headerCloseSince) && !touchReader()
+                headerCloseEarly
+            }
+        }
+        row.addView(headerClose, LinearLayout.LayoutParams(dp(48), dp(48)))
         return row
     }
 
@@ -256,13 +318,23 @@ class QuickShareCard(
     private fun plainHeader() {
         headerMark.visibility = View.VISIBLE
         headerLabel.text = "Maglev"
-        headerLabel.setPadding(dp(8), 0, 0, 0)
+        headerLabel.setPaddingRelative(dp(8), 0, 0, 0)
         headerTag.visibility = View.GONE
+        setCompactHeader(false)
+    }
+
+    private fun setCompactHeader(show: Boolean) {
+        headerClose.visibility = if (show) View.VISIBLE else View.GONE
+        headerLabel.maxLines = if (show) 1 else Int.MAX_VALUE
+        headerLabel.ellipsize = if (show) TextUtils.TruncateAt.END else null
+        if (!show) headerLabel.maxWidth = Int.MAX_VALUE
+        if (show) headerCloseSince = changedAt(-1, CardAction.CLOSE) else places.remove(-1)
     }
 
     /** Draws [s]. Call on the main thread. */
     fun render(s: CardState) {
         plainHeader()
+        forgetPicker()
         body.removeAllViews()
         val top = LinearLayout(context)
         top.orientation = LinearLayout.HORIZONTAL
@@ -280,19 +352,68 @@ class QuickShareCard(
         // Android only honours a middle ellipsis on one line (on two it cuts mid-word with no dots), and the end of a file name is its type.
         text.addView(label(s.title, 17f, palette.text, bold = true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE })
         s.detail?.let { text.addView(label(it, 13f, palette.muted).apply { setPadding(0, dp(4), 0, 0); maxLines = 2; ellipsize = TextUtils.TruncateAt.END }) }
-        top.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(12) })
+        top.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
         body.addView(top, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
         if (s.busy) body.addView(barView(), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(14) })
         s.savesTo?.let { body.addView(label("${QuickShareText.SAVES_TO} $it", 13f, palette.muted).apply { setPadding(0, dp(14), 0, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }) }
         // Balanced line breaks: a two-line warning splits evenly instead of leaving one word on the last line.
         s.warning?.let { body.addView(label(it, 13f, palette.warning, bold = true).apply { setPadding(0, dp(10), 0, 0); breakStrategy = Layout.BREAK_STRATEGY_BALANCED }) }
-        // Add to queue sits above the main button so a thumb reaching for the bottom never queues by mistake.
-        s.queue?.let { body.addView(flexButton(it), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(16) }) }
-        body.addView(button(s.primary, primary = true), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = if (s.queue != null) dp(8) else dp(16) })
-        s.secondary?.let { body.addView(button(it, primary = false), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(8) }) }
+        buttons(listOfNotNull(s.queue, s.secondary), s.primary)
     }
 
+    /**
+     * The buttons of both cards: [above] full width and outlined, first one on top, then the pinned last row with Close and
+     * [main], the one filled button. A [main] that is Close itself stands alone. [closeInHeader] omits the footer Close.
+     * Returns the main button's view.
+     */
+    private fun buttons(above: List<CardButton>, main: CardButton, closeInHeader: Boolean = false): View {
+        above.forEachIndexed { i, b -> gap(button(b, primary = false, place = above.size - i), top = if (i == 0) 16 else 8) }
+        val last = button(main, primary = true, place = 0)
+        val row = ButtonRow(context, dp(8), allowWrappedLabel = main.action == CardAction.OPEN_BROWSER)
+        if (!closeInHeader && main.action != CardAction.CLOSE) row.addView(button(CardButton(CardAction.CLOSE, QuickShareText.CLOSE), primary = false))
+        row.addView(last)
+        footer.removeAllViews()
+        footer.setPadding(0, dp(if (above.isEmpty()) 16 else 8), 0, 0)
+        footer.addView(row)
+        places.keys.removeAll { it > above.size }
+        drawn = true
+        return last
+    }
+
+    /** When [place] got the button for [action]. A card's first buttons took nobody's place, so they never wait. */
+    private fun changedAt(place: Int, action: CardAction): Long {
+        places[place]?.let { (was, at) -> if (was == action) return at }
+        val now = if (drawn) SystemClock.uptimeMillis() else 0L
+        places[place] = action to now
+        return now
+    }
+
+    /** TalkBack's touch exploration is on: a finger there finds a button before it presses, so it never has to wait. */
+    private fun touchReader(): Boolean =
+        (context.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager)?.isTouchExplorationEnabled == true
+
     // region video card
+
+    /** The picture picker on the card, kept over a redraw of the same post so its place, pictures and scroll stay. */
+    private var picker: PostPicker? = null
+
+    private fun forgetPicker() {
+        picker = null
+        scroll.pictures = null
+    }
+
+    private fun addPicker(choices: PostChoices): PostPicker {
+        val view = picker?.takeIf { it.shows(choices) } ?: PostPicker(context, palette, choices, reduceMotion())
+        picker = view
+        scroll.pictures = view.pictures
+        // Out over the body's margin on both sides, to the card's edges.
+        body.addView(view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
+            marginStart = -dp(CARD_SIDE)
+            marginEnd = -dp(CARD_SIDE)
+        })
+        return view
+    }
 
     private var picture: AspectFrame? = null
     private var pictureBitmap: Bitmap? = null
@@ -301,23 +422,34 @@ class QuickShareCard(
 
     /** Draws the Quick card for a video link (variant C, the big picture). Call on the main thread. */
     fun renderVideo(v: VideoCardState) {
+        var download: View? = null
         headerMark.visibility = View.GONE
         headerLabel.text = v.site
         headerLabel.setPadding(0, 0, 0, 0)
         headerTag.visibility = View.VISIBLE
+        setCompactHeader(v.showAccountClose)
         body.removeAllViews()
+        if (v.post == null) forgetPicker()
         val n = v.notice
         if (n != null && v.title == null) {
             // An error replaces the card: the reason, then its way out.
             body.addView(noticeView(n), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
         } else {
-            body.addView(pictureView(v), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
+            if (v.post == null) body.addView(pictureView(v), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
             v.title?.let { gap(label(it, 15f, palette.text, bold = true).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }) }
             v.channel?.let { gap(label(it, 13f, palette.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, top = 4) }
             v.status?.let {
                 gap(label(it, 12f, palette.muted).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE })
             }
             if (v.segment.isNotEmpty()) gap(segmentView(v.segment))
+            v.post?.let { choices ->
+                val pictures = addPicker(choices)
+                pictures.onPicked = { enabled ->
+                    download?.isEnabled = enabled
+                    download?.alpha = if (enabled) 1f else 0.5f
+                }
+                pictures.setReady(choices.enabled)
+            }
             if (v.bar) gap(barView(), dp(3))
             n?.let { gap(noticeView(it)) }
             v.quality?.let { gap(label(it, 13f, palette.text).apply { fontFeatureSettings = "tnum" }) }
@@ -326,32 +458,6 @@ class QuickShareCard(
         }
         v.warning?.let { gap(label(it, 13f, palette.warning, bold = true).apply { breakStrategy = Layout.BREAK_STRATEGY_BALANCED }) }
         v.savesTo?.let { gap(label("${QuickShareText.SAVES_TO} $it", 12f, palette.muted).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }) }
-        // Add to queue sits above the main button so a thumb reaching for the bottom never queues by mistake.
-        val queueFirst = v.row.isNotEmpty() && v.row.any { it.primary }
-        val aboveRow = if (queueFirst) v.stack.filter { it.action == CardAction.ADD_TO_QUEUE } else emptyList()
-        aboveRow.forEachIndexed { i, b -> gap(flexButton(CardButton(b.action, b.label, b.enabled)), ViewGroup.LayoutParams.WRAP_CONTENT, top = if (i == 0) 16 else 8) }
-        if (v.row.isNotEmpty()) {
-            val row = LinearLayout(context)
-            row.orientation = LinearLayout.HORIZONTAL
-            v.row.forEachIndexed { i, b ->
-                row.addView(button(CardButton(b.action, b.label, b.enabled), b.primary), LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (i > 0) leftMargin = dp(8) })
-            }
-            gap(row, dp(48), top = if (aboveRow.isEmpty()) 16 else 8)
-        }
-        v.question?.let { q ->
-            gap(label(q.text, 14f, palette.text, bold = true), top = 16)
-            q.risk?.let { gap(label(it, 12f, palette.muted), top = 4) }
-            val answers = LinearLayout(context)
-            answers.orientation = LinearLayout.HORIZONTAL
-            listOf(q.yes, q.no).forEachIndexed { i, b ->
-                answers.addView(button(CardButton(b.action, b.label, b.enabled), b.primary), LinearLayout.LayoutParams(0, dp(48), 1f).apply { if (i > 0) leftMargin = dp(8) })
-            }
-            gap(answers, dp(48), top = 8)
-        }
-        v.stack.filter { it !in aboveRow }.forEach { b ->
-            gap(if (b.primary) button(CardButton(b.action, b.label, b.enabled), true) else flexButton(CardButton(b.action, b.label, b.enabled)), if (b.primary) dp(48) else ViewGroup.LayoutParams.WRAP_CONTENT, top = 8)
-            b.caption?.let { gap(label(it, 12f, palette.muted), top = 4) }
-        }
         v.hint?.let { h ->
             body.addView(View(context).apply { setBackgroundColor(palette.border) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply { topMargin = dp(12) })
             val row = LinearLayout(context)
@@ -360,12 +466,19 @@ class QuickShareCard(
             row.addView(label(QuickShareText.PART_OF_PLAYLIST, 13f, palette.muted), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(label(h.label, 14f, palette.accent, bold = true).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                minHeight = dp(44)
-                setPadding(dp(8), 0, 0, 0)
+                minHeight = dp(48)
+                setPaddingRelative(dp(8), 0, 0, 0)
                 isClickable = true
                 setOnClickListener { onAction(h.action) }
             })
-            body.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)))
+            body.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        v.question?.let { gap(accountView(it), top = 8) }
+        if (v.showAccountClose) {
+            download = accountErrorButtons(v)
+        } else {
+            v.main.caption?.let { gap(label(it, 12f, palette.muted)) }
+            download = buttons(v.above, v.main, closeInHeader = v.showAccountClose)
         }
         // An error that replaces the card takes the screen reader's focus to its title; a landed read leaves focus alone.
         val key = n?.let { it.title + it.body }
@@ -373,6 +486,32 @@ class QuickShareCard(
             body.post { body.findViewWithTag<View>(NOTICE_TITLE)?.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null) }
         }
         lastNotice = key
+    }
+
+    /** Keep every available account action in the scrolling body so large text fits a short window. */
+    private fun accountErrorButtons(v: VideoCardState): View {
+        val actions = v.above + v.main
+        val browser = actions.firstOrNull { it.action == CardAction.OPEN_BROWSER }
+        val compactSite = v.compactAccountSite
+        val primary = if (compactSite != null) actions.firstOrNull { it.action == CardAction.SIGN_IN } else v.main
+        if (browser == null || primary == null) return buttons(v.above, v.main, closeInHeader = v.showAccountClose)
+        val retry = actions.firstOrNull { it.action == CardAction.TRY_ACCOUNT && it !== primary }
+        val extra = v.above.filter { it !== browser && it !== retry && it !== primary }
+        extra.forEachIndexed { i, action -> gap(button(action, primary = false, place = 3 + i), top = 8) }
+        if (compactSite == null) v.main.caption?.let { gap(label(it, 12f, palette.muted)) }
+        footer.removeAllViews()
+        footer.setPadding(0, 0, 0, 0)
+        val row = ButtonRow(context, dp(8))
+        row.addView(button(browser, primary = false, place = 2, icon = Icon.BROWSER, accessibilityLabel = "Open in Maglev's browser"))
+        val label = if (compactSite != null) QuickShareText.COMPACT_SIGN_IN else primary.label
+        val signInLabel = if (compactSite == null) null else if (v.main.action == CardAction.TRY_ACCOUNT) QuickShareText.ANOTHER_ACCOUNT else QuickShareText.signInTo(compactSite)
+        val main = button(CardButton(primary.action, label, primary.enabled), primary = true, place = 0, accessibilityLabel = signInLabel)
+        row.addView(main)
+        gap(row, top = 16)
+        retry?.let { gap(button(it, primary = false, place = 1, ghost = true), top = 8) }
+        places.keys.removeAll { it > 2 + extra.size }
+        drawn = true
+        return main
     }
 
     /** The video's thumbnail once it has one, before that a 16:9 surface tile with [Icon.VIDEO] (a song's [Icon.AUDIO], or a playlist's queue). */
@@ -392,7 +531,7 @@ class QuickShareCard(
         f.background = GradientDrawable().apply { setColor(palette.raised); setStroke(dp(1), palette.border); cornerRadius = dp(10).toFloat() }
         f.clipToOutline = true
         val b = pictureBitmap
-        if (b != null && (v.tileIcon == Icon.VIDEO || v.tileIcon == Icon.AUDIO)) {
+        if (b != null && v.tileIcon != Icon.QUEUE) {
             f.addView(ImageView(context).apply {
                 setImageBitmap(b)
                 scaleType = ImageView.ScaleType.CENTER_CROP
@@ -406,7 +545,7 @@ class QuickShareCard(
                 fontFeatureSettings = "tnum"
                 setPadding(dp(5), dp(1), dp(5), dp(1))
                 background = GradientDrawable().apply { setColor(Color.argb(0xBF, 0, 0, 0)); cornerRadius = dp(4).toFloat() }
-            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.BOTTOM).apply { setMargins(0, 0, dp(6), dp(6)) })
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.BOTTOM).apply { marginEnd = dp(6); bottomMargin = dp(6) })
         }
         return f
     }
@@ -500,7 +639,7 @@ class QuickShareCard(
         head.addView(label(n.title, 15f, palette.text, bold = true).apply {
             tag = NOTICE_TITLE
             ViewCompat.setAccessibilityHeading(this, true)
-        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(8) })
         box.addView(head)
         box.addView(label(n.body, 13f, palette.muted).apply { setPadding(0, dp(6), 0, 0); breakStrategy = Layout.BREAK_STRATEGY_BALANCED })
         n.meta?.let { box.addView(label(it, 12f, palette.muted).apply { setPadding(0, dp(6), 0, 0); maxLines = 1; ellipsize = TextUtils.TruncateAt.MIDDLE }) }
@@ -508,18 +647,19 @@ class QuickShareCard(
     }
 
     /**
-     * The Video | Audio switch: a radio group of two equal halves in one hairline frame, 44dp tall. The checked half
+     * The Video | Audio switch: a radio group of two equal halves in one hairline frame, 48dp tall. The checked half
      * is the accent colour on a faint accent fill; it changes this download only.
      */
     private fun segmentView(items: List<VChip>): View {
         val row = LinearLayout(context)
-        row.orientation = LinearLayout.HORIZONTAL
+        val stackModes = context.resources.configuration.fontScale > 1.2f && items.size > 2
+        row.orientation = if (stackModes) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
         row.contentDescription = QuickShareText.SWITCH_LABEL
         row.background = GradientDrawable().apply { setColor(Color.TRANSPARENT); setStroke(dp(1), palette.border); cornerRadius = dp(10).toFloat() }
         items.forEachIndexed { i, c ->
             row.addView(label(c.label, 14f, if (c.checked) palette.accent else palette.text, bold = c.checked).apply {
                 gravity = Gravity.CENTER
-                minHeight = dp(44)
+                minHeight = dp(48)
                 background = GradientDrawable().apply {
                     setColor(if (c.checked) ColorUtils.setAlphaComponent(palette.accent, 0x1F) else Color.TRANSPARENT)
                     cornerRadius = dp(10).toFloat()
@@ -534,13 +674,43 @@ class QuickShareCard(
                         info.isChecked = c.checked
                     }
                 }
-                setOnClickListener { if (!c.checked) onSegment(i) }
-            }, LinearLayout.LayoutParams(0, dp(44), 1f))
+                setOnClickListener { onSegment(i) }
+            }, if (stackModes) LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) else LinearLayout.LayoutParams(0, dp(48), 1f))
         }
         return row
     }
 
-    /** Quality chips for "Ask each time": a radio group, wrapping, 44dp tall. */
+    /** The account switch: one row to tap, the words on one side and the switch on the other. It flips in place, so a screen reader stays on it. */
+    private fun accountView(q: Question): View {
+        val row = LinearLayout(context)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.minimumHeight = dp(48)
+        val words = LinearLayout(context)
+        words.orientation = LinearLayout.VERTICAL
+        words.addView(label(q.text, 14f, palette.text))
+        words.addView(label(q.note, 12f, palette.muted).apply { setPadding(0, dp(4), 0, 0) })
+        row.addView(words, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val knob = SwitchView(context, palette, q.on)
+        row.addView(knob, LinearLayout.LayoutParams(dp(44), dp(26)).apply { marginStart = dp(12) })
+        row.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = "android.widget.Switch"
+                info.isCheckable = true
+                info.isChecked = knob.on
+            }
+        }
+        row.setOnClickListener {
+            knob.on = !knob.on
+            onAction(if (knob.on) CardAction.ASK_YES else CardAction.ASK_NO)
+        }
+        row.isEnabled = q.enabled
+        row.alpha = if (q.enabled) 1f else 0.5f
+        return row
+    }
+
+    /** Quality chips for "Ask each time": a radio group, wrapping, 48dp tall. */
     private fun chipsView(chips: List<VChip>): View {
         val flow = FlowLayout(context, dp(8))
         flow.contentDescription = QuickShareText.PICK_QUALITY
@@ -549,12 +719,12 @@ class QuickShareCard(
             flow.addView(label(c.label, 13f, color, bold = c.checked).apply {
                 fontFeatureSettings = "tnum"
                 gravity = Gravity.CENTER
-                minHeight = dp(44)
+                minHeight = dp(48)
                 setPadding(dp(14), 0, dp(14), 0)
                 background = GradientDrawable().apply {
                     setColor(if (c.checked) ColorUtils.setAlphaComponent(palette.accent, 0x1F) else Color.TRANSPARENT)
                     setStroke(dp(1), if (c.checked) palette.accent else palette.border)
-                    cornerRadius = dp(22).toFloat()
+                    cornerRadius = dp(24).toFloat()
                 }
                 isClickable = true
                 isSelected = c.checked
@@ -574,23 +744,48 @@ class QuickShareCard(
 
     // endregion
 
-    /** A secondary button that grows with the text size instead of cutting its label at a fixed height. */
-    private fun flexButton(b: CardButton): View = button(b, primary = false).apply {
-        (this as TextView).minHeight = dp(48)
-        setPadding(dp(12), dp(8), dp(12), dp(8))
+    private fun buttonIcon(icon: Icon, color: Int): android.graphics.drawable.Drawable = object : android.graphics.drawable.Drawable() {
+        private val path = androidx.core.graphics.PathParser.createPathFromPathData(icon.path)
+        private val paint = Paint().apply { this.color = color; style = Paint.Style.FILL; isAntiAlias = false }
+        override fun draw(canvas: Canvas) {
+            canvas.save()
+            canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
+            canvas.scale(bounds.width() / 24f, bounds.height() / 24f)
+            canvas.drawPath(path, paint)
+            canvas.restore()
+        }
+        override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
+        override fun setColorFilter(filter: android.graphics.ColorFilter?) { paint.colorFilter = filter; invalidateSelf() }
+        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION") override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+        override fun getIntrinsicWidth() = dp(18)
+        override fun getIntrinsicHeight() = dp(18)
     }
 
-    private fun button(b: CardButton, primary: Boolean): View {
+    /**
+     * A button that grows with the text size instead of cutting its label. [place] is where it sits on the card
+     * ([changedAt]): one that took the place of another ignores a finger that comes down in the first half second, so a tap
+     * meant for the old button never presses the new one. A click with no touch (TalkBack, a switch, a keyboard) always counts.
+     */
+    @android.annotation.SuppressLint("ClickableViewAccessibility") // the listener only drops touches; clicks still go through performClick
+    private fun button(b: CardButton, primary: Boolean, place: Int? = null, icon: Icon? = null, accessibilityLabel: String? = null, ghost: Boolean = false): View {
+        val since = if (place != null) changedAt(place, b.action) else 0L
+        var early = false
         val fill = if (primary) palette.accent else Color.TRANSPARENT
         val pressedFill = if (primary) ColorUtils.setAlphaComponent(palette.accent, 0xCC) else palette.raised
         fun shape(color: Int) = GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(10).toFloat()
-            if (!primary) setStroke(dp(1), palette.border)
+            if (!primary && !ghost) setStroke(dp(1), palette.border)
         }
-        val tv = label(b.label, 15f, if (primary) palette.onAccent else palette.text, bold = true).apply {
+        val tv = label(b.label, 15f, if (primary) palette.onAccent else if (ghost) palette.accent else palette.text, bold = true).apply {
             gravity = Gravity.CENTER
-            minHeight = dp(44)
+            minHeight = dp(48)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            if (icon != null) {
+                setCompoundDrawablesRelativeWithIntrinsicBounds(buttonIcon(icon, palette.text), null, null, null)
+                compoundDrawablePadding = dp(8)
+            }
+            contentDescription = accessibilityLabel ?: if (b.action == CardAction.OPEN_BROWSER) "Open in Maglev's browser" else null
             isEnabled = b.enabled
             alpha = if (b.enabled) 1f else 0.5f
             background = StateListDrawable().apply {
@@ -598,9 +793,91 @@ class QuickShareCard(
                 addState(intArrayOf(), shape(fill))
             }
             isClickable = b.enabled
-            setOnClickListener { if (b.enabled) onAction(b.action) }
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = android.widget.Button::class.java.name
+                }
+            }
+            setOnClickListener { if (it.isEnabled) onAction(b.action) }
+            setOnTouchListener { _, e ->
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) early = tooSoon(e.eventTime, since) && !touchReader()
+                early
+            }
         }
         return tv
+    }
+}
+
+/** Close and the main action follow reading order. The browser action may use two lines at normal text size; otherwise the actions stack. */
+class ButtonRow(context: Context, private val gap: Int, private val allowWrappedLabel: Boolean = false) : ViewGroup(context) {
+    private fun dp(n: Int) = (n * resources.displayMetrics.density + 0.5f).toInt()
+    private var stackActions = false
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = MeasureSpec.getSize(widthMeasureSpec)
+        val half = (width - gap) / 2
+        val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        val children = (0 until childCount).map { getChildAt(it) }
+        // Measured with no limit, a button is as wide as its label on one line.
+        stackActions = childCount > 1 && children.any { it.measure(free, free); it.measuredWidth > half }
+        if (stackActions && allowWrappedLabel && half >= dp(44) &&
+            resources.configuration.fontScale <= 1.3f && resources.configuration.screenHeightDp >= 480 && children.size == 2) {
+            children.forEach { it.measure(MeasureSpec.makeMeasureSpec(half, MeasureSpec.EXACTLY), free) }
+            val close = children[0] as? TextView
+            val main = children[1] as? TextView
+            stackActions = close == null || main == null || close.lineCount != 1 || main.lineCount > 2
+        }
+        val each = if (childCount > 1 && !stackActions) half else width
+        children.forEach { it.measure(MeasureSpec.makeMeasureSpec(each, MeasureSpec.EXACTLY), free) }
+        if (!stackActions && childCount > 1) {
+            val height = children.maxOf { it.measuredHeight }
+            children.forEach { it.measure(MeasureSpec.makeMeasureSpec(each, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)) }
+        }
+        val heights = children.map { it.measuredHeight }
+        setMeasuredDimension(width, if (stackActions) heights.sum() + gap * (childCount - 1) else heights.maxOrNull() ?: 0)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val rtl = layoutDirection == View.LAYOUT_DIRECTION_RTL
+        var x = 0
+        var y = 0
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val w = child.measuredWidth
+            val left = if (rtl) r - l - x - w else x
+            child.layout(left, y, left + w, y + child.measuredHeight)
+            if (stackActions) y += child.measuredHeight + gap else x += w + gap
+        }
+    }
+}
+
+/** The picture of an on or off switch, drawn like the app's Toggle. The row around it takes the tap and says its state. */
+class SwitchView(context: Context, private val palette: CardPalette, on: Boolean) : View(context) {
+    var on: Boolean = on
+        set(value) {
+            field = value
+            invalidate()
+        }
+    private val d = resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        paint.color = if (on) palette.accent else palette.muted
+        canvas.drawRoundRect(0f, 0f, w, h, 6 * d, 6 * d, paint)
+        if (!on) {
+            paint.color = palette.raised
+            canvas.drawRoundRect(d, d, w - d, h - d, 5 * d, 5 * d, paint)
+        }
+        val size = 18 * d
+        val x = if (on != (layoutDirection == LAYOUT_DIRECTION_RTL)) w - 4 * d - size else 4 * d
+        val y = (h - size) / 2
+        paint.color = if (on) palette.onAccent else palette.muted
+        canvas.drawRoundRect(x, y, x + size, y + size, 4 * d, 4 * d, paint)
     }
 }
 

@@ -58,8 +58,8 @@ export interface TransferCardProps {
   torrent: TransferTelemetry;
   selectionMode: boolean;
   selected: boolean;
-  onPress: (id: string) => void;
-  onLongPress: (id: string) => void;
+  onPress: (id: string, row: TransferTelemetry) => void;
+  onLongPress: (id: string, row: TransferTelemetry) => void;
   onPause: (id: string) => void;
   onResume: (id: string) => void;
   /** Clears the no_peers tag so the torrent looks for peers again. */
@@ -71,7 +71,7 @@ export interface TransferCardProps {
   /** Play button: streams or opens the torrent's video or audio file. Shown only when the card can tell it is playable. */
   onPlay?: (id: string) => void;
   /** Swipe left: remove from the list, files kept, with Undo. Also the Remove accessibility action. */
-  onRemove?: (id: string) => void;
+  onRemove?: (id: string, row: TransferTelemetry) => void;
   /** The "Swipe to pause or remove" setting. Off: the card has no swipe wrapper at all. */
   swipeEnabled?: boolean;
   /** Subtitle icon, top right: only after the user asked for subtitles on this item. */
@@ -88,6 +88,8 @@ function toneFor(t: TransferTelemetry): ProgressTone {
   // Files deleted outside Maglev: the bar still counts the bytes checked before the delete, so it never shows the
   // finished colour while it waits for the fix.
   if (hasMissingFiles(t)) return "paused";
+  if (t.copyFailed) return "error";
+  if (t.copyPending) return "download";
   switch (t.state) {
     case "SEEDING":
     case "COMPLETED":
@@ -147,7 +149,7 @@ function TransferCardImpl({
   // Boosting right now: bytes are arriving and some peers run over mobile data, as for a link download.
   const boosting = torrentBoosting(t);
   const status = boosting && baseStatus.slot === "speed" ? { ...baseStatus, bolt: true } : baseStatus;
-  const indeterminate = t.state === "INITIALIZING" || t.state === "CHECKING";
+  const indeterminate = !!t.copyPending || t.state === "INITIALIZING" || t.state === "CHECKING";
   const moving = t.state === "MOVING";
   const pct = Math.min(
     100,
@@ -161,12 +163,12 @@ function TransferCardImpl({
     const next = { id: t.id, state: t.state, pausedBy: t.pausedBy };
     const prev = seen.current;
     seen.current = next;
-    if (prev && prev.id !== t.id) {
+    if (t.copyPending || t.copyFailed || (prev && prev.id !== t.id)) {
       setFinishing(false);
       return;
     }
     if (isFinishTransition(prev, next) && !selectionMode) setFinishing(true);
-  }, [t.id, t.state, t.pausedBy, selectionMode]);
+  }, [t.id, t.state, t.pausedBy, t.copyPending, t.copyFailed, selectionMode]);
   const endFinish = useCallback(() => setFinishing(false), []);
 
   // Optimistic action in flight (or the saved list before the engine answers): the button dims
@@ -186,7 +188,7 @@ function TransferCardImpl({
   ];
   const swipe = swipePlan({ action, busy: actionBusy, moving, selectionMode, enabled: swipeEnabled });
   const onSwipeRight = useCallback((kind: "pause" | "resume") => (kind === "pause" ? onPause(t.id) : onResume(t.id)), [onPause, onResume, t.id]);
-  const onSwipeLeft = useCallback(() => onRemove?.(t.id), [onRemove, t.id]);
+  const onSwipeLeft = useCallback(() => onRemove?.(t.id, t), [onRemove, t]);
   // The subtitle icon and the action button share one column, each with its own 44 dp touch area. A card with
   // only one of them keeps that one centred (the action) or at the top (the icon).
   const hasSub = !!subtitle && !!onSubtitles && !selectionMode;
@@ -196,13 +198,14 @@ function TransferCardImpl({
   // The height follows the icon alone, so a card does not jump when its button goes or a selection starts.
   const tall = !!subtitle && !!onSubtitles;
   const heights = useMemo(() => cardMinHeights(nameLines, tall), [nameLines, tall]);
-  const a11yLabel = `${t.name}, ${status.text}, ${pct.toFixed(0)} percent${selectionMode && selected ? ", selected" : ""}`;
+  const spokenProgress = t.copyPending || t.copyFailed ? "" : `, ${pct.toFixed(0)} percent`;
+  const a11yLabel = `${t.name}, ${status.text}${spokenProgress}${selectionMode && selected ? ", selected" : ""}`;
 
   const card = (
     <View style={[styles.card, { minHeight: heights.card }, selected && styles.cardSelected]}>
       <PressableScale
-        onPress={() => onPress(t.id)}
-        onLongPress={() => onLongPress(t.id)}
+        onPress={() => onPress(t.id, t)}
+        onLongPress={() => onLongPress(t.id, t)}
         delayLongPress={SELECT_HOLD_MS}
         scaleTo={0.99}
         accessibilityRole="button"
@@ -212,7 +215,7 @@ function TransferCardImpl({
         onAccessibilityAction={(e) => {
           switch (e.nativeEvent.actionName) {
             case "activate":
-              onPress(t.id);
+              onPress(t.id, t);
               break;
             case "pause":
               onPause(t.id);
@@ -230,7 +233,7 @@ function TransferCardImpl({
               onResumeAnyway?.(t.id);
               break;
             case "remove":
-              onRemove?.(t.id);
+              onRemove?.(t.id, t);
               break;
             case "freeSpace":
               router.push("/free-space");
@@ -353,12 +356,15 @@ function sameCard(a: TransferCardProps, b: TransferCardProps): boolean {
     a.showFileIcon === b.showFileIcon &&
     a.nameLines === b.nameLines &&
     x.id === y.id &&
+    x.transferInstance === y.transferInstance &&
     x.name === y.name &&
     x.mainFile === y.mainFile &&
     x.state === y.state &&
     x.pausedBy === y.pausedBy &&
     x.notStarted === y.notStarted &&
+    x.copyPending === y.copyPending &&
     x.copyFailed === y.copyFailed &&
+    x.copyFailedReason === y.copyFailedReason &&
     x.health === y.health &&
     x.resolvingSecs === y.resolvingSecs &&
     x.peersTotal === y.peersTotal &&

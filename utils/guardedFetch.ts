@@ -47,7 +47,9 @@ export interface GuardedInit {
    * the own network. Left off for every address read from a site's answer, which is refused when it points there.
    */
   allowOwnStart?: boolean;
-  /** Asked before every hop with that hop's address: headers and cookie use for that host only. */
+  /** List updates may cross network changes between redirects. Check just before transport. */
+  beforeRequest?: (hop: number) => Promise<void>;
+  /** Headers and cookie policy for this hop only. */
   perHop?: (url: string) => HopOptions | undefined;
 }
 
@@ -102,12 +104,18 @@ export async function guardedFetch(url: string, init: GuardedInit = {}): Promise
   let current = url;
   let own = isOwnNetworkLink(current);
   if (own && !init.allowOwnStart) throw new LinkRefused(OWN_NETWORK_REFUSED);
+  // The optional React Native global follows redirects inside XHR, before policy can run again.
+  const transport: typeof fetch = init.beforeRequest ? (require('expo/fetch') as typeof import('expo/fetch')).fetch : fetch;
   let method = (init.method ?? 'GET').toUpperCase();
   let body = init.body;
   let headers: Record<string, string> = { ...init.headers };
   for (let hop = 0; ; hop++) {
+    if (init.beforeRequest) {
+      await init.beforeRequest(hop);
+      if (init.signal?.aborted) throw new Error('aborted');
+    }
     const extra = init.perHop?.(current);
-    const res = await fetch(current, {
+    const res = await transport(current, {
       method,
       headers: { ...headers, ...extra?.headers },
       body,
@@ -144,11 +152,39 @@ export async function guardedFetch(url: string, init: GuardedInit = {}): Promise
 }
 
 /**
- * The body of [res] as bytes, or null once it passes [maxBytes]. A stated length past the cap is refused before reading.
- * Where the fetch offers the body as a stream it is read in pieces and dropped at the cap, so an endless answer never
- * fills memory; a fetch without one (React Native's own) is read whole and then measured.
+ * [guardedFetch] for a small text file (a list, a catalog). `text()` stops reading past [maxBytes] and ends the request; the
+ * file then reads as empty, which no caller takes for a valid one.
  */
-export async function readCapped(res: Response, maxBytes: number): Promise<Uint8Array | null> {
+export async function cappedTextFetch(url: string, init: GuardedInit, maxBytes: number): Promise<Pick<Response, 'ok' | 'status' | 'headers' | 'text'>> {
+  const request = stoppable(init.signal ?? new AbortController().signal);
+  const res = await guardedFetch(url, { ...init, signal: request.signal });
+  return {
+    ok: res.ok,
+    status: res.status,
+    headers: res.headers,
+    text: async () => new TextDecoder().decode((await readCapped(res, maxBytes, request.stop)) ?? new Uint8Array()),
+  };
+}
+
+/**
+ * A signal for one request: it aborts with the caller's `signal`, and on `stop()`. A reader that gives up on a body uses
+ * `stop`, because canceling only the stream leaves Android's request open until the server sends something more.
+ */
+export function stoppable(signal: AbortSignal): { signal: AbortSignal; stop: () => void } {
+  const own = new AbortController();
+  if (signal.aborted) own.abort();
+  else signal.addEventListener('abort', () => own.abort(), { once: true });
+  return { signal: own.signal, stop: () => own.abort() };
+}
+
+/**
+ * The body of [res] as bytes, or null once it passes [maxBytes]. A stated length past the cap is refused before reading.
+ * The body is read in pieces and dropped at the cap, so an endless answer never fills memory. List checks use Expo's
+ * streaming transport. A body without a stream could only be measured once it is all in memory, so it is refused unread.
+ * The pieces are counted after decompression, so a small compressed reply that unpacks
+ * to a huge one is stopped too. [stop] ends the request when the body is refused.
+ */
+export async function readCapped(res: Response, maxBytes: number, stop?: () => void): Promise<Uint8Array | null> {
   const stated = res.headers.get('content-length');
   if (stated !== null && Number(stated) > maxBytes) {
     try {
@@ -156,13 +192,15 @@ export async function readCapped(res: Response, maxBytes: number): Promise<Uint8
     } catch {
       // A body that cannot be canceled is left to the garbage collector.
     }
+    stop?.();
     return null;
   }
-  const reader = res.body && typeof res.body.getReader === 'function' ? res.body.getReader() : null;
-  if (!reader) {
-    const whole = new Uint8Array(await res.arrayBuffer());
-    return whole.length > maxBytes ? null : whole;
+  if (res.body === null) return new Uint8Array();
+  if (typeof res.body?.getReader !== 'function') {
+    stop?.();
+    return null;
   }
+  const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
@@ -172,6 +210,7 @@ export async function readCapped(res: Response, maxBytes: number): Promise<Uint8
     total += value.byteLength;
     if (total > maxBytes) {
       void reader.cancel().catch(() => undefined);
+      stop?.();
       return null;
     }
     chunks.push(value);

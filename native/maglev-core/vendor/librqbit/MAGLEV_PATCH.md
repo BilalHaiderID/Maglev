@@ -1,5 +1,29 @@
 # Maglev patch to librqbit 9.1.0
 
+## Restricted discovery
+
+`src/session.rs`: `AddTorrentOptions.private_discovery` defaults to false. A restricted magnet lookup requires a usable
+supplied tracker, removes initial peers, and suppresses DHT, local discovery and session trackers before metadata is
+known. The caller must carry the restriction through every metadata retry.
+
+With metadata known, the option makes the torrent private whatever its own flag says, because many private trackers never
+set it. `ManagedTorrentOptions.private_discovery` keeps it, `SerializedTorrent.private_discovery` saves it (missing in
+older state and left out when false), and a restored torrent gets it back before its first announce. Every check of the
+info dictionary's flag now asks `ManagedTorrentShared::is_private`, and `ManagedTorrent::maglev_private` gives the embedder
+the same answer. The Postgres store, which Maglev does not build, does not save it.
+
+A private torrent uses one tracker. `keep_private_tracker` picks the first usable one, `announce` before `announce-list`
+(`add_torrent` puts `announce` first for a private file only), or the first when none is usable. `add_torrent_internal` does
+this before the list goes into `ManagedTorrentShared.trackers`, a `HashSet` with no order, so that set holds only the chosen
+tracker. The saved .torrent file keeps them all, so every restart and recheck picks the same one again.
+
+Known private torrents also no longer inherit session trackers when they have zero or one tracker. Ordinary public discovery
+keeps its existing sources. The embedder must separately suppress its own DHT activity counter for restricted reads.
+
+The metadata reader in `src/peer_info_reader/mod.rs` does not exchange peers. It now advertises peer exchange as
+disabled until metadata is known. In `src/torrent_state/live/mod.rs` a managed private torrent also sets the extension
+ID to zero, matching the existing check that keeps peer exchange off.
+
 Source: the crates.io package `librqbit 9.1.0` (tag v9.1.0 of github.com/ikatson/rqbit).
 Wired in by `[patch.crates-io] librqbit = { path = "vendor/librqbit" }` in `native/maglev-core/Cargo.toml`.
 
@@ -162,10 +186,11 @@ a live one has in-flight pieces and open writers, and closing a handle under the
       runs `update_only_files`, then for every piece in `piece_range` of a removed file clears the have bit and the piece's
       chunk bits and sets its queue bit to `selected[piece]`; recomputes `per_file_bytes` and `hns`. Returns the verified
       bytes the removed files held. Test: `chunk_tracker::tests::test_remove_files_data_clears_inside_and_boundary_pieces`.
-    - `src/torrent_state/paused.rs:45` `TorrentStatePaused::remove_files_data`: tracker first, then per file
-      `ensure_file_length(idx, 0)` (returns the blocks even if a descriptor stays open) and `remove_file` (a missing file is
-      not an error), then empty parent folders (never the torrent's own folder), then `flush(false)` of the bitfield.
-      A disk error is kept and returned after the tracker is already consistent.
+    - `src/torrent_state/paused.rs` `TorrentStatePaused::remove_files_data`: check all selected paths against their
+      storage descriptors and last known file versions before changing the chunk tracker. Recheck each path immediately
+      before unlinking it. Truncate and keep a descriptor only after the filesystem reports that it has no linked names.
+      Stop at the first unlink error. Update selection and tracker only for files already removed, flush the bitfield
+      if anything was removed, then report the error.
     - `src/torrent_state/mod.rs:690` `ManagedTorrent::remove_files_data(&HashSet<usize>) -> Result<u64>`: validates indices
       (in range, not padding), computes the new include set (it may be empty: nothing selected, stored as `Some(vec![])`,
       never `None`, which would mean every file), requires `Paused`, runs the above under
@@ -183,23 +208,26 @@ a live one has in-flight pieces and open writers, and closing a handle under the
 Boundary pieces: every piece that overlaps a removed file, wholly inside or shared with a kept file, loses its have bit.
 A shared piece cannot be verified without the deleted bytes, so it is downloaded again and rewrites the kept file's bytes
 unchanged. The boundary piece's bytes that belong to the removed file are written again too (the piece is one write
-stream). The file is unlinked but its descriptor stays open in the storage (`take()` hands descriptors over on pause/unpause),
-so those few bytes land in an unlinked inode and vanish when the torrent is dropped or the app restarts. After a restart
-`FilesystemStorage::init` creates an empty file at that path again and a boundary download can leave up to one piece of
-that file's bytes there; the file is not selected, so nothing else is downloaded into it.
+stream). On Unix, a retained descriptor with no linked names receives those bytes until it closes.
+Restart skips deselected files at initialization. A later boundary write can recreate the file.
+
+On Unix, both selected and whole-torrent removal call `Directories::prune` only after an actual unlink.
+Cleanup is best effort. It walks upward below the output root, removing only empty directories with a
+matching device and inode recorded after creation by this storage. A nonempty directory can be tried again
+after a sibling is removed. Restart loses the records. Creation and capture of the directory identity are separate
+syscalls, as are the final identity check and removal. Neither pair prevents a concurrent rename.
 
 25. Open only included files, and `close_file` (also `forget_files_data` for "Download again").
-    - `src/storage/filesystem/fs.rs` `FilesystemStorage::init`: a file outside the include set gets `OpenedFile::new_lazy(path)`: no
+    - `src/storage/filesystem/fs.rs` `FilesystemStorage::init`: a skipped file gets a lazy handle. No
       `create_dir_all`, no 0-byte file, no handle. The include set comes from the new `ManagedTorrentShared::init_only_files`
       (`src/torrent_state/mod.rs`, a `Mutex<Option<Vec<usize>>>`), because `StorageFactory::create_and_init(shared, metadata)` has no
       room for it. It is set in `Session::add_torrent` (`src/session.rs`, the `ManagedTorrentShared` literal, from the `only_files` that
       call computed) and just before `create_and_init` in the error-to-initializing branch of `ManagedTorrent::start`.
-    - `src/storage/filesystem/opened_file.rs`: `OpenedFile::new_lazy`, `close` (drops the `File`, keeps the path), `reopen(create)` and
+    - `src/storage/filesystem/opened_file.rs`: `OpenedFile::close` (drops the `File`, keeps the path), `reopen(create)` and
       `lock_or_open(create)`. A closed file with a path opens by that path; a file with no path (padding, or the old storage after
       `take()`, which `mem::take`s the path away) stays closed and still gives `FsFileIsNone`, so pausing keeps working as before.
-    - `src/storage/filesystem/fs.rs` I/O: `pwrite_all` and `pwrite_all_vectored` use `lock_or_open(true)` (create the file and its folders
-      on first write); `pread_exact` and `ensure_file_length` use `lock_or_open(false)` (never make an empty file just to read or cut
-      it; a missing file is an error, which `initial_check` already reads as "pieces missing"). Windows paths are unchanged.
+    - `src/storage/filesystem/fs.rs` can create a missing file and its folders on first write. Reads and length
+      changes never create files. The initial check treats a missing file as missing pieces.
     - `src/storage/mod.rs`: `TorrentStorage::close_file(&self, file_id) -> Result<()>` with a default that does nothing, forwarded by
       `impl TorrentStorage for Box<U>`. The three middlewares in `storage/middleware` (feature `storage_middleware`, not built by
       Maglev) do not forward it.
@@ -242,9 +270,9 @@ T4. `src/session.rs:1534-1541` (`make_peer_rx_managed_torrent`)
 Not patched: `session_persistence/json.rs:139` still writes the original set, so after a restart librqbit brings back the original list. Maglev keeps
 its own edits in `<sessionDir>/maglev-trackers.json` (`native/maglev-core/src/trackers.rs`) and applies them again after every restore, recheck and move
 (`engine.rs` `apply_saved_trackers`). The session-wide `SessionOptions.trackers` still apply on top (`make_peer_rx`, `src/session.rs:1588`).
-A private torrent uses only one tracker, picked from the set (`src/session.rs:1581-1586`), so Maglev refuses to edit the list of a private torrent.
+A private torrent uses only one tracker, picked from its file before the set is filled (see "Restricted discovery"), so Maglev refuses to edit the list of a private torrent.
 
-To rebase on a new librqbit version: re-apply the twelve hunks above and T1-T4 (`grep -rn "MAGLEV PATCH" src`), hunk 27 and hunks 28-30 below.
+To rebase on a new librqbit version: re-apply the twelve hunks above and T1-T4 (`grep -rn "MAGLEV PATCH" src`), hunk 27, hunks 28-30 and hunk 34 below.
 
 ## Keep files deleted while the app was closed (hunk 27)
 
@@ -257,7 +285,7 @@ starts (`engine.rs`, `lost_while_closed`) and asks the user instead.
   sets `paused = true` and `keep_missing_files = true` on the `AddTorrentOptions` of each torrent in the set.
 - `src/session.rs` `AddTorrentOptions::keep_missing_files: bool` (`#[serde(skip)]`, so not persisted), copied into the new
   `ManagedTorrentOptions::keep_missing_files` (`src/torrent_state/mod.rs`) in `add_torrent`.
-- `src/storage/filesystem/fs.rs` `FilesystemStorage::init`: with the flag, an included non-empty file that does not exist gets `OpenedFile::new_lazy`
+- `src/storage/filesystem/fs.rs` `FilesystemStorage::init`: with the flag, a missing non-empty included file gets a lazy handle
   (hunk 25) instead of being created. The initial check reads it as missing pieces, `ensure_file_length` logs a warning for it (it never
   creates), and its first write creates it, which only happens after the user's choice, because the torrent stays paused until then.
   An empty file is still created: it has no pieces, so no write would ever create it, and the copy out of a staging folder needs it.
@@ -449,6 +477,34 @@ client (https trackers, the default web seed client, blocklist loads) would offe
 Cloudflare sites refuse an HTTP/2 client that isn't a browser, and this client has no way back to HTTP/1.1, so it stays
 on HTTP/1.1 as before the feature was on.
 
+## TLS through ring on kernels without getrandom (hunks R1-R3)
+
+Why: reqwest's `rustls` feature brings aws-lc. On Linux before 3.17 there is no getrandom(2), and aws-lc's random source
+then sleeps, 250 ms at a time, until the kernel reports 256 bits of entropy (aws-lc-sys 0.47.0,
+`aws-lc/crypto/rand_extra/urandom.c:353-374`). On those kernels /dev/urandom refills itself from the same pool whenever it
+holds 192 bits and leaves 128 (`xfer_secondary_pool` and `account` in drivers/char/random.c), so 256 may never come. On an
+Android 7.0 emulator with a 3.10 kernel the pool stayed between 158 and 186 and the first https request was never sent.
+ring reads through the getrandom crate, which waits until /dev/random is readable. That takes 64 bits, and it is asked
+once per process.
+
+R1. `src/maglev_tls.rs` (new, `pub mod maglev_tls` in `src/lib.rs`): `client_builder()` returns `reqwest::Client::builder()`.
+    Its first call asks the kernel for getrandom the way aws-lc does (`init_try_getrandom_once` in the same file) and,
+    on ENOSYS only, installs ring as the process's provider. On 32-bit ARM that provider puts ChaCha20-Poly1305 before
+    AES-GCM, because ring 0.17 has no AES instructions there (`src/cpu/arm/linux.rs`).
+R2. `Cargo.toml`: the new optional dependency `rustls` with `ring` and no other feature, on through `rust-tls`.
+    `reqwest/rustls` stays, and so does `sha1w/sha1-ring`: in spite of its name it is aws-lc, and hashing asks for no
+    random bytes. Everything else that needs some (DHT, uTP, peer ids, MSE) takes them from the `rand` crate.
+R3. `src/session.rs` (`Session::new_with_opts`, both builders), `src/http_api_client.rs` and the ignored test in
+    `src/ip_ranges.rs` start from `maglev_tls::client_builder()`. The session's client is built before port forwarding
+    starts, because `librqbit-upnp` makes a client of its own.
+
+With getrandom nothing is installed: reqwest finds no provider and takes its own aws-lc (reqwest 0.13.5,
+`src/async_impl/client.rs:721-723` and `:2499-2511`), as without this patch. With ring a server sees the same nine cipher
+suites and TLS 1.2 and 1.3, but no X25519MLKEM768 key exchange (aws-lc offers it last) and no signatures by P-521 or
+ML-DSA keys.
+
+Checks: `C-ENG-TLS` in `scripts/test-p3-reality-contracts.js`, and `src/http_dl/tls_tests.rs` in maglev-core, which CI runs.
+
 ## Save the bitfield when a torrent pauses (hunk 31)
 
 Why: the have-pieces bitfield is written to `<sessionDir>/<hash>.bitv` only after every `FLUSH_BITV_EVERY_BYTES` of completed pieces and when a
@@ -494,3 +550,78 @@ finishing piece on.
 Behaviour notes: downloading is untouched, and so is upload while the torrent is still downloading (`is_finished` is
 false). A chunk the writer is already sending when the last piece is verified can still go out. Maglev sets the flag when a
 torrent is added, re-added or restored at start, when the setting or the torrent's own choice changes, and on every pass.
+
+## Remove a torrent on a full phone (hunk 34)
+
+If persistence fails, `Session::delete` keeps the torrent and its files. A full phone could therefore block
+the removal that would free space.
+
+- `src/session.rs`: `Session::remove_for_good`, which `forget_deferred` follows too. `Session::delete` is as before, for a
+  move, which adds the torrent back. Both run `delete_with`.
+- `src/session_persistence/mod.rs`: `SessionPersistenceStore::delete_when_full`, by default `delete`.
+- `src/session_persistence/json.rs`: when the save fails for lack of room (`is_full`), `note_removal` renames
+  `<hash>.torrent` to `<hash>.<save number>.removed` and empties it. From that rename on the torrent is removed, and
+  `Session` attempts file deletion only if requested. `SerializedSessionDatabase` has a new field `saves`, 0 in a list from before it,
+  that each save raises. `JsonSessionPersistenceStore::new` leaves out the rows whose note names the save it read and
+  deletes every other note, so a note never takes a torrent that was added again. A save that lands deletes the notes.
+- A save that fails leaves an empty `session.json.tmp` instead of half a file that keeps the last blocks.
+
+Model: `specs/torrent-removal/FullRemoval.tla`. Tests (in maglev-core, Linux only, a save into `/dev/full`):
+`engine::tests::a_torrent_is_removed_with_its_files_on_a_full_phone_and_stays_removed`,
+`a_note_of_an_earlier_removal_never_takes_the_torrent_added_again`, `only_remove_goes_on_without_a_saved_session`,
+`a_torrent_that_couldnt_load_is_removed_on_a_full_phone_and_stays_removed` (for `forget_deferred`).
+
+### Verified download receipts
+
+`SessionOptions::maglev_verified` in `src/session.rs` optionally binds a callback
+to each admitted handle before it can go live, including restored handles.
+`ManagedTorrentShared` in `src/torrent_state/mod.rs` keeps it across pauses.
+In `src/torrent_state/live/mod.rs` a successful incoming piece hash check
+invokes the callback only when that piece is selected and the selection is
+complete. Initial file checks, streaming unselected files and seeding cannot
+earn a receipt. The callback runs under the piece lock and only touches the
+separate receipt journal. It must never acquire engine metadata or session
+locks or call back into the torrent.
+
+For a persisted session entry, the optional restore callback receives the
+result of the first successful initial check before the handle can go live.
+Completion requires a nonempty selection with no needed bytes. Maglev uses
+this only to baseline a previously untracked generation. This check never
+creates a receipt. Incomplete checks leave later downloaded pieces eligible.
+
+An explicit recheck passes its original generation in the non-persisted
+`maglev_recheck_key` option. The same initialization hook reports whether
+the selected files verified. Only a matching staged recheck can settle
+imported files without credit. Fresh adds, moves and rollback omit the key.
+
+
+### Unfinished notification removal
+
+`Session::remove_unfinished` checks the live chunk tracker under the same
+write lock that accepts the last piece. It freezes writes only if the
+torrent is still unfinished. The managed handle blocks Resume and file
+selection changes until deletion commits or refuses. A paused torrent
+checks its saved tracker under the managed state lock. Initializing and
+errored handles refuse a notification action. Explicit removal with
+Keep files can still retire either.
+
+### Whole-torrent deletion and retry
+
+For Delete files, `Session::delete_with` freezes the selection and checks
+every included non-padding file before committing removal. It refuses
+initializing torrents. Errored torrents need records from a failed live
+transfer. Each path is checked again before unlinking. Failure at this
+stage returns `TorrentFilesUnconfirmed` and the torrent stays removed.
+
+On Unix, `OpenedFile` checks the device, inode and expected size after
+each write to a tracked file, including a short write. If the next write fails without changing that
+recorded version, the file keeps its prior deletion rights. An unexplained change
+on failure permits at most Retry with a matching version. A same-size
+replacement fails the version check. Retry refuses oversized members.
+If a later open or initial piece check fails, only exclusive creation
+establishes a new record. Tentative handles do not replace the failed
+transfer's file records until that check succeeds.
+
+See the `transfer_instance`, `whole_delete` and `prunes_only_empty_engine_directories`
+tests in maglev-core. The Unix tests for fatal errors, short writes and
+partial-file replacement run in librqbit's own library test target.

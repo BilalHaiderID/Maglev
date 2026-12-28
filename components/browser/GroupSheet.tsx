@@ -6,7 +6,7 @@ import { browserTabs } from '../../constants/copy';
 import { haptic } from '../../constants/haptics';
 import { GROUP_COLORS, GROUP_NAME_MAX, type GroupColor, type GroupMeta } from '../../utils/browser/tabs';
 import { PixelIcon } from '../PixelIcon';
-import { Button, PressableScale, Sheet, TextField } from '../ui';
+import { Button, ButtonPair, PressableScale, Sheet, TextField } from '../ui';
 
 const G = browserTabs.groups;
 
@@ -24,7 +24,7 @@ export interface GroupSheetProps {
   returnFocusRef?: React.RefObject<any>;
 }
 
-/** The create and edit sheet: an optional name and one of the nine colours. */
+/** The create and edit sheet: an optional name and one of the ten colours. */
 export function GroupSheet({ visible, mode, initial, focus, onSubmit, onClose, returnFocusRef }: GroupSheetProps) {
   const { colors } = useTheme();
   const s = useMemo(() => makeStyles(colors), [colors]);
@@ -88,7 +88,10 @@ export function GroupSheet({ visible, mode, initial, focus, onSubmit, onClose, r
             );
           })}
         </View>
-        <Button label={mode === 'create' ? G.create : G.done} onPress={submit} fullWidth />
+        <ButtonPair>
+          <Button label={mode === 'create' ? G.create : G.done} onPress={submit} fullWidth />
+          <Button label="Cancel" variant="secondary" fullWidth onPress={onClose} />
+        </ButtonPair>
       </View>
     </Sheet>
   );

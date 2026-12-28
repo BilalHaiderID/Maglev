@@ -20,7 +20,7 @@ const MB = 1024 * 1024;
 const GB = 1024 * MB;
 
 async function main() {
-  const { sameFields, shareRows, steadyResolvingSecs } = await import('../components/transfers/snapshots.ts');
+  const { sameCells, sameFields, shareInPlace, shareRows, steadyResolvingSecs } = await import('../components/transfers/snapshots.ts');
   const { lowSpaceWarning, usableFreeOf } = await import('../components/transfers/lowSpace.ts');
   const { ADMISSION_RESERVE_BYTES } = await import('../utils/admission.ts');
   const { smoothRate } = await import('../utils/rates.ts');
@@ -34,6 +34,9 @@ async function main() {
   check('sameFields: missing and null differ', !sameFields({ id: 'a' }, { id: 'a', health: null }));
   check('sameFields: an added marker differs', !sameFields({ id: 'a' }, { id: 'a', lastKnown: true }));
 
+  check('sameFields: a removed marker differs', !sameFields({ id: 'a', lastKnown: true }, { id: 'a' }));
+  check('sameFields: a removed undefined marker is unchanged', sameFields({ id: 'a', health: undefined }, { id: 'a' }));
+
   // ---- shareRows
   const a = { id: 'a', v: 1 };
   const b = { id: 'b', v: 2 };
@@ -43,12 +46,36 @@ async function main() {
   check('shareRows: one change gives a new array', oneChanged !== prev);
   check('shareRows: the unchanged row keeps its object', oneChanged[0] === a);
   check('shareRows: the changed row is the new object', oneChanged[1] !== b && oneChanged[1].v === 3);
+  const inserted = shareRows(prev, [{ ...a }, { id: 'c', v: 0 }, { ...b }]);
+  check('shareRows: insertion preserves both neighbours', inserted.length === 3 && inserted[0] === a && inserted[1].id === 'c' && inserted[2] === b);
+  const trimmed = shareRows(prev, [{ ...a }]);
+  check('shareRows: truncating a stable prefix drops the tail', trimmed.length === 1 && trimmed[0] === a && prev.length === 2);
   const reordered = shareRows(prev, [{ id: 'b', v: 2 }, { id: 'a', v: 1 }]);
   check('shareRows: a new order is a change, rows reused', reordered !== prev && reordered[0] === b && reordered[1] === a);
   check('shareRows: a removed row is a change', shareRows(prev, [{ id: 'a', v: 1 }]) !== prev);
   check('shareRows: an added row is a change', shareRows(prev, [{ id: 'a', v: 1 }, { id: 'b', v: 2 }, { id: 'c', v: 0 }]).length === 3);
   const empty = [];
   check('shareRows: empty to empty returns the previous array', shareRows(empty, []) === empty);
+
+  // ---- shareInPlace (the files, peers and trackers of the download page: a new object for every one each second)
+  const f0 = { index: 0, path: 'a', progressBytes: 5 };
+  const f1 = { index: 1, path: 'b', progressBytes: 0 };
+  const files = [f0, f1];
+  check('shareInPlace: an unchanged list returns the previous array', shareInPlace(files, [{ ...f0 }, { ...f1 }]) === files);
+  const moved = shareInPlace(files, [{ ...f0, progressBytes: 6 }, { ...f1 }]);
+  check('shareInPlace: a changed file is the new object with its new bytes', moved !== files && moved[0] !== f0 && moved[0].progressBytes === 6);
+  check('shareInPlace: the file beside it keeps its object', moved[1] === f1);
+  check('shareInPlace: longer and shorter lists are changes', shareInPlace(files, [{ ...f0 }]).length === 1 && shareInPlace(files, [{ ...f0 }, { ...f1 }, { index: 2 }]).length === 3);
+  check('shareInPlace: a field that went away is a change', shareInPlace([{ url: 'x', onDiskBytes: 3 }], [{ url: 'x' }])[0].onDiskBytes === undefined);
+  const twins = shareInPlace([{ url: 'x' }, { url: 'x' }], [{ url: 'x' }, { url: 'x' }]);
+  check('shareInPlace: two equal rows stay two objects (their list keys are made per object)', twins[0] !== twins[1]);
+  check('shareInPlace: the first list has nothing to share', shareInPlace(undefined, files) === files);
+
+  // ---- the Pieces grid: 256 numbers arrive as a new array every second
+  const grid = Array.from({ length: 256 }, (_, i) => (i < 100 ? 1 : 0));
+  check('sameCells: equal grids are the same grid', sameCells(grid, [...grid]));
+  check('sameCells: one finished piece is a new grid', !sameCells(grid, grid.map((v, i) => (i === 100 ? 1 : v))));
+  check('sameCells: no grid yet, or another length, is a new grid', !sameCells(null, grid) && !sameCells(grid, grid.slice(1)));
 
   // ---- steadyResolvingSecs
   check('steady: null stays null', steadyResolvingSecs(null) === null && steadyResolvingSecs(undefined) === null);

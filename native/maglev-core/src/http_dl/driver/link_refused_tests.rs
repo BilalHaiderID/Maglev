@@ -2,22 +2,24 @@ use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
-    v.iter().map(|(h, c)| (h.to_string(), c.to_string())).collect()
+fn pairs(v: &[(&str, &str)]) -> Vec<HostCookie> {
+    v.iter().map(|&pair| pair.into()).collect()
 }
 
 fn hdrs() -> LinkHeaders {
     LinkHeaders {
+        asked_password: AskedPassword::default(),
         user_agent: Some("PageUA/1".into()),
         referer: Some("https://page.test/v".into()),
         retry_origin: Some("https://page.test".into()),
         cookie: None,
         host_cookies: pairs(&[("page.test", "p=1"), ("cdn.test", "c=1")]),
+        sign_in: None,
     }
 }
 
 fn sent(h: &LinkHeaders, url: &str) -> reqwest::header::HeaderMap {
-    h.apply(reqwest::Client::new().get(url), url).build().unwrap().headers().clone()
+    h.apply(librqbit::maglev_tls::client_builder().build().unwrap().get(url), url).build().unwrap().headers().clone()
 }
 
 fn val<'a>(m: &'a reqwest::header::HeaderMap, name: &str) -> Option<&'a str> {
@@ -54,13 +56,14 @@ fn the_longest_domain_wins() {
 #[test]
 fn the_cookie_option_goes_to_the_link_host_only() {
     let hc = pairs(&[("cdn.test", "c=1")]);
+    let at = |entries: &[HostCookie], url: &str| pick_cookie(entries, Some("sid=1"), "page.test", true, url);
     // The link's own host gets the `Cookie` option.
-    assert_eq!(pick_cookie(&hc, Some("sid=1"), "page.test", "page.test"), Some("sid=1"));
+    assert_eq!(at(&hc, "https://page.test/").as_deref(), Some("sid=1"));
     // After a redirect to another host the old host's cookie is not sent; the new host's own entry is.
-    assert_eq!(pick_cookie(&hc, Some("sid=1"), "page.test", "cdn.test"), Some("c=1"));
-    assert_eq!(pick_cookie(&hc, Some("sid=1"), "page.test", "other.test"), None);
-    assert_eq!(pick_cookie(&hc, Some("sid=1"), "page.test", "evilcdn.test"), None);
-    assert_eq!(pick_cookie(&[], Some("sid=1"), "page.test", "cdn.test"), None);
+    assert_eq!(at(&hc, "https://cdn.test/").as_deref(), Some("c=1"));
+    assert_eq!(at(&hc, "https://other.test/"), None);
+    assert_eq!(at(&hc, "https://evilcdn.test/"), None);
+    assert_eq!(at(&[], "https://cdn.test/"), None);
 }
 
 #[test]
@@ -424,6 +427,37 @@ async fn serve_flaky_len(len: usize) -> (u16, Arc<Flaky>) {
         }
     });
     (port, st)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn premiumize_obsolete_probe_cannot_poison_the_real_child() {
+    let dir = tmpdir("pm-stale-probe");
+    let (port, st) = serve_flaky().await;
+    let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+    let url = format!("http://127.0.0.1:{port}/a.bin");
+    let id = d.add(&url, r#"{"segments":1,"secret_link":true}"#).unwrap().id;
+    let snap = wait_state(&d, "error").await;
+    assert_eq!(snap["error"]["code"], "HTTP_STATUS");
+    assert!(d.expire_link(&id));
+    let held = snap["downloaded"].as_u64().unwrap();
+    assert!(held > 0);
+
+    st.dead.store(false, std::sync::atomic::Ordering::SeqCst);
+    let matching = format!("{url}?fresh=1");
+    let stale = d.refresh_url_if(&id, &matching, "{}", &|| false).await.unwrap_err();
+    assert_eq!(stale.code, ErrorCode::InvalidState);
+    assert_eq!(d.state_of(&id), Some(State::NeedsLink));
+
+    let (other, _) = serve_flaky_len(FILE_LEN + 1).await;
+    let different = format!("http://127.0.0.1:{other}/a.bin");
+    let stale = d.refresh_url_if(&id, &different, "{}", &|| false).await.unwrap_err();
+    assert_eq!(stale.code, ErrorCode::InvalidState);
+    assert_eq!(d.state_of(&id), Some(State::NeedsLink));
+    assert_eq!(d.snapshots()[0]["downloaded"].as_u64(), Some(held));
+    let live = d.refresh_url_if(&id, &different, "{}", &|| true).await.unwrap_err();
+    assert_eq!(live.code, ErrorCode::FileChanged);
+    assert_eq!(d.state_of(&id), Some(State::Error(DlError::FileChanged)));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -903,11 +937,12 @@ async fn extract_audio_waits_in_verifying_survives_retry_and_cleans_part_on_fini
     let dir = tmpdir("extract_flow");
     let port = serve().await;
     let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
-    let opts = r#"{"segments":1,"extract_audio":true,"name":"clip.m4a","headers":{"User-Agent":"PageUA/1","Referer":"https://page.test/v","Origin":"https://page.test","Cookies":[{"host":"127.0.0.1","cookie":"sid=abc"}]}}"#;
+    let opts = r#"{"audio_language":"gu","segments":1,"extract_audio":true,"name":"clip.m4a","headers":{"User-Agent":"PageUA/1","Referer":"https://page.test/v","Origin":"https://page.test","Cookies":[{"host":"127.0.0.1","cookie":"sid=abc"}]}}"#;
     let id = d.add(&format!("http://127.0.0.1:{port}/a.mp4"), opts).unwrap().id;
     let snap = wait_state(&d, "verifying").await;
     assert_eq!(snap["mux_needed"], true);
     assert_eq!(snap["extract_audio"], true);
+    assert_eq!(snap["mux_language"], "gu");
     assert_eq!(snap["name"], "clip.m4a");
     assert!(dir.join("clip.m4a.part").is_file());
     assert!(!dir.join("clip.m4a").exists());
@@ -949,11 +984,28 @@ async fn extract_audio_waits_in_verifying_survives_retry_and_cleans_part_on_fini
 
 /// One HLS media playlist of two MPEG-TS segments (`/ts.m3u8`), or of two fMP4 segments (`/fmp4.m3u8`).
 async fn serve_hls() -> u16 {
+    serve_media("video/mp4", false).await
+}
+
+const ENC_KEY: &[u8; 16] = b"0123456789abcdef";
+
+/// One AES-128 segment as `/enc.m3u8` describes it.
+fn encrypted(plain: &[u8]) -> Vec<u8> {
+    use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+    let mut iv = [0u8; 16];
+    iv[15] = 1;
+    cbc::Encryptor::<aes::Aes128>::new(ENC_KEY.into(), &iv.into()).encrypt_padded_vec_mut::<Pkcs7>(plain)
+}
+
+/// Serve identical bytes with different labels so body guessing cannot satisfy these cases.
+async fn serve_media(mime: &'static str, partial: bool) -> u16 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    let later_sent = std::sync::Arc::new(tokio::sync::Notify::new());
     tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else { return };
+            let later_sent = later_sent.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 4096];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
@@ -964,21 +1016,291 @@ async fn serve_hls() -> u16 {
                     p[0] = 0x47;
                     p.repeat(4)
                 };
+                let mut status = "200 OK";
                 let (ctype, body): (&str, Vec<u8>) = match path.as_str() {
                     "/ts.m3u8" => ("application/vnd.apple.mpegurl", b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\ns0.ts\n#EXTINF:4,\ns1.ts\n#EXT-X-ENDLIST\n".to_vec()),
                     "/fmp4.m3u8" => ("application/vnd.apple.mpegurl", b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\ns0.m4s\n#EXTINF:4,\ns1.m4s\n#EXT-X-ENDLIST\n".to_vec()),
+                    "/media.m3u8" | "/range.m3u8" => {
+                        let last = if path == "/range.m3u8" { "#EXT-X-BYTERANGE:8@8\nrange.ts" } else { "last.ts" };
+                        let list = format!("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nfirst.ts\n#EXTINF:4,\n{last}\n#EXT-X-ENDLIST\n");
+                        ("application/vnd.apple.mpegurl", list.into_bytes())
+                    }
+                    "/master.m3u8" => ("application/vnd.apple.mpegurl", b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=50000\nchild.m3u8\n".to_vec()),
+                    "/master-audio.m3u8" | "/master-audio-reordered.m3u8" => {
+                        let audio = [
+                            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"sound-en.m3u8\"\n",
+                            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"sound\",NAME=\"French\",LANGUAGE=\"fr\",URI=\"sound-fr.m3u8\"\n",
+                        ];
+                        let video = [
+                            "#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=640x360,AUDIO=\"sound\"\nvideo-low.m3u8\n",
+                            "#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=1920x1080,AUDIO=\"sound\"\nvideo-high.m3u8\n",
+                        ];
+                        let order = if path.contains("reordered") { [1, 0] } else { [0, 1] };
+                        let body = format!("#EXTM3U\n{}{}{}{}", audio[order[0]], audio[order[1]], video[order[0]], video[order[1]]);
+                        ("application/vnd.apple.mpegurl", body.into_bytes())
+                    }
+                    "/video-low.m3u8" | "/video-high.m3u8" | "/sound-en.m3u8" | "/sound-fr.m3u8" => {
+                        let segment = path.trim_start_matches('/').replace(".m3u8", ".ts");
+                        let body = format!("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\n{segment}\n#EXT-X-ENDLIST\n");
+                        ("text/html", body.into_bytes())
+                    }
+
+                    "/blocked.m3u8" => ("text/plain", b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=50000\nblocked.css\n".to_vec()),
+                    "/two-qualities.m3u8" => ("text/plain", concat!(
+                        "#EXTM3U\n",
+                        "#EXT-X-STREAM-INF:BANDWIDTH=512000,RESOLUTION=640x360\nblocked.css\n",
+                        "#EXT-X-STREAM-INF:BANDWIDTH=256000,RESOLUTION=320x180\nchild.m3u8\n",
+                    ).as_bytes().to_vec()),
+                    "/blocked.css" => ("text/css", b"<!doctype html><title>Sign in</title>".to_vec()),
+                    "/child.m3u8" => ("text/html", b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nfirst.ts\n#EXTINF:4,\nlast.ts\n#EXT-X-ENDLIST\n".to_vec()),
+                    "/ordered.m3u8" => ("application/vnd.apple.mpegurl", b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nfirst.ts\n#EXTINF:4,\nordered-page.ts\n#EXTINF:4,\nlater.ts\n#EXT-X-ENDLIST\n".to_vec()),
+                    "/ordered-page.ts" => {
+                        // The later response must be sent before this failure can reach the downloader.
+                        later_sent.notified().await;
+                        (mime, b"<html>\0B".to_vec())
+                    }
+                    "/later.ts" => ("video/mp2t", ts_packet(3)),
+                    "/languages.mpd" => ("application/dash+xml", br#"<MPD type="static" mediaPresentationDuration="PT10S"><Period>
+                        <AdaptationSet mimeType="video/mp4" lang="de"><Representation id="v"><BaseURL>v.mp4</BaseURL></Representation></AdaptationSet>
+                        <AdaptationSet mimeType="audio/mp4" lang="en"><Representation id="a"><BaseURL>en.m4a</BaseURL></Representation></AdaptationSet>
+                        <AdaptationSet mimeType="audio/mp4" lang="pt-BR"><Representation id="b"><BaseURL>br.m4a</BaseURL></Representation></AdaptationSet>
+                        <AdaptationSet mimeType="audio/mp4"><Label>Spanish</Label><Representation id="c"><BaseURL>unknown.m4a</BaseURL></Representation></AdaptationSet>
+                    </Period></MPD>"#.to_vec()),
+                    "/index.mpd" | "/mislabeled.mpd" => (if path == "/mislabeled.mpd" { "text/html" } else { "application/dash+xml" }, br#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT30S">
+                        <Period><AdaptationSet mimeType="video/mp4"><Representation id="r" bandwidth="50000" height="480">
+                        <BaseURL>movie.mp4</BaseURL><SegmentBase indexRange="100-500"/>
+                        </Representation></AdaptationSet></Period></MPD>"#.to_vec()),
+                    "/first.ts" => ("application/octet-stream", b"<html>\0A".to_vec()),
+                    "/last.ts" | "/range.ts" | "/movie.mp4" => {
+                        if path == "/range.ts" {
+                            assert!(req.to_ascii_lowercase().contains("range: bytes=8-15"));
+                            status = "206 Partial Content\r\nContent-Range: bytes 8-15/16";
+                        } else if partial {
+                            status = "206 Partial Content\r\nContent-Range: bytes 0-7/8";
+                        }
+                        (mime, b"<html>\0B".to_vec())
+                    }
+                    "/enc.m3u8" => ("application/vnd.apple.mpegurl", b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.php\",IV=0x00000000000000000000000000000001\n#EXTINF:4,\nenc-a.ts\n#EXTINF:4,\nenc-b.ts\n#EXT-X-ENDLIST\n".to_vec()),
+                    "/key.php" => (mime, ENC_KEY.to_vec()),
+                    "/enc-a.ts" => (mime, encrypted(b"<html>\0A")),
+                    "/enc-b.ts" => (mime, encrypted(b"<html>\0B")),
                     "/s0.ts" => ("video/mp2t", ts_packet(1)),
                     "/s1.ts" => ("video/mp2t", ts_packet(2)),
                     _ => ("video/mp4", vec![9u8; 500]),
                 };
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {ctype}\r\nConnection: close\r\n\r\n", body.len());
-                let _ = sock.write_all(head.as_bytes()).await;
-                let _ = sock.write_all(&body).await;
-                let _ = sock.shutdown().await;
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: {ctype}\r\nConnection: close\r\n\r\n", body.len());
+                if sock.write_all(head.as_bytes()).await.is_ok()
+                    && sock.write_all(&body).await.is_ok()
+                    && sock.shutdown().await.is_ok()
+                    && path == "/later.ts"
+                {
+                    later_sent.notify_one();
+                }
             });
         }
     });
     port
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_web_page_instead_of_a_playlist_returns_not_a_file() {
+    let dir = tmpdir("playlist-page");
+    let port = serve_media("video/mp2t", false).await;
+    let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+    for path in ["blocked.m3u8", "blocked.css"] {
+        let url = format!("http://127.0.0.1:{port}/{path}");
+        assert_eq!(d.probe_stream(&url, "{}").await.unwrap_err().code, ErrorCode::NotAFile);
+    }
+    // A valid lower quality must not hide a page returned for the first rendition.
+    let child = format!("http://127.0.0.1:{port}/child.m3u8");
+    assert!(d.probe_stream(&child, "{}").await.is_ok());
+    let master = format!("http://127.0.0.1:{port}/two-qualities.m3u8");
+    for options in ["{}", r#"{"list_stream_qualities":true}"#] {
+        assert_eq!(d.probe_stream(&master, options).await.unwrap_err().code, ErrorCode::NotAFile);
+    }
+    d.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn media_case_options(downloads: &Downloads, url: &str, dash: bool) -> String {
+    if dash {
+        r#"{"stream":{"kind":"dash","variantId":"v0.0"}}"#.to_string()
+    } else {
+        // Use the inspected ID: this URL can be a master or a standalone media playlist.
+        let probe = downloads.probe_stream(url, "{}").await.unwrap();
+        assert_eq!(probe.variants.len(), 1);
+        serde_json::json!({"stream":{"kind":"hls","variantId":probe.variants[0].id},"stream_chunks":3}).to_string()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn hls_media_fixture_submits_the_inspected_master_variant() {
+    let dir = tmpdir("hls-inspected-fixture");
+    let port = serve_media("video/mp2t", false).await;
+    let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+    let url = format!("http://127.0.0.1:{port}/master.m3u8");
+    let probe = d.probe_stream(&url, "{}").await.unwrap();
+    assert_eq!(probe.variants.len(), 1);
+    let options = parse_options(&media_case_options(&d, &url, false).await).unwrap();
+    assert_eq!(options.stream.unwrap().variant_id, probe.variants[0].id);
+    d.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn hls_master_reorder_resolves_the_inspected_video_and_audio_ids() {
+    use crate::http_dl::stream::{self, fetch::ReqCtx, ResolveFail, StreamError, StreamKind, StreamSpec};
+    let port = serve_media("video/mp2t", false).await;
+    let origin = format!("http://127.0.0.1:{port}");
+    let ctx = ReqCtx {
+        client: crate::http_dl::client::Client::new(), asked_password: Default::default(),
+        origin_host: "127.0.0.1".into(), origin_https: false, origin_port: None,
+        user_agent: None, referer: None, origin: None, cookie: None, auth: None, host_cookies: Vec::new(),
+    };
+    let before = stream::probe(&ctx, &format!("{origin}/master-audio.m3u8"), true).await.unwrap();
+    let high = before.variants.iter().find(|v| v.height == Some(1080)).unwrap();
+    let french = before.audio_tracks.iter().find(|a| a.lang.as_deref() == Some("fr")).unwrap();
+    assert!(high.audio_track_ids.as_ref().unwrap().contains(&french.id));
+    let spec = StreamSpec { kind: StreamKind::Hls, variant_id: high.id.clone(), audio_id: Some(french.id.clone()) };
+    let reordered = format!("{origin}/master-audio-reordered.m3u8");
+    for _ in 0..2 {
+        let resolved = stream::resolve(&ctx, &reordered, &spec).await.unwrap();
+        assert_eq!(resolved.tracks.len(), 2);
+        assert_eq!(resolved.tracks[0].items[0].url, format!("{origin}/video-high.ts"));
+        assert_eq!(resolved.tracks[1].items[0].url, format!("{origin}/sound-fr.ts"));
+    }
+    let missing = StreamSpec { audio_id: Some("missing".into()), ..spec };
+    assert!(matches!(stream::resolve(&ctx, &reordered, &missing).await, Err(ResolveFail::Stream(StreamError::Unsupported))));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mux_language_comes_from_the_resolved_audio_only() {
+    let port = serve_media("video/mp2t", false).await;
+    for (kind, selection, expected) in [
+        ("hls", None, Some("en")), ("hls", Some("fr"), Some("fr")),
+        ("dash", None, Some("en")), ("dash", Some("pt-BR"), Some("pt-BR")), ("dash", Some("unknown"), None),
+    ] {
+        let dir = tmpdir(&format!("mux-lang-{kind}-{selection:?}"));
+        let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+        let path = if kind == "hls" { "master-audio-reordered.m3u8" } else { "languages.mpd" };
+        let url = format!("http://127.0.0.1:{port}/{path}");
+        let probe = d.probe_stream(&url, r#"{"list_stream_qualities":true}"#).await.unwrap();
+        let audio = selection.map(|lang| &probe.audio_tracks.iter().find(|a| a.lang.as_deref().unwrap_or("unknown") == lang).unwrap().id);
+        let opts = serde_json::json!({"stream":{"kind":kind,"variant_id":probe.variants[0].id,"audio_id":audio}});
+        d.add(&url, &opts.to_string()).unwrap();
+        let snap = wait_state(&d, "verifying").await;
+        assert_eq!(snap.get("mux_language"), expected.map(serde_json::Value::from).as_ref(), "{kind} {selection:?}");
+        d.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Check the retained bytes as well as the state, including a valid segment before a page.
+async fn media_case(path: &str, mime: &'static str, partial: bool, reject: bool) {
+    let dir = tmpdir(&format!("{path}-reject-{reject}-partial-{partial}"));
+    let port = serve_media(mime, partial).await;
+    let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+    let dash = path.ends_with(".mpd");
+    let url = format!("http://127.0.0.1:{port}/{path}");
+    let opts = media_case_options(&d, &url, dash).await;
+    d.add(&url, &opts).unwrap();
+    let start = Instant::now();
+    loop {
+        let cur = d.snapshots().first().cloned().unwrap_or(Value::Null);
+        // A whole DASH track passes through verifying on its way to finished. TS waits there for rewrap.
+        if cur["state"] == "error" || cur["state"] == "finished" || (!dash && cur["state"] == "verifying") {
+            let name = cur["name"].as_str().unwrap();
+            let mut expected = if dash { Vec::new() } else { b"<html>\0A".to_vec() };
+            if reject {
+                assert_eq!(cur["error"]["code"], "NOT_A_FILE", "{path} {mime} {}", cur["state"]);
+                assert!(!dir.join(name).exists());
+            } else {
+                assert_eq!(cur["state"], if dash { "finished" } else { "verifying" });
+                expected.extend_from_slice(b"<html>\0B");
+            }
+            let file = if dash && !reject { dir.join(name) } else { part_path(&dir, name) };
+            assert_eq!(std::fs::read(file).unwrap(), expected);
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{cur}");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    d.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn media_mime_segment() {
+    media_case("media.m3u8", "Text/HTML; charset=utf-8", false, true).await;
+}
+
+/// The playlist the browser found on a page: the page in place of a piece may be a sign-in there, so it waits for you with
+/// the pieces it has. One you pasted (above) was found on no page and ends, as it always did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_found_stream_waits_for_you_when_a_page_comes_in_place_of_a_piece() {
+    let dir = tmpdir("found-stream");
+    let port = serve_media("text/html", false).await;
+    let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+    let url = format!("http://127.0.0.1:{port}/media.m3u8");
+    let opts = r#"{"stream":{"kind":"hls","variantId":"v0"},"stream_chunks":3,"page_url":"https://page.test/watch"}"#
+        .replace("v0", &crate::http_dl::stream::plan::media_variant_id(&url));
+    d.add(&url, &opts).unwrap();
+    let start = Instant::now();
+    loop {
+        let cur = d.snapshots().first().cloned().unwrap_or(Value::Null);
+        assert_ne!(cur["state"], "error", "{cur}");
+        if cur["state"] == "needs_link" {
+            assert_eq!((cur["error"]["code"].as_str(), cur["session_wait"].as_str()), (Some("PAGE_INSTEAD"), Some("open")));
+            assert_eq!(std::fs::read(part_path(&dir, cur["name"].as_str().unwrap())).unwrap(), b"<html>\0A");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "{cur}");
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    d.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn media_mime_range() {
+    media_case("range.m3u8", "Application/XHTML+XML; charset=utf-8", false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn media_mime_whole_200() {
+    media_case("index.mpd", "application/xhtml+xml", false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn media_mime_whole_206() {
+    media_case("index.mpd", "text/html", true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn media_mime_keeps_mislabeled_hls_child() {
+    media_case("master.m3u8", "video/mp2t", false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn media_mime_keeps_mislabeled_dash_manifest() {
+    media_case("mislabeled.mpd", "video/mp4", false, false).await;
+}
+
+/// PHP labels everything `text/html` unless told otherwise, so a real key and real segments often carry that label.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn media_mime_keeps_a_key_and_segments_labelled_as_a_page() {
+    media_case("enc.m3u8", "text/html; charset=UTF-8", false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn media_mime_ordered_failure_keeps_only_prefix() {
+    media_case("ordered.m3u8", "text/html", false, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn media_mime_keeps_binary_starting_with_tags() {
+    media_case("range.m3u8", "application/octet-stream", false, false).await;
+    media_case("index.mpd", "video/mp4", true, false).await;
 }
 
 /// A stream you paused before the restart that lost its link (`resume_paused`) takes its new link through
@@ -990,7 +1312,9 @@ async fn a_stream_paused_before_the_restart_stays_paused_for_the_page_read_and_r
     let dir = tmpdir("stream-paused-before");
     let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
     let url = format!("http://127.0.0.1:{port}/fmp4.m3u8");
-    let id = d.add(&url, r#"{"name":"Clip","paused":true,"stream":{"kind":"hls","variant_id":"v0"}}"#).unwrap().id;
+    let opts = r#"{"name":"Clip","paused":true,"stream":{"kind":"hls","variant_id":"v0"}}"#
+        .replace("v0", &crate::http_dl::stream::plan::media_variant_id(&url));
+    let id = d.add(&url, &opts).unwrap().id;
     wait_state(&d, "paused").await;
     let wait_marked = |d: &Arc<Downloads>| {
         d.update(&id, |r, _| {
@@ -1018,7 +1342,9 @@ async fn only_a_single_ts_track_video_stream_waits_to_be_rewrapped_into_mp4() {
     // A video stream of one MPEG-TS track: named `.mp4` from the start, and it waits for Kotlin's rewrap.
     let dir = tmpdir("rewrap-ts");
     let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
-    let id = d.add(&format!("http://127.0.0.1:{port}/ts.m3u8"), r#"{"name":"Clip","stream":{"kind":"hls","variant_id":"v0"}}"#).unwrap().id;
+    let url = format!("http://127.0.0.1:{port}/ts.m3u8");
+    let opts = r#"{"name":"Clip","stream":{"kind":"hls","variant_id":"v0"}}"#.replace("v0", &crate::http_dl::stream::plan::media_variant_id(&url));
+    let id = d.add(&url, &opts).unwrap().id;
     let snap = wait_state(&d, "verifying").await;
     assert_eq!(snap["name"], "Clip.mp4");
     assert_eq!(snap["mux_needed"], true);
@@ -1036,9 +1362,12 @@ async fn only_a_single_ts_track_video_stream_waits_to_be_rewrapped_into_mp4() {
     // An audio save of the same stream is never rewrapped: it waits for the sound copy, as `.m4a`.
     let dir = tmpdir("rewrap-audio");
     let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
-    d.add(&format!("http://127.0.0.1:{port}/ts.m3u8"), r#"{"name":"Clip","extract_audio":true,"stream":{"kind":"hls","variant_id":"v0"}}"#).unwrap();
+    let url = format!("http://127.0.0.1:{port}/ts.m3u8");
+    let opts = r#"{"name":"Clip","audio_language":"es","extract_audio":true,"stream":{"kind":"hls","variant_id":"v0"}}"#.replace("v0", &crate::http_dl::stream::plan::media_variant_id(&url));
+    d.add(&url, &opts).unwrap();
     let snap = wait_state(&d, "verifying").await;
     assert_eq!(snap["name"], "Clip.m4a");
+    assert_eq!(snap["mux_language"], "es");
     assert_eq!((snap["mux_needed"].clone(), snap["remux_to_mp4"].clone()), (true.into(), false.into()));
     d.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
@@ -1046,10 +1375,40 @@ async fn only_a_single_ts_track_video_stream_waits_to_be_rewrapped_into_mp4() {
     // An fMP4 stream is already an MP4: a plain finish, no wait and no rewrap.
     let dir = tmpdir("rewrap-fmp4");
     let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
-    d.add(&format!("http://127.0.0.1:{port}/fmp4.m3u8"), r#"{"name":"Clip","stream":{"kind":"hls","variant_id":"v0"}}"#).unwrap();
+    let url = format!("http://127.0.0.1:{port}/fmp4.m3u8");
+    let opts = r#"{"name":"Clip","stream":{"kind":"hls","variant_id":"v0"}}"#.replace("v0", &crate::http_dl::stream::plan::media_variant_id(&url));
+    d.add(&url, &opts).unwrap();
     let snap = wait_state(&d, "finished").await;
     assert_eq!(snap["name"], "Clip.mp4");
     assert_eq!(snap["remux_to_mp4"], false);
     d.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn post_photo_uses_the_served_type_before_claiming_a_filename() {
+    let dir = tmpdir("post-photo");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = [0; 4096];
+            if socket.read(&mut request).await.is_err() {
+                continue;
+            }
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 6\r\nConnection: close\r\n\r\n\xff\xd8\xff\xe0\xff\xd9").await;
+        }
+    });
+    let options = json!({
+        "name":"My trip.東京 2.png", "segments":1, "page_url":"https://site.test/post",
+        "from_read":true, "photo_suffix":true, "sort":false
+    });
+    let d = Downloads::build(tokio::runtime::Handle::current(), None, &dir, &dir, None, Vec::new());
+    d.add(&format!("http://{addr}/image.png"), &options.to_string()).unwrap();
+    wait_state(&d, "finished").await;
+    server.abort();
+    assert!(dir.join("My trip.東京 2.jpg").is_file(), "the CDN sent JPEG at a PNG address");
+    assert_eq!(std::fs::read(dir.join("My trip.東京 2.jpg")).unwrap(), b"\xff\xd8\xff\xe0\xff\xd9");
+    assert!(!dir.join("My trip.東京 2.png").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

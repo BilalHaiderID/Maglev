@@ -3,11 +3,12 @@
   "guides": [
     {
       "slug": "youtube-downloader-android",
+      "published": "2026-11-27",
       "short": "YouTube",
       "title": "YouTube Downloader for Android (No Ads, 4K & MP3) | Maglev",
       "description": "Free, open source YouTube downloader APK for Android. Save videos up to 4K, Shorts, and Audio only (Opus, M4A, MP3) with pause and resume. No ads.",
       "h1": "YouTube downloader for Android",
-      "answer": "Maglev is a free, open source YouTube downloader for Android. Share or paste a YouTube video or Shorts link, and a card opens right away, over the app you were in. Tap Download, or pick from up to 8 qualities, Audio only as Opus, M4A or MP3. It downloads, with pause and resume, into Download/Maglev. No ads, no account needed.",
+      "answer": "Maglev is a free, open source YouTube downloader for Android. Share or paste a video or Shorts link to pick from up to 8 qualities or Audio only (Opus, M4A, MP3). Downloads pause, resume, and save straight to Download/Maglev with no ads and no account needed.",
       "stepsTitle": "How to download a YouTube video on Android",
       "steps": [
         [
@@ -69,6 +70,7 @@
     },
     {
       "slug": "instagram-reels-downloader",
+      "published": "2026-11-27",
       "short": "Instagram",
       "title": "Instagram Reels downloader for Android, free",
       "description": "Download public Instagram Reels and videos on Android with Maglev. Paste a link, pick a quality. Free, open source, no ads, no account.",
@@ -135,9 +137,10 @@
     },
     {
       "slug": "twitter-video-downloader",
+      "published": "2026-11-27",
       "short": "X (Twitter)",
       "title": "X (Twitter) Video Downloader APK for Android (No Ads)",
-      "description": "Free, open source X (Twitter) video and photo downloader for Android. Works with x.com and twitter.com links, no ads, no tracking, no account.",
+      "description": "Free, open source X (Twitter) video downloader for Android. Works with x.com and twitter.com links, no ads, no tracking, no account.",
       "h1": "X (Twitter) video downloader for Android",
       "answer": "Maglev is a free, open source X (Twitter) video downloader for Android. Share or paste the link of a post with a video, and Maglev reads it with yt-dlp on your phone and shows up to 8 qualities. Pick one and it downloads into Download/Maglev. For videos that need your account, sign in to X in Maglev's browser.",
       "stepsTitle": "How to download a Twitter video on Android",
@@ -168,7 +171,7 @@
       "limits": [
         "A video that needs your account downloads after you sign in to X in Maglev's browser.",
         "Live streams and protected video can't be saved. Maglev never gets around DRM.",
-        "Photos save at full size with the Photo choice. A post with photos and videos opens on All; a post with only a video is Video or Audio. The post's public data can lack some posts, such as deleted or age-restricted ones.",
+        "X no longer lets the app read the photos of a post without a video: it says so and offers its browser. The post's public data can lack some posts, such as deleted or age-restricted ones.",
         "Results vary by post and by video."
       ],
       "faq": [
@@ -194,17 +197,18 @@
         ],
         [
           "Can Maglev save photos from X?",
-          "Yes. Paste the post link and pick Photo to save each picture at full size, with no sign-in. A post with photos and videos opens on All, which saves every photo and video."
+          "Not from the post link. X no longer lets the app read the photos of a post without a video, so it says so and offers its browser. Videos on X still work."
         ]
       ]
     },
     {
       "slug": "torrent-downloader-android",
+      "published": "2026-12-21",
       "short": "Torrents",
-      "title": "Torrent Downloader for Android (Free, No Ads) | Maglev",
-      "description": "Free, open source Android torrent client for magnet links and .torrent files. Pick files, search 40+ sources, set speed and VPN rules. No ads.",
+      "title": "Free Torrent & Magnet Link Downloader | Maglev",
+      "description": "Free, open source Android torrent & magnet link downloader. Watch videos while downloading, pick files, set Wi-Fi or VPN rules. No ads.",
       "h1": "Torrent downloader for Android",
-      "answer": "Maglev is a free, open source torrent downloader for Android. Open a magnet link or .torrent file, pick only the files you want, and download with pause, resume, speed limits, and Wi-Fi or VPN rules. Maglev also includes 40+ torrent search sources, RSS feeds, and saved search Watches, with no ads and no account.",
+      "answer": "Maglev is a free, open source torrent and magnet link downloader for Android. Open a magnet link or .torrent file, pick files, and watch video torrents while they download. Includes pause, resume, speed limits, Wi-Fi or VPN rules, 40+ search sources, RSS feeds, and saved search Watches, with no ads or account.",
       "stepsTitle": "How to download a torrent on Android",
       "steps": [
         [

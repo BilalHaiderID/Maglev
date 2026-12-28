@@ -1,17 +1,22 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Image, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { FlatList, Image, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useLinkParams } from '../utils/useLinkParams';
+import { useLeaveScreen } from '../utils/useLeaveScreen';
 import { consumeTrustedShare, maglevEngine, sanitizeFileName, type SignInMode, type SignInUse } from 'maglev-engine';
 import { useTheme } from '../context/ThemeContext';
-import { useEngineActions, useEngineState } from '../context/EngineContext';
+import { findFinishedSpotlight, spotlightPage } from '../utils/alreadyDownloaded';
+import { useEngineActions, useEngineFact, useEngineState, type EngineTelemetryValue } from '../context/EngineContext';
 import { useSettings } from '../context/SettingsContext';
-import { ThemeColors, radius, spacing, type } from '../constants/theme';
+import { ThemeColors, alpha, radius, spacing, type } from '../constants/theme';
 import { haptic } from '../constants/haptics';
 import { audioCopy, empty, mobileDataLine, notices, photoCopy, queueCopy, videoReadErrorTitle } from '../constants/copy';
 import { hostOf } from '../utils/browserUrl';
 import { ArrivalSlide, useArrival } from '../components/ui/ArrivalSlide';
-import { Banner, Button, EmptyBlock, ListRow, MorphButton, ProgressBar, RadioCard, Screen, SegmentedControl, SelectionRow, Sheet, TextField, Toggle, useMorphSettle } from '../components/ui';
+import { Banner, Button, ButtonPair, EmptyBlock, ListRow, MorphButton, PressableScale, ProgressBar, RadioCard, Screen, SegmentedControl, SelectionRow, Sheet, TextField, Toggle, useMorphSettle, useNarrowText } from '../components/ui';
+import { PixelIcon } from '../components/PixelIcon';
 import { useKeyboardInset } from '../components/assistant/useKeyboardInset';
+import { noteStarted, visitOf } from '../components/browser/foundButtonMarks';
 import { ChipGroup } from '../components/settings/SettingsParts';
 import { saveOptions } from '../utils/saveChoice';
 import { useDownloadAdmission } from '../utils/useDownloadAdmission';
@@ -26,13 +31,15 @@ import { useBrowserPrefs } from '../utils/prefs/browser';
 import { audioFormatOf, statsOption, videoFormat } from '../utils/stats/tag';
 import { photoFormatOf } from '../utils/stats/media';
 import { NextTimeQuestion, SignInErrorBlock, useNextTimeQuestion } from '../components/videoSites/SignInBlock';
-import { isSignInCode, openSignInTab, startFailureText, takeSignedInBack } from '../utils/signIn';
+import { VideoReadFailed } from '../components/videoSites/VideoReadFailed';
+import { BROWSER_ACTION_ACCESSIBILITY_LABEL, isSignInCode, openSignInTab, privateReadMode, startFailureText, takeAccountPress, takeSignedInBack } from '../utils/signIn';
 import { signInCopy } from '../constants/copy';
-import { duplicateNotice } from '../utils/duplicateNotice';
+import { readerStartHelp, videoSitesCopy } from '../constants/selfUpdateCopy';
+import { startFailedNotice } from '../utils/startFailedNotice';
 import { queuedNotice } from '../utils/queueNotice';
 import {
-  OPTIONS_COPY as C, activeModeOf, allQueueQuality, answerIsFresh, containerName, modeChoices, modeOptions, msLeftOfReadLimit, msUntilStale, mp3RowLabel, optionKey, splitSubtitles,
-  subtitleSummary, youllGet, type DownloadMode,
+  OPTIONS_COPY as C, activeModeOf, allQueueQuality, answerIsFresh, clockText, containerName, modeChoices, modeOptions, msLeftOfReadLimit, msUntilStale, mp3RowLabel, optionKey, bulkOff, postEntries, postId, postItemTiles, postChangedSince, postPickKey, postVideoOrigin, reconcilePostOff, splitSubtitles,
+  subtitleSummary, youllGet, type DownloadMode, type PostItemTile,
 } from '../utils/downloadOptions';
 import {
   MP3_BITRATES, OPUS_NOTE, audioLadder, audioOptionFor, audioSaveOf, effectiveFormat, fallbackNote, formatsOffered, mp3AboveSource, mp3Kbps,
@@ -40,26 +47,17 @@ import {
 } from '../utils/audioLadder';
 import { coverPath, dropCover, fetchCover } from '../utils/audioCover';
 import {
-  applySoundQuality, baseNameProblem, buildVideoSiteInfo, defaultSoundQuality, defaultVideoOption, defaultSubtitlePicks, engineHeaders, errorEndsHere,
-  languageName, partsOption, phoneTrackKey, soundAfterLanguageChange, soundLanguageLabel, soundLanguageName, soundLanguageTag, suggestedBaseName,
-  videoSiteErrorAction, videoSiteErrorMessage, isMusicLink, isPostLink, siteDisplayName, photoBaseName, photoPage, postLink, videoTagsOf, type SoundQuality, type VideoSiteErrorDetails,
-  type VideoSiteOption, type VideoSitePhoto, type VideoSitePostVideo,
+  READ_WITH_ACCOUNT, applySoundQuality, baseNameProblem, buildVideoSiteInfo, defaultSoundQuality, defaultVideoOption, defaultSubtitlePicks, engineHeaders, errorEndsHere,
+  languageName, optionSoundIdentity, audioLanguageOption, partsOption, phoneTrackKey, soundAfterLanguageChange, soundChoice, soundLanguageLabel, soundLanguageName, soundLanguageTag, suggestedBaseName,
+  linkKind, offersOtherApps, videoSiteErrorAction, videoSiteErrorMessage, isMusicLink, isPostLink, siteDisplayName, photoBaseName, photoPage, postLink, videoTagsOf, type SoundQuality, type VideoSiteErrorDetails,
+  type VideoSiteOption, type VideoSitePhoto,
 } from '../utils/videoSites';
 import { startVideoSiteStream } from '../utils/videoSiteStream';
 import { loadPlaybackSupport, usePlaybackSupport } from '../utils/playbackSupport';
 import { partsSegments } from '../utils/prefs/linkDownloads';
 
 /** `ask`: a link nothing vouched for waits for a tap. `reading`: a read is running. `open`: the choices. `error`: the read failed. */
-type Phase = 'ask' | 'reading' | 'open' | 'error';
-
-/** The text of a duration in seconds, "4:12" or "1:02:03". */
-function clock(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = Math.floor(sec % 60);
-  const two = (n: number) => String(n).padStart(2, '0');
-  return h > 0 ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
-}
+type Phase = 'ask' | 'updating' | 'reading' | 'open' | 'error';
 
 /** The switch's words for each kind. */
 const MODE_LABEL: Record<DownloadMode, string> = { all: photoCopy.allLabel, video: C.video, audio: C.audio, photo: photoCopy.label };
@@ -71,16 +69,23 @@ const dotExt = (ext: string) => (ext ? `.${ext}` : '');
  * Download options: every choice for one video link (picture quality, sound language and quality, subtitles, file
  * name, folder). Opened by the Quick card's More options (`?url=&holder=`, which takes over the card's running read) or
  * from a link. The read is killed when the screen is left, and it never waits more than 3 minutes. Choices apply to
- * this download only.
+ * this download only. With `file=1` the server had already named a file to the card: a read without a video ends on that file.
+ * `private=1`: private browsing was open at the tap, so the link is read and saved as one from a private tab.
  */
 export default function DownloadOptionsScreen() {
-  const params = useLocalSearchParams<{ url?: string; holder?: string; since?: string; signInTicket?: string; from?: string; account?: string; fresh?: string; private?: string }>();
+  const params = useLinkParams<{ url?: string; holder?: string; since?: string; signInTicket?: string; from?: string; account?: string; fresh?: string; private?: string; foundOn?: string; file?: string }>();
   const router = useRouter();
   const url = typeof params.url === 'string' ? params.url.trim() : '';
-  const ticket = typeof params.signInTicket === 'string' ? params.signInTicket.trim() : '';
+  const ticket = params.private !== '1' && typeof params.signInTicket === 'string' ? params.signInTicket.trim() : '';
   // The Quick card's Sign in to {site} arrives with a one-shot ticket. The ticket leaves the route first, so a remount,
   // a rotation or the read after Back to the video never fires it again; then the engine says which site it was for.
   const ticketTaken = useRef(false);
+  // Clearing the ticket param is part of the handoff. A change of URL or privacy ends it.
+  const ticketUrl = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    ticketUrl.current = params.private === '1' ? null : url;
+    return () => { ticketUrl.current = null; };
+  }, [url, params.private]);
   // The site the ticket named: the screen under the sign-in tab is idle (not on a block), so it needs the site to take the word back.
   const ticketSite = useRef<string | null>(null);
   useEffect(() => {
@@ -88,7 +93,7 @@ export default function DownloadOptionsScreen() {
     ticketTaken.current = true;
     router.setParams({ signInTicket: undefined });
     void maglevEngine.signInTakeTicket(ticket).then((res) => {
-      if (res.ok && res.site) {
+      if (ticketUrl.current === url && res.ok && res.site) {
         ticketSite.current = res.site;
         openSignInTab(router, res.site, url, url);
       }
@@ -101,24 +106,40 @@ export default function DownloadOptionsScreen() {
   // Add a link hands a post with photos over with `from=add-link`. The app's own links never carry `from` from outside
   // (the native intent strips it), so it vouches for the link like the Quick card does: the read starts without a second tap.
   // `account` is the account choice (on or off) the person made there, `fresh=1` is Try again (read the page again, not the engine's cached answer),
-  // and the old line follows: `account=on` is the account choice that read already succeeded with, and `private=1` keeps the host out of Stats.
+  // and `private=1` overrides the account choice and keeps the host out of Stats.
   const handoff = params.from === 'add-link';
   return (
     <DownloadOptions
-      key={`${url}|${holder ?? ''}`}
+      key={`${url}|${holder ?? ''}|${params.private === '1'}`}
       url={url}
       holder={holder}
       since={since}
+      file={params.file === '1'}
       handoff={handoff}
       ticketSite={ticketSite}
       account={handoff && (params.account === 'on' || params.account === 'off') ? params.account : null}
       fresh={handoff && params.fresh === '1'}
       privateOpen={params.private === '1'}
+      foundOn={handoff ? params.foundOn : undefined}
     />
   );
 }
 
-function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fresh, privateOpen }: { url: string; holder: string | null; since: number | null; handoff: boolean; ticketSite: { current: string | null }; account: SignInMode | null; fresh: boolean; privateOpen: boolean }) {
+/** The copy of a public Spotlight clip already on the phone. Draws when there is one, not on every tick. */
+function SpotlightNotice({ url, page, sound }: { url: string; page: string; sound: boolean }) {
+  const saved = useEngineFact(
+    useCallback(
+      ({ downloads }: EngineTelemetryValue) => {
+        const copy = findFinishedSpotlight(url, page, downloads, sound);
+        return copy ? JSON.stringify(copy.name) : '';
+      },
+      [url, page, sound],
+    ),
+  );
+  return saved ? <Banner tone="info" title={notices.addDownload.alreadyDownloaded} body={JSON.parse(saved)} /> : null;
+}
+
+function DownloadOptions({ url, holder, since, file, handoff, ticketSite, account, fresh, privateOpen, foundOn }: { url: string; holder: string | null; since: number | null; file: boolean; handoff: boolean; ticketSite: { current: string | null }; account: SignInMode | null; fresh: boolean; privateOpen: boolean; foundOn?: string }) {
   const { colors } = useTheme();
   // Edge-to-edge Android does not resize for the keyboard, so lift the list and the Download button by what it covers.
   const { ref: kbRef, inset: kbInset } = useKeyboardInset();
@@ -129,6 +150,10 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   const { settings } = useSettings();
   // The Video sites defaults are where this screen starts; every change below is for this download only.
   const [videoPrefs] = useBrowserPrefs();
+
+  // The browser's page the link came from: the Found button there follows what is started here.
+  const [visit] = useState(() => visitOf(privateOpen));
+  const noteAdded = (id: string) => noteStarted(id, foundOn, visit);
 
   const [phase, setPhase] = useState<Phase>(url ? 'ask' : 'error');
   const [errorCode, setErrorCode] = useState<string | null>(url ? null : 'SITE_FAILED');
@@ -148,6 +173,15 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   const [rungPick, setRungPick] = useState<{ kbps: number | null; lossless: boolean } | null>(null);
   const [mp3Pick, setMp3Pick] = useState<Mp3BitratePref | null>(null);
   // Photo and All: the places in the post you unticked (every photo and video starts ticked).
+  const previousTiles = useRef<PostItemTile[] | null>(null);
+  const requestedPost = useRef('');
+  const requestedTrack = useRef<ReturnType<typeof optionSoundIdentity>>(null);
+  const [visibleItems, setVisibleItems] = useState<Set<number>>(() => new Set());
+  const showItems = useCallback(({ viewableItems }: { viewableItems: { item: PostItemTile }[] }) => {
+    setVisibleItems(new Set(viewableItems.map(({ item }) => item.position)));
+  }, []);
+  const [preview, setPreview] = useState<PostItemTile | null>(null);
+  const [reviewSingle, setReviewSingle] = useState(false);
   const [itemOff, setItemOff] = useState<number[]>([]);
   // The switch was tapped on this screen: until then a post with photos and videos stays on All, whatever Save as says.
   const [modeTouched, setModeTouched] = useState(false);
@@ -168,10 +202,15 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   const [refresh, setRefresh] = useState<'checking' | null>(null);
   // Your account: what the last read said, whether the Your account row shows, and the person's pick for this screen.
   const [signInUse, setSignInUse] = useState<SignInUse | null>(null);
+  const [postGeneration, setPostGeneration] = useState<string | undefined>(undefined);
   const [accountSite, setAccountSite] = useState<string | null>(null);
   const [accountOn, setAccountOn] = useState(false);
-  // The account mode later reads keep (the stale-answer read must not undo a pick); null until the person picks one.
-  const accountModeRef = useRef<SignInMode | null>(null);
+  // The account mode later reads keep (the stale-answer read must not undo a pick); null until the person picks one, or
+  // off for a post from a private tab.
+  const accountModeRef = useRef<SignInMode | null>(privateReadMode(null, privateOpen) ?? null);
+  // Private browsing: the answer on the form was read with your account. Only a choice on this screen may read with it again.
+  const accountAnswerRef = useRef(false);
+  const [accountExpired, setAccountExpired] = useState(false);
   const nextTime = useNextTimeQuestion(signInUse);
 
   // One read at a time: a new start kills the old read and makes its late answer count for nothing.
@@ -192,8 +231,8 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   // callbacks below are created once.
   const nameTouchedRef = useRef(nameTouched);
   nameTouchedRef.current = nameTouched;
-  const modeRef = useRef({ mode, touched: modeTouched });
-  modeRef.current = { mode, touched: modeTouched };
+  const modeRef = useRef({ mode, touched: modeTouched, pickKey });
+  modeRef.current = { mode, touched: modeTouched, pickKey };
   const subtitleSettingsRef = useRef(settings.subtitles);
   subtitleSettingsRef.current = settings.subtitles;
 
@@ -216,19 +255,25 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
 
   const support = usePlaybackSupport();
   const info = useMemo(() => (raw ? buildVideoSiteInfo(raw, { track: trackKey }, support) : null), [raw, trackKey, support]);
-  const displayed = useMemo(() => (info ? (tier ? applySoundQuality(info, tier) : info.options) : []), [info, tier]);
+  const spotlight = spotlightPage(url, info);
+  const selectedTier = info?.audioOptions.find((a) => soundChoice(a) === tier)?.tier ?? null;
+  const displayed = useMemo(() => (info ? (selectedTier ? applySoundQuality(info, selectedTier) : info.options) : []), [info, selectedTier]);
   const photos: VideoSitePhoto[] = info?.photos ?? [];
   const videoItems = info?.videoItems ?? [];
-  const choices = modeChoices(displayed, photos.length, videoItems.length);
-  // A video with no audio row can't be saved as Audio, one with no picture row can only be, and a post of photos only is Photo.
+  const choices = modeChoices(displayed, photos.length, videoItems.length, info?.audioSources.length);
+  // A separate audio source can be saved even when it cannot be joined to a picture.
   const activeMode: DownloadMode = activeModeOf(mode, choices, modeTouched);
   // Photo and All save items of the post (through the queue when there are several), not one row of the list below.
   const itemMode = activeMode === 'photo' || activeMode === 'all';
-  // The item rows slide in as the list arrives, like the files of a torrent.
+  // Two tiles a row, or one when large text leaves too little room for two.
+  const narrow = useNarrowText();
+  // The tiles slide in as the list arrives, like the files of a torrent.
   const itemsArriving = useArrival(itemMode);
-  // A single photo has no tick to untick: entering Photo from All, where it was unticked, still saves it.
-  const photoPicks = photos.length === 1 && activeMode === 'photo' ? photos : photos.filter((p) => !itemOff.includes(p.position));
-  const videoPicks = activeMode === 'all' ? videoItems.filter((v) => !itemOff.includes(v.position)) : [];
+  // The preview grid's tiles, kept while nothing they show changes: typing a file name does not rebuild them.
+  const itemTiles = useMemo(() => postItemTiles(photos, activeMode === 'all' ? videoItems : [], itemOff), [photos, videoItems, itemOff, activeMode]);
+  // Explicitly switching to Photo picks the sole image unless a refreshed set needs review.
+  const photoPicks = !reviewSingle && photos.length === 1 && activeMode === 'photo' ? photos : photos.filter((p) => !itemOff.includes(p.position));
+  const videoPicks = itemTiles.filter(t => t.kind === 'video' && t.checked);
   const itemCount = photoPicks.length + videoPicks.length;
   // Where this download goes. A single file sends sort, type and folder; several photos or videos go through a queue,
   // which can only name a folder (`save.queue()`).
@@ -248,7 +293,7 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   const audioFormat = effectiveFormat(formatPick ?? videoPrefs.audioFormat, sources);
   const formatFallback = ladderMode && formatPick === null ? fallbackNote(videoPrefs.audioFormat, audioFormat) : null;
   const mp3Rate: Mp3BitratePref = mp3Pick ?? videoPrefs.mp3Bitrate;
-  const ladder: AudioRung[] = ladderMode ? audioLadder(sources, audioFormat) : [];
+  const ladder = useMemo(() => audioLadder(info?.audioSources ?? [], audioFormat), [info, audioFormat]);
   const rung: AudioRung | null =
     (rungPick ? ladder.find((r) => r.kbps === rungPick.kbps && r.lossless === rungPick.lossless) : null) ?? pickRung(ladder, videoPrefs.audioQuality);
   const durationSec = info?.durationSec ?? null;
@@ -263,7 +308,8 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
       : null;
   const picked: VideoSiteOption | null =
     activeMode === 'audio' ? (ladderMode ? audioPicked : audioRow) : (videoRows.find((o) => optionKey(o) === pickKey) ?? defaultVideoOption(displayed, videoPrefs.streamQuality) ?? displayed[0] ?? null);
-  const activeTier: SoundQuality = tier ?? defaultSoundQuality(picked, info?.audioOptions ?? []);
+  const qualityPick = activeMode === 'audio' && rung ? `${audioFormat}:${rung.kbps}:${rung.lossless}` : picked ? optionKey(picked) : '';
+  const activeTier: SoundQuality = selectedTier ?? defaultSoundQuality(picked, info?.audioOptions ?? []);
   const track = info?.audioTracks.find((t) => t.key === info.trackKey) ?? null;
   // A photo's size is not known before it downloads, so Photo has no space check here (the engine still has its own).
   const space = useDownloadAdmission(itemMode ? null : (picked?.estBytes ?? null), phase === 'open', { estimate: true, folder: save.target.folder });
@@ -279,9 +325,23 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
     async (fresh: boolean, takeOver: string | null, quiet = false, fromDownload = false, mode?: SignInMode) => {
       // A check never starts under a Download that is already adding: it would replace the links that add is using.
       if (quiet && addingRef.current) return;
+      // The form stays, but nothing starts from it: a read without the account could show another version of the page, and
+      // the download would then be that one.
+      const accountRanOut = () => {
+        startAfterReadRef.current = false;
+        setStartAfterRead(false);
+        setRefresh(null);
+        setAddError(null);
+        setAccountExpired(true);
+        setPhase('open');
+      };
+      if (privateOpen && quiet && !mode && accountAnswerRef.current && accountModeRef.current !== 'on') {
+        accountRanOut();
+        return;
+      }
       cancelRead();
       const mine = ++token.current;
-      const readId = `options-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const readId = `options-${privateOpen ? 'private-' : ''}${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       readIdRef.current = readId;
       let timedOut = false;
       refreshingRef.current = quiet;
@@ -291,6 +351,7 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
         setPhase('reading');
       }
       setAddError(null);
+      setAccountExpired(false);
       // A read handed over by the card has used part of its 3 minutes already.
       const limit = takeOver ? msLeftOfReadLimit(since, Date.now()) : msLeftOfReadLimit(null, Date.now());
       limitTimer.current = setTimeout(() => {
@@ -300,12 +361,31 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
         readIdRef.current = null;
         if (id) void maglevEngine.videoSitesCancel(id);
       }, limit);
-      if (mode) accountModeRef.current = mode;
+      // A route parameter cannot turn on a private account. A verified card handoff supplies one answer;
+      // only an explicit account choice in Options can authorize another read.
+      if (privateOpen) {
+        if (mode === 'off' || accountModeRef.current !== 'on') accountModeRef.current = 'off';
+      } else if (mode) accountModeRef.current = mode;
+      if (!quiet && !privateOpen) void maglevEngine.noteNewsUse('video');
       const res = await maglevEngine.videoSitesOptions(url, readId, takeOver, fresh, takeOver ? since : null, accountModeRef.current ?? undefined);
       if (mine !== token.current) return;
       dropLimit();
       if (readIdRef.current === readId) readIdRef.current = null;
       refreshingRef.current = false;
+      // Add a link asks the server for the file and shows it. `file=1` there means the page was read already, and `ended` how
+      // that read ended: it is shown when the server names no file after all.
+      const endOnFile = (ended: string, details?: VideoSiteErrorDetails | null) => {
+        if (!file || quiet) return false;
+        router.replace({
+          pathname: '/add-download',
+          params: {
+            url, from: 'share', file: '1', ended,
+            ...(details?.site ? { endedSite: details.site } : {}), ...(details?.source ? { endedSource: details.source } : {}),
+            ...(privateOpen ? { private: '1' } : {}),
+          },
+        });
+        return true;
+      };
       const fail = (code: string, details?: VideoSiteErrorDetails | null) => {
         if (startAfterReadRef.current) {
           startAfterReadRef.current = false;
@@ -318,62 +398,109 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
         }
         setRefresh(null);
         setErrorCode(code);
-        setErrorText(videoSiteErrorMessage(code, details, isPostLink(url)));
+        setErrorText(videoSiteErrorMessage(code, details, isPostLink(url), isMusicLink(url), linkKind(url) === 'page'));
         setErrorDetails(details ?? null);
         setPhase('error');
       };
-      if (!res.ok) {
-        // The engine ends a read at the limit itself (CANCELLED): nothing else cancels a read this screen still waits for.
-        const limitHit = timedOut || res.code === 'CANCELLED';
-        fail(limitHit ? 'READ_TIMEOUT' : (res.code ?? 'SITE_FAILED'), limitHit ? null : res.details);
+      if (timedOut) {
+        if (!endOnFile('READ_TIMEOUT')) fail('READ_TIMEOUT');
         return;
       }
-      let parsed: { _type?: string; formats?: unknown } | null = null;
+      if (!res.ok) {
+        // The engine ends a read at the limit itself (CANCELLED): nothing else cancels a read this screen still waits for.
+        const limitHit = res.code === 'CANCELLED';
+        const code = limitHit ? 'READ_TIMEOUT' : (res.code ?? 'SITE_FAILED');
+        const details = limitHit ? null : res.details;
+        if (!endOnFile(code, details)) fail(code, details);
+        return;
+      }
+      let parsed: { _type?: string; formats?: unknown; [READ_WITH_ACCOUNT]?: boolean } | null = null;
       try {
         parsed = JSON.parse(res.json);
       } catch {
         parsed = null;
       }
+      // An automatic retry also reports used. Only native code can mark a handoff as explicitly requested.
+      const consent = privateOpen && !!takeOver && res.signIn?.used === true && res.signIn.explicit === true;
+      if (privateOpen && !consent && accountModeRef.current !== 'on' && (res.signIn?.used || parsed?.[READ_WITH_ACCOUNT])) {
+        if (!endOnFile('SITE_FAILED')) fail('SITE_FAILED');
+        return;
+      }
+      if (privateOpen && accountAnswerRef.current && mode !== 'off' && !res.signIn?.used) {
+        accountRanOut();
+        return;
+      }
       // A playlist goes to Choose videos: its picker has its own quality row.
       if (parsed?._type === 'playlist') {
-        router.replace({ pathname: '/choose-videos', params: { url } });
+        if (endOnFile('PLAYLIST')) return;
+        router.replace({ pathname: '/choose-videos', params: { url, ...(privateOpen ? { private: '1' } : {}) } });
         return;
       }
       // The probe started when the screen opened, so this wait is over long before a read is.
       const support = await loadPlaybackSupport();
       if (mine !== token.current) return;
       const built = parsed ? buildVideoSiteInfo(parsed, {}, support) : null;
-      if (!parsed || !built || (built.options.length === 0 && built.photos.length === 0)) {
-        const none = !Array.isArray(parsed?.formats) || parsed.formats.length === 0;
-        fail(none ? 'SITE_NO_VIDEO' : 'SITE_NO_FORMAT');
+      const none = !Array.isArray(parsed?.formats) || parsed.formats.length === 0;
+      const nothing = none ? 'SITE_NO_VIDEO' : 'SITE_NO_FORMAT';
+      // Pictures are no video, so they don't replace a file.
+      if (!built?.options.length && !built?.audioSources.length && endOnFile(built?.photos.length ? 'PHOTOS' : nothing)) return;
+      if (!parsed || !built || (built.options.length === 0 && built.photos.length === 0 && built.audioSources.length === 0)) {
+        fail(nothing);
         return;
       }
+      const previous = previousTiles.current;
+      const next = postItemTiles(built.photos, built.videoItems);
+      const postChanged = previous !== null && postChangedSince(previous, next);
+      if (previous && (previous.length || next.length)) {
+        setItemOff(off => reconcilePostOff(previous, next, off));
+        setPreview(null);
+        if (postChanged) {
+          startAfterReadRef.current = false;
+          setStartAfterRead(false);
+          setReviewSingle(true);
+          setAddStopped(false);
+          setAddError(photoCopy.changed);
+        }
+      }
+      previousTiles.current = next;
       setRaw(parsed);
       setReadAt(res.readAt);
       // A read again after the answer went stale keeps what you chose, where the new read still offers it.
       // The first read starts from the Sound language setting: the phone's language track when the video has one.
       const phoneKey = videoPrefs.soundLanguage === 'phone' ? phoneTrackKey(built) : null;
-      setTrackKey((k) => (k && built.audioTracks.some((t) => t.key === k) ? k : phoneKey));
+      setTrackKey((key) => {
+        if (!key) return phoneKey;
+        if (built.audioTracks.some((t) => t.key === key)) return key;
+        // A language can lose its plain AAC files and still have a playable playlist.
+        return buildVideoSiteInfo(parsed, { track: key }, support).options.length ? key : phoneKey;
+      });
       const start = defaultVideoOption(built.options, videoPrefs.streamQuality) ?? built.options[0] ?? null;
       setPickKey((k) => (k && built.options.some((o) => !o.audioOnly && optionKey(o) === k) ? k : start ? optionKey(start) : null));
-      // A post of photos only opens on Photo and one with photos and videos on All, so its name is the post's (no height in it).
-      const itemsFirst = !start || (built.photos.length > 0 && built.videoItems.length > 0);
-      // A screen that opens on Audio (the Save as setting) names the file from the sound, which carries no height.
-      const opensOnAudio = activeModeOf(modeRef.current.mode, modeChoices(built.options, built.photos.length, built.videoItems.length), modeRef.current.touched) === 'audio';
-      const nameRow = opensOnAudio ? built.options.find((o) => o.audioOnly) ?? start : start;
-      setBaseName((n) => (n && nameTouchedRef.current ? n : itemsFirst || !nameRow ? photoBaseName(built) : suggestedBaseName(built, nameRow)));
+      // The name follows what the screen shows: a post's name on Photo and All (no height in it), the sound's on Audio (no
+      // height either), else the quality you picked when this read still has it. A read again must not name a 288p file 1080p.
+      const shown = activeModeOf(modeRef.current.mode, modeChoices(built.options, built.photos.length, built.videoItems.length, built.audioSources.length), modeRef.current.touched);
+      const keptRow = built.options.find((o) => !o.audioOnly && optionKey(o) === modeRef.current.pickKey) ?? start;
+      const nameRow = shown === 'photo' || shown === 'all' ? null : shown === 'audio' ? built.options.find((o) => o.audioOnly) ?? { audioOnly: true, height: null } : keptRow;
+      setBaseName((n) => (n && nameTouchedRef.current ? n : nameRow ? suggestedBaseName(built, nameRow) : photoBaseName(built)));
       setSubLangs((l) => (l.length > 0 ? l.filter((x) => built.subtitles.some((s) => s.language === x)) : defaultSubtitlePicks(built, effectiveLanguages(subtitleSettingsRef.current))));
       // The person already tapped Download for this check, so it starts now instead of asking for a second tap.
       const startNow = startAfterReadRef.current || (quiet && fromDownload && !mode);
       setRefresh(null);
-      if (startNow) {
+      if (startNow && !postChanged) {
         startAfterReadRef.current = true;
         setStartAfterRead(true);
         setStartTick((n) => n + 1);
       }
-      const use = res.signIn ?? null;
+      const privateAccount = privateOpen && (consent || (accountModeRef.current === 'on' && !!res.signIn?.used));
+      if (privateOpen) {
+        accountAnswerRef.current = privateAccount;
+        setPostGeneration(privateAccount ? res.signIn?.postGeneration : undefined);
+        if (privateAccount && res.signIn?.site) setAccountSite(res.signIn.site);
+      }
+      // A per-video choice never asks about saving the site or looks up the browser's account status.
+      const use = privateOpen ? null : res.signIn ?? null;
       setSignInUse(use);
-      setAccountOn(accountModeRef.current === 'on' || (accountModeRef.current !== 'off' && !!use?.used));
+      setAccountOn(privateAccount || accountModeRef.current === 'on' || (accountModeRef.current !== 'off' && !!use?.used));
       // The Your account row shows when the read used your account, the site is listed, or Maglev knows you're signed
       // in. Once shown it stays, so choosing Don't use doesn't take the row away.
       if (use?.site) {
@@ -385,14 +512,35 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
     },
     // Refs carry what changes between renders (the typed name, the subtitle settings); a changed value must not restart a read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [url, since, router, cancelRead],
+    [url, since, file, router, cancelRead, privateOpen],
   );
+
+  // Update now: the person asked, so this may use mobile data even with "Update on mobile data" off. Then the same
+  // link is read again with the new copy.
+  const updateReader = useCallback(async () => {
+    cancelRead();
+    const mine = token.current;
+    setPhase('updating');
+    const late = new Promise<null>((resolve) => {
+      limitTimer.current = setTimeout(() => resolve(null), 240_000);
+    });
+    const res = await Promise.race([maglevEngine.videoSitesUpdate(), late]);
+    if (mine !== token.current) return;
+    dropLimit();
+    if (res?.ok && res.status !== 'failed') {
+      setPhase('reading');
+      void startRead(true, null);
+      return;
+    }
+    setErrorText((res?.ok ? readerStartHelp(res.failure) : null) ?? videoSitesCopy.add.updateFailed);
+    setPhase('error');
+  }, [cancelRead, startRead]);
 
   // Back from the sign-in tab with a sign-in Maglev just recorded: read once more with your account, so the person lands
   // on the video instead of on the sign-in block again. A tap on Back that recorded nothing leaves the block as it is.
   // From the Quick card's ticket the screen is idle ('ask') under the tab, so the ticket's site takes the word too; takeSignedInBack is once-only.
   const blockedSite = phase === 'error' && errorCode && isSignInCode(errorCode) ? errorDetails?.site?.trim() || null : null;
-  const backSite = blockedSite ?? (phase === 'ask' ? ticketSite.current : null);
+  const backSite = privateOpen ? null : blockedSite ?? (phase === 'ask' ? ticketSite.current : null);
   useFocusEffect(
     useCallback(() => {
       if (backSite && url && takeSignedInBack(backSite, url)) void startRead(true, null, false, false, 'on');
@@ -403,13 +551,20 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   // card's read; any other link waits for a tap, so a web page can't make the phone fetch a link by opening this route.
   useEffect(() => {
     if (!url) return;
+    previousTiles.current = null;
+    setReviewSingle(false);
+    setItemOff([]);
+    setPreview(null);
     if (isPlaylistUrl(url)) {
-      router.replace({ pathname: '/choose-videos', params: { url } });
+      router.replace({ pathname: '/choose-videos', params: { url, ...(privateOpen ? { private: '1' } : {}) } });
       return;
     }
     let alive = true;
     if (handoff) {
-      void startRead(fresh, holder, false, false, account ?? undefined);
+      // A route can't turn on the account in private; a press on Add a link for this link can.
+      const pressed = privateOpen && takeAccountPress(url);
+      if (pressed) accountModeRef.current = 'on';
+      void startRead(fresh, holder, false, false, pressed ? 'on' : account ?? undefined);
       return;
     }
     void consumeTrustedShare(url).then((trusted) => {
@@ -425,12 +580,12 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   // An answer 10 minutes old is no longer used for a download: read again before Download is on (`HandoffGoesStale`).
   // It reads behind the form and waits while a name is being saved or a sheet is open, so nothing you are doing is lost.
   useEffect(() => {
-    if (phase !== 'open' || !readAt || adding || langOpen || subsOpen) return;
+    if (phase !== 'open' || !readAt || adding || langOpen || subsOpen || preview) return;
     const t = setTimeout(() => {
       if (!refreshingRef.current && !addingRef.current) void startRead(true, null, true);
     }, msUntilStale(readAt, Date.now()));
     return () => clearTimeout(t);
-  }, [phase, readAt, adding, langOpen, subsOpen, startRead]);
+  }, [phase, readAt, adding, langOpen, subsOpen, preview, startRead]);
 
   // Set once the person leaves, so a finished button settle does not send them to Transfers afterwards.
   const leftRef = useRef(false);
@@ -441,12 +596,15 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
     };
   }, []);
 
+  const { leave, inFront } = useLeaveScreen();
   const close = useCallback(() => {
     leftRef.current = true;
     cancelRead();
-    if (router.canGoBack()) router.back();
-    else router.dismissTo('/');
-  }, [router, cancelRead]);
+    leave(() => {
+      if (router.canGoBack()) router.back();
+      else router.dismissTo('/');
+    });
+  }, [router, cancelRead, leave]);
 
   const pickOption = (o: VideoSiteOption) => {
     haptic('select');
@@ -470,7 +628,7 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
     haptic('select');
     const next = info?.audioTracks.find((t) => t.key === key) ?? null;
     setTrackKey(key);
-    setTier(soundAfterLanguageChange(next, activeTier));
+    if (tier) setTier(soundAfterLanguageChange(next, tier));
     setLangOpen(false);
   };
 
@@ -482,101 +640,108 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   const needsLanguage = activeMode === 'video' && subsOn && (info?.subtitles.length ?? 0) > 0 && subLangs.length === 0;
   const nameError = nameProblem === 'empty' ? 'Enter a file name.' : nameProblem === 'slash' ? "A file name can't contain a slash." : null;
 
+  /** Another link has taken the screen, or the person has left it: only the app's notice can still say the add failed. */
+  const sayIfUnseen = (res: Parameters<typeof startFailedNotice>[0]) => {
+    const say = () => showNotice(startFailedNotice(res));
+    if (leftRef.current || !inFront(say)) say();
+  };
+
   /**
    * Photo's and All's Download. One photo is a plain file; anything more goes to the playlist queue, one item per entry,
    * each entry the post link with the item's place (`img_index`): a photo reads the post once (the read cache answers
    * the rest), a video reads its own place, and a later fresh link is found by place. On All the queue's quality is
    * the videos' and each photo entry says it is a photo. Called with the answer still fresh and `adding` already set.
+   * True when the screen is on its way out.
    */
-  const downloadItems = async () => {
-    if (!info || itemCount === 0) return;
+  const downloadItems = async (): Promise<boolean> => {
+    if (!info || itemCount === 0) return false;
     const base = sanitizeFileName(baseName.trim()) || photoCopy.label;
     const all = activeMode === 'all';
     if (!all && photos.length === 1) {
       const p = photoPicks[0];
-      const res = await startDownload(p.url, { pageUrl: photoPage(url, p.position, photos.length), fromRead: true, name: `${base}.${p.ext}`, ...saveOptions(save.target), ...statsOption({ via: 'video', format: photoFormatOf(`x.${p.ext}`) ?? undefined, ...(privateOpen ? { noSite: true } : {}) }) });
+      const res = await startDownload(p.url, { pageUrl: photoPage(url, p.position, photos.length), fromRead: true, origin: postId(itemTiles[0]), name: `${base}.${p.ext}`, ...saveOptions(save.target), ...statsOption({ via: 'video', format: photoFormatOf(`x.${p.ext}`) ?? undefined, ...(privateOpen ? { noSite: true, ...(accountOn ? { account: true } : {}) } : {}) }) });
       if (res.ok) {
+        noteAdded(res.id);
         haptic('commit');
         save.remember();
-        router.dismissTo('/');
-        return;
+        leave(() => router.dismissTo('/'));
+        return true;
       }
       if (res.code === 'DUPLICATE') {
-        showNotice(duplicateNotice(res.id));
-        router.dismissTo('/');
-        return;
+        showNotice(startFailedNotice(res));
+        leave(() => router.dismissTo('/'));
+        return true;
       }
+      sayIfUnseen(res);
       haptic('fail');
       save.noteAddFailure(res.code);
       const stopped = isEngineStopped(res);
       setAddStopped(stopped);
       setAddError(stopped ? engineStoppedBody(res) : startFailureText(res));
-      return;
+      return false;
     }
-    const total = photos.length + (all ? videoItems.length : 0);
-    const items = [
-      ...photoPicks.map((p) => ({ position: p.position, photo: true })),
-      ...videoPicks.map((v) => ({ position: v.position, photo: false })),
-    ].sort((a, b) => a.position - b.position);
+    // A private card's explicit retry can grant the queue access while page reads stay off.
+    const privateQueueGrant = privateOpen && accountOn && accountSite && postGeneration;
     const res = await maglevEngine.videoQueueStart({
       title: info.title || base,
       pageUrl: postLink(url),
       quality: all ? allQueueQuality(videoPrefs.streamQuality) : 'photo',
       // A queue can only say a folder, so the card offers only choices that can be said as one.
       ...(save.queue().folder ? { folder: save.queue().folder as string } : {}),
-      signIn: accountModeRef.current === 'off' ? 'off' : 'auto',
+      signIn: accountModeRef.current === 'off' && !privateQueueGrant ? 'off' : 'auto',
       // The queue reads the post again for each item, so the account this read used travels as the queue's grant.
       ...(accountSite && accountOn ? { usedSite: accountSite, useAccount: true } : {}),
+      ...(privateOpen && postGeneration ? { postGeneration } : {}),
       // Private browsing: the queue's adds (photos and videos) ask Stats to store no host.
       ...(privateOpen ? { noSite: true } : {}),
-      entries: items.map((it) => ({
-        id: `${it.photo ? 'photo' : 'video'}-${it.position}`,
-        title: `${base} ${it.position}`,
-        url: photoPage(url, it.position, total),
-        ...(all ? { kind: it.photo ? ('photo' as const) : ('video' as const) } : {}),
-      })),
+      entries: postEntries(itemTiles, url, base, all),
     });
     if (res.ok) {
       haptic('commit');
       save.remember();
-      router.dismissTo('/');
-      return;
+      leave(() => router.dismissTo('/'));
+      return true;
     }
+    sayIfUnseen(res);
     haptic('fail');
     save.noteAddFailure(res.code);
     setAddError(startFailureText(res));
+    return false;
   };
 
   /** `YouDownloadFromOptions`: only from an answer less than 10 minutes old; an older one is read again first. */
   const download = async (queued = false) => {
     if (!info || (!picked && !itemMode) || addingRef.current || needsLanguage) return;
     if (itemMode && itemCount === 0) return;
+    requestedPost.current = postPickKey(activeMode, itemTiles);
     setQueuedAdd(queued);
-    if (refreshingRef.current) {
-      // The answer is being checked again: wait for it, then start (see the effect below).
+    if (!answerIsFresh(readAt, Date.now()) || refreshingRef.current) {
+      // Keep the track the person saw at the tap, even if the refresh already started behind the form.
+      requestedTrack.current = itemMode ? null : optionSoundIdentity(picked, qualityPick, activeMode === 'video' && selectedTier ? tier : null);
       queuedAfterReadRef.current = queued;
       startAfterReadRef.current = true;
       setStartAfterRead(true);
-      return;
-    }
-    if (!answerIsFresh(readAt, Date.now())) {
-      // The links may have expired: read again behind the form, then the download starts by itself.
-      queuedAfterReadRef.current = queued;
-      startAfterReadRef.current = true;
-      setStartAfterRead(true);
-      void startRead(true, null, true, true);
+      if (!refreshingRef.current) void startRead(true, null, true, true);
       return;
     }
     startAfterReadRef.current = false;
     setStartAfterRead(false);
+    // A quiet read can finish before the tap, leaving the automatic rate in place of the one picked.
+    if (activeMode === 'video' && tier && !selectedTier) {
+      setTier(null);
+      setAddStopped(false);
+      setAddError(`${C.qualityChanged} Tap Download or Add to queue again to confirm.`);
+      return;
+    }
     addingRef.current = true;
+    let closing = false;
     try {
       setRefresh(null);
       setAdding(true);
       setAddError(null);
       setAddStopped(false);
       if (itemMode || !picked) {
-        await downloadItems();
+        closing = await downloadItems();
         return;
       }
       const joined = partsOption(picked);
@@ -589,27 +754,32 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
       const rowM4a = !!(picked.extractAudio || picked.stream || picked.ext.toLowerCase() === 'm4a');
       const savedConversion = audioSave ? audioSave.audioFormat : audioFormat === 'mp3' ? 'mp3' : rowM4a ? 'm4a' : null;
       const convertTo = activeMode === 'audio' && !joined ? savedConversion : null;
-      const cover = convertTo ? await fetchCover(info.thumbnail, info.id || String(readAt)) : null;
+      const cover = convertTo && !privateOpen ? await fetchCover(info.thumbnail, info.id || String(readAt)) : null;
       const coverFile = coverPath(cover);
       let res;
       try {
         const base = {
+          ...audioLanguageOption(picked),
           headers: engineHeaders(picked.video),
-          pageUrl: url,
+          pageUrl: spotlight ?? url,
+          ...(spotlight && activeMode === 'audio' ? { sound: true } : {}),
           fromRead: true,
+          // Saving the whole post later finds this video by its mark. Its file link changes on every read.
+          ...(activeMode === 'video' ? { origin: postVideoOrigin(info, url) } : {}),
           // Sound saves say how they were saved; a picture save says its height. Kept for the Stats screen.
           ...statsOption({
             via: 'video',
             format: activeMode === 'audio' ? audioFormatOf(convertTo, !(audioFormat === 'm4a' || audioSave?.extractAudio || picked.extractAudio), outExt) : videoFormat(picked.height),
             durationSec: durationSec ?? undefined,
-            ...(privateOpen ? { noSite: true } : {}),
+            ...(privateOpen ? { noSite: true, ...(accountOn ? { account: true } : {}) } : {}),
           }),
           name: `${sanitizeFileName(baseName.trim()) || 'Video'}.${outExt}`,
           ...saveOptions(save.target),
           ...(queued ? { paused: true, queued: true } : {}),
           // A video Maglev joins (or rewraps from a stream) carries its title, channel, date, description, chapters and
           // thumbnail inside the file, with the subtitles asked for below, when the Video sites setting says so.
-          ...(activeMode === 'video' && (joined || picked.stream) && videoPrefs.embedInVideo ? { videoTags: videoTagsOf(info) } : {}),
+          // VideoEmbed fetches the thumbnail separately, so leave its address out on a private save.
+          ...(activeMode === 'video' && (joined || picked.stream) && videoPrefs.embedInVideo ? { videoTags: videoTagsOf(privateOpen ? { ...info, thumbnail: null } : info) } : {}),
         };
         // A site that only streams: the row is a playlist, saved by the stream path. Its MP3 and tag options go along,
         // since the sound is converted or tagged after the stream is saved, just as for a plain file.
@@ -627,7 +797,7 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
               ...(info.lyricsTrack ? { lyricsTrack: info.lyricsTrack } : {}),
               ...(info.artist ? { lyricsArtist: info.artist } : {}),
               ...(info.lyricsLead ? { lyricsLead: info.lyricsLead } : {}),
-              ...(info.lyricsPrivate ? { lyricsPrivate: true } : {}),
+              ...(privateOpen || info.lyricsPrivate ? { lyricsPrivate: true } : {}),
             }
           : {};
         res = picked.stream
@@ -644,34 +814,66 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
         dropCover(cover);
       }
       if (res.ok) {
+        noteAdded(res.id);
+        closing = true;
         haptic('commit');
         save.remember();
         // The subtitles are fetched in the background and saved next to the video when it finishes.
-        if (activeMode === 'video' && subsOn && subLangs.length > 0) void maglevEngine.videoSitesSubtitles(url, subLangs, res.id, accountModeRef.current === 'off' ? 'off' : 'auto');
+        if (activeMode === 'video' && subsOn && subLangs.length > 0) void maglevEngine.videoSitesSubtitles(url, subLangs, res.id, privateOpen || accountModeRef.current === 'off' ? 'off' : 'auto');
         if (queued) showNotice(queuedNotice());
         else await settleMorph();
         if (leftRef.current) return;
-        router.dismissTo('/');
+        leave(() => router.dismissTo('/'));
         return;
       }
       if (res.code === 'DUPLICATE') {
-        showNotice(duplicateNotice(res.id));
-        router.dismissTo('/');
+        closing = true;
+        showNotice(startFailedNotice(res));
+        leave(() => router.dismissTo('/'));
         return;
       }
+      sayIfUnseen(res);
       haptic('fail');
+      save.noteAddFailure(res.code);
       const stopped = isEngineStopped(res);
       setAddStopped(stopped);
       setAddError(stopped ? engineStoppedBody(res) : startFailureText(res));
     } finally {
-      addingRef.current = false;
-      setAdding(false);
+      // Once it is added the button stays off until the screen is gone. A new link starts the screen over.
+      if (!closing) {
+        addingRef.current = false;
+        setAdding(false);
+      }
     }
   };
 
   // The check a tap waited for is in: start the download it asked for, on the new answer.
   useEffect(() => {
-    if (startTick === 0 || !startAfterReadRef.current || refreshingRef.current || addingRef.current || !info || (!picked && !itemMode)) return;
+    if (startTick === 0 || !startAfterReadRef.current || refreshingRef.current || addingRef.current || !info) return;
+    // A sound with a name must keep it. One the site never named goes on while the same kind and quality are picked; a name
+    // that came or went is a change the person hasn't seen.
+    const asked = requestedTrack.current;
+    const sound = itemMode ? null : optionSoundIdentity(picked, qualityPick, activeMode === 'video' && selectedTier ? tier : null);
+    const rateChanged = asked?.key === sound?.key && asked?.rate !== sound?.rate;
+    if (!itemMode && (!sound || asked?.key !== sound.key || rateChanged)) {
+      startAfterReadRef.current = false;
+      setStartAfterRead(false);
+      setAddStopped(false);
+      if (asked?.rate && !sound?.rate) setTier(null);
+      const notice = rateChanged || (sound && asked && !sound.label && !asked.label)
+        ? C.qualityChanged
+        : sound?.label ? `The sound track is now ${sound.label}.` : "We couldn't confirm the sound track.";
+      setAddError(`${notice} Tap Download or Add to queue again to confirm.`);
+      return;
+    }
+    if (!picked && !itemMode) return;
+    if (requestedPost.current !== postPickKey(activeMode, itemTiles) || (itemMode && itemTiles.some(t => t.checked && !t.identity))) {
+      startAfterReadRef.current = false;
+      setStartAfterRead(false);
+      setAddStopped(false);
+      setAddError(photoCopy.changed);
+      return;
+    }
     void download(queuedAfterReadRef.current);
     // Runs once per finished check.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -679,19 +881,24 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
 
   // ---------- Waiting for a tap ----------
   if (phase === 'ask') {
+    const prompt = C.readPrompt(url, hostOf(url) || url);
     return (
       <Screen title={C.title} onBack={close}>
-        <EmptyBlock icon="file-video" title={C.readThisFrom(hostOf(url) || url)} body={C.readThisBody} primary={{ label: C.readThis, onPress: () => void startRead(false, null) }} />
+        <EmptyBlock icon={prompt.icon} title={prompt.title} body={C.readThisBody} primary={{ label: prompt.label, onPress: () => void startRead(false, null) }} />
       </Screen>
     );
   }
 
   // ---------- Reading ----------
-  if (phase === 'reading') {
+  if (phase === 'updating' || phase === 'reading') {
     return (
       <Screen title={C.title} onBack={close}>
         <View style={styles.centered}>
-          <Text style={styles.heading} accessibilityLiveRegion="polite">{raw ? C.readAgain : C.reading}</Text>
+          {phase === 'updating' ? (
+            <Text style={styles.heading} accessibilityLiveRegion="polite">{videoSitesCopy.add.updating}</Text>
+          ) : (
+            <Text style={styles.heading} accessibilityLiveRegion="polite">{C.readingFor(url, fresh || !!errorCode || !!raw)}</Text>
+          )}
           <View style={styles.loadingBar}>
             <ProgressBar indeterminate decorative />
           </View>
@@ -702,6 +909,11 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   }
 
   // ---------- Error ----------
+  // Your account for this link, by your press. In private only such a press turns it on.
+  const readWithAccount = (behindForm: boolean) => {
+    accountModeRef.current = 'on';
+    void startRead(true, null, behindForm, behindForm, 'on');
+  };
   if (phase === 'error' && errorCode && isSignInCode(errorCode)) {
     return (
       <Screen title={C.title} onBack={close} scroll>
@@ -709,8 +921,9 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
           code={errorCode}
           details={errorDetails}
           pageUrl={url}
+          privateLink={privateOpen}
           rereadsOnReturn
-          onTryWithAccount={() => void startRead(true, null, false, false, 'on')}
+          onTryWithAccount={() => readWithAccount(false)}
           onRetry={() => void startRead(true, null, false, false, 'auto')}
           onClose={close}
         />
@@ -718,24 +931,42 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
     );
   }
   if (phase === 'error' || !info || (!picked && !itemMode)) {
+    if (url && offersOtherApps(errorCode ?? undefined) && !privateOpen) {
+      return (
+        <Screen title={C.title} onBack={close}>
+          <VideoReadFailed
+            title={videoReadErrorTitle(errorCode, isPostLink(url), isMusicLink(url), linkKind(url) === 'page')}
+            body={errorText ?? videoSiteErrorMessage(errorCode ?? undefined, null, isPostLink(url), isMusicLink(url), linkKind(url) === 'page')}
+            url={url}
+            onTryAgain={() => void startRead(true, null)}
+            onBrowser={() => openBrowser(router, { url }, 'replace')}
+          />
+        </Screen>
+      );
+    }
     const action = videoSiteErrorAction(errorCode ?? undefined);
     const canRetry = action.primary === 'retry' || action.secondary === 'retry';
-    const toBrowser = action.primary === 'browser' || action.secondary === 'browser';
+    // A private link's page opens only in a private tab: the browser's tabs are private while private browsing is on.
+    const toBrowser = (action.primary === 'browser' || action.secondary === 'browser') && (!privateOpen || (!!url && videoPrefs.privateBrowsing));
+    const browserButton = { label: signInCopy.openInBrowser, accessibilityLabel: BROWSER_ACTION_ACCESSIBILITY_LABEL, onPress: () => openBrowser(router, { url }, 'replace') };
     return (
       <Screen title={C.title} onBack={close}>
         <EmptyBlock
           icon="warning"
           error
-          title={url ? videoReadErrorTitle(errorCode, isPostLink(url)) : empty.addDownload.badLink.title}
-          body={errorText ?? videoSiteErrorMessage(errorCode ?? undefined, null, isPostLink(url))}
+          title={url ? videoReadErrorTitle(errorCode, isPostLink(url), isMusicLink(url), linkKind(url) === 'page') : empty.addDownload.badLink.title}
+          body={errorText ?? videoSiteErrorMessage(errorCode ?? undefined, null, isPostLink(url), isMusicLink(url), linkKind(url) === 'page')}
           primary={
-            canRetry
-              ? { label: C.tryAgain, onPress: () => void startRead(true, null) }
-              : toBrowser
-                ? { label: "Open in Maglev's browser", onPress: () => openBrowser(router, { url }, 'replace') }
-                : { label: C.close, onPress: close }
+            action.primary === 'update'
+              ? { label: videoSitesCopy.add.updateNow, onPress: () => void updateReader() }
+              : canRetry
+                ? { label: C.tryAgain, onPress: () => void startRead(true, null) }
+                : toBrowser
+                  ? browserButton
+                  : { label: C.close, onPress: close }
           }
-          secondary={canRetry && toBrowser ? { label: "Open in Maglev's browser", onPress: () => openBrowser(router, { url }, 'replace') } : undefined}
+          // A private link isn't offered to other apps, so Try again and the browser are both here.
+          secondary={privateOpen && canRetry && toBrowser ? browserButton : undefined}
         />
       </Screen>
     );
@@ -753,7 +984,8 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
       />
     ) : null;
   const siteName = siteDisplayName(url, info);
-  const thumbUri = info.thumbnail && /^https:\/\//i.test(info.thumbnail) ? info.thumbnail : null;
+  // Android's picture loader always uses the normal session, so a private page's pictures are left out.
+  const thumbUri = privateOpen ? null : photos.length ? (itemTiles.length === 1 ? itemTiles[0].preview : null) : info.thumbnail && /^https:\/\//i.test(info.thumbnail) ? info.thumbnail : null;
   const headImage =
     thumbUri && failedThumb !== thumbUri ? (
       <Image source={{ uri: thumbUri }} style={styles.thumb} resizeMode="cover" onError={() => setFailedThumb(thumbUri)} accessibilityIgnoresInvertColors />
@@ -763,7 +995,15 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
       <SaveToCard save={save} disabled={adding} textFont="body" />
     </>
   );
-  const addErrorBlock = addError ? (
+  const addErrorBlock = accountExpired ? (
+    <Banner
+      tone="warning"
+      title={signInCopy.optionsExpired}
+      body={signInCopy.optionsExpiredBody}
+      actionLabel={signInCopy.optionsUse}
+      onAction={() => readWithAccount(true)}
+    />
+  ) : addError ? (
     addStopped ? (
       <Banner
         tone="danger"
@@ -789,6 +1029,7 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
           onChange={(next) => {
             haptic('select');
             if ((next === 'on') !== accountOn && !adding && refresh !== 'checking') {
+              if (privateOpen) accountModeRef.current = next;
               setAccountOn(next === 'on');
               void startRead(true, null, true, true, next);
             }
@@ -798,17 +1039,16 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
     </>
   );
 
-  // A post with photos (and maybe videos) has its own screen: it lists items to tick, not qualities to pick.
+  // A post with photos (and maybe videos) has its own screen: a preview grid you tick, not qualities to pick.
   if (itemMode) {
     const all = activeMode === 'all';
-    const single = !all && photos.length === 1;
+    const single = !all && photos.length === 1 && itemCount === 1;
     const firstExt = (photoPicks[0] ?? photos[0])?.ext ?? 'jpg';
-    // The rows: every photo, and on All every video too, in their order in the post.
-    const rows = [
-      ...photos.map((p) => ({ position: p.position, photo: p as VideoSitePhoto | null, video: null as VideoSitePostVideo | null })),
-      ...(all ? videoItems.map((v) => ({ position: v.position, photo: null as VideoSitePhoto | null, video: v as VideoSitePostVideo | null })) : []),
-    ].sort((a, b) => a.position - b.position);
-    const allOn = itemCount === rows.length;
+    // The tiles: every photo, and on All every video too, in their order in the post. Each one names its place
+    // among its kind and carries its tick state in its screen-reader label.
+    const tiles = itemTiles;
+    const available = tiles.filter(t => t.selectable).length;
+    const allOn = itemCount === available;
     const summary = single
       ? photoCopy.youllGetOne(photos[0].width, photos[0].height)
       : all ? photoCopy.youllGetItems(photoPicks.length, videoPicks.length) : photoCopy.youllGetSome(photoPicks.length);
@@ -817,107 +1057,119 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
       videoItems.length > 0 ? `${videoItems.length} ${videoItems.length === 1 ? 'video' : 'videos'}` : null,
     ];
     const meta = [siteName, single ? null : counted.filter(Boolean).join(', ')].filter(Boolean).join(' · ');
+    // Two tiles a row, one when large text leaves no room for two. A change of columns needs a new list.
+    const columns = narrow ? 1 : 2;
+    const listHeader = (
+      <View style={styles.headerBlock}>
+        <View style={styles.head}>
+          {headImage}
+          <View style={styles.headText}>
+            <Text style={styles.title} numberOfLines={3}>{info.title || photoCopy.label}</Text>
+            {meta ? <Text style={styles.meta}>{meta}</Text> : null}
+          </View>
+        </View>
+        {switchControl}
+        {accountControls}
+        <View style={styles.labelRow}>
+          <Text style={styles.label}>{single ? photoCopy.label : all ? photoCopy.itemsLabel : photoCopy.listLabel}</Text>
+        </View>
+        {single ? (
+          <View style={styles.cards} accessibilityRole="radiogroup">
+            <RadioCard title={photoCopy.one(photos[0].width, photos[0].height)} icon="file-image" selected onPress={() => haptic('select')} />
+          </View>
+        ) : (
+          <View style={styles.countRow}>
+            <Text style={styles.meta} accessibilityLiveRegion="polite">{photoCopy.picked(itemCount, available)}</Text>
+            <Button
+              label={allOn ? photoCopy.clearAll : photoCopy.pickAll}
+              variant="ghost"
+              disabled={adding}
+              onPress={() => {
+                haptic('select');
+                setItemOff((off) => bulkOff(off, tiles, allOn));
+              }}
+            />
+          </View>
+        )}
+      </View>
+    );
+    const listFooter = (
+      <View style={styles.footerBlock}>
+        {single || itemCount > 0 ? null : <Text style={styles.meta} accessibilityLiveRegion="polite">{all ? photoCopy.pickOneItem : photoCopy.pickOne}</Text>}
+        <TextField
+          label="File name"
+          value={baseName}
+          onChangeText={(t) => {
+            setNameTouched(true);
+            setBaseName(t);
+          }}
+          editable={!adding}
+          mono
+          multiline
+          minLines={1}
+          // Only the extension: the numbered names are explained under the field, and a longer suffix got cut off beside a wrapped name.
+          trailing={<Text style={styles.ext}>{dotExt(firstExt)}</Text>}
+          error={nameError ?? undefined}
+          accessibilityLabel="File name"
+        />
+        {single ? null : <Text style={styles.meta}>{all ? photoCopy.itemNamesHint : photoCopy.namesHint(firstExt)}</Text>}
+        {all ? <Text style={styles.meta}>{photoCopy.allOneByOne(allQueueQuality(videoPrefs.streamQuality))}</Text> : null}
+        {destBlock}
+        {addErrorBlock}
+      </View>
+    );
     return (
       <Screen title={C.title} onBack={close} edges={['top', 'left', 'right', 'bottom']}>
         <View ref={kbRef} style={[styles.fill, { paddingBottom: kbInset }]}>
-        <ScrollView style={styles.fill} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          <View style={styles.head}>
-            {headImage}
-            <View style={styles.headText}>
-              <Text style={styles.title} numberOfLines={3}>{info.title || photoCopy.label}</Text>
-              {meta ? <Text style={styles.meta}>{meta}</Text> : null}
-            </View>
-          </View>
-          {switchControl}
-          {accountControls}
-          <View style={styles.labelRow}>
-            <Text style={styles.label}>{single ? photoCopy.label : all ? photoCopy.itemsLabel : photoCopy.listLabel}</Text>
-          </View>
-          {single ? (
-            <View style={styles.cards} accessibilityRole="radiogroup">
-              <RadioCard title={photoCopy.one(photos[0].width, photos[0].height)} description="" icon="file-image" selected onPress={() => haptic('select')} />
-            </View>
-          ) : (
-            <>
-              <View style={styles.labelRow}>
-                <Text style={styles.meta} accessibilityLiveRegion="polite">{photoCopy.picked(itemCount, rows.length)}</Text>
-                <Button
-                  label={allOn ? photoCopy.clearAll : photoCopy.pickAll}
-                  variant="ghost"
-                  disabled={adding}
-                  onPress={() => {
-                    haptic('select');
-                    setItemOff(allOn ? rows.map((r) => r.position) : []);
-                  }}
-                />
+          <FlatList
+            key={`items-${columns}`}
+            data={single ? [] : tiles}
+            keyExtractor={(t) => `${t.kind}-${t.position}`}
+            numColumns={columns}
+            columnWrapperStyle={columns > 1 ? styles.gridRow : undefined}
+            contentContainerStyle={styles.gridContent}
+            ListHeaderComponent={listHeader}
+            ListFooterComponent={listFooter}
+            extraData={adding}
+            keyboardShouldPersistTaps="handled"
+            // FlatList prepares rows ahead of the viewport. Only visible rows request images.
+            onViewableItemsChanged={showItems}
+            viewabilityConfig={{ itemVisiblePercentThreshold: 1 }}
+            initialNumToRender={4}
+            maxToRenderPerBatch={4}
+            windowSize={5}
+            renderItem={({ item, index }) => (
+              <View style={[styles.tileCell, columns > 1 && styles.tileCellHalf]}>
+                <ArrivalSlide index={itemsArriving ? index : undefined}>
+                  <PostTile
+                    tile={privateOpen ? { ...item, preview: null } : item}
+                    visible={visibleItems.has(item.position)}
+                    onPreview={() => setPreview(item)}
+                    disabled={adding}
+                    onToggle={(next) => setItemOff((off) => (next ? off.filter((x) => x !== item.position) : [...off, item.position]))}
+                  />
+                </ArrivalSlide>
               </View>
-              <View style={styles.photoList}>
-                {rows.map((r, i) => {
-                  const on = !itemOff.includes(r.position);
-                  const name = r.photo ? photoCopy.row(r.position) : photoCopy.videoRow(r.position);
-                  const preview = r.photo ? r.photo.preview : r.video?.thumbnail ?? null;
-                  const detail = r.photo ? photoCopy.size(r.photo.width, r.photo.height) : r.video?.durationSec ? `${C.video} · ${clock(r.video.durationSec)}` : C.video;
-                  return (
-                    <ArrivalSlide key={r.position} index={itemsArriving ? i : undefined}>
-                      <SelectionRow
-                        checked={on}
-                        disabled={adding}
-                        checkboxPosition="trailing"
-                        onChange={(next) => setItemOff((off) => (next ? off.filter((x) => x !== r.position) : [...off, r.position]))}
-                        accessibilityLabel={`${name}, ${detail}`}
-                        leading={
-                          preview ? (
-                            <Image source={{ uri: preview }} style={styles.photoThumb} resizeMode="cover" accessibilityIgnoresInvertColors />
-                          ) : (
-                            <View style={styles.photoThumb} />
-                          )
-                        }
-                        title={name}
-                        subtitle={detail}
-                        style={[styles.photoRow, i > 0 && styles.photoRowLine]}
-                        contentStyle={styles.photoRowContent}
-                      />
-                    </ArrivalSlide>
-                  );
-                })}
-              </View>
-              {itemCount === 0 ? <Text style={styles.meta} accessibilityLiveRegion="polite">{all ? photoCopy.pickOneItem : photoCopy.pickOne}</Text> : null}
-            </>
-          )}
-
-          <TextField
-            label="File name"
-            value={baseName}
-            onChangeText={(t) => {
-              setNameTouched(true);
-              setBaseName(t);
-            }}
-            editable={!adding}
-            mono
-            multiline
-            minLines={1}
-            // Only the extension: the numbered names are explained under the field, and a longer suffix got cut off beside a wrapped name.
-            trailing={<Text style={styles.ext}>{dotExt(firstExt)}</Text>}
-            error={nameError ?? undefined}
-            accessibilityLabel="File name"
+            )}
           />
-          {single ? null : <Text style={styles.meta}>{all ? photoCopy.itemNamesHint : photoCopy.namesHint(firstExt)}</Text>}
-          {all ? <Text style={styles.meta}>{photoCopy.allOneByOne(allQueueQuality(videoPrefs.streamQuality))}</Text> : null}
-          {destBlock}
-          {addErrorBlock}
-        </ScrollView>
 
-        <View style={styles.footer}>
-          <Text style={styles.footerSize} accessibilityLiveRegion="polite">{summary}</Text>
-          <Button
-            label={C.download}
-            size="lg"
-            fullWidth
-            loading={adding || startAfterRead}
-            disabled={adding || nameProblem !== null || itemCount === 0 || save.blocked}
-            onPress={() => void download()}
-          />
-        </View>
+          <Sheet visible={!!preview} title={preview?.name ?? ''} onClose={() => setPreview(null)}>
+            {preview?.preview && !privateOpen ? <Image source={{ uri: preview.preview }} style={styles.enlarged} resizeMode="contain" accessible={false} /> : null}
+          </Sheet>
+          <View style={styles.footer}>
+            <Text style={styles.footerSize} accessibilityLiveRegion="polite">{summary}</Text>
+            <ButtonPair>
+              <Button
+                label={C.download}
+                size="lg"
+                fullWidth
+                loading={adding || startAfterRead}
+                disabled={adding || nameProblem !== null || itemCount === 0 || save.blocked}
+                onPress={() => void download()}
+              />
+              <Button label="Cancel" variant="secondary" size="lg" fullWidth disabled={adding} onPress={close} />
+            </ButtonPair>
+          </View>
         </View>
       </Screen>
     );
@@ -928,8 +1180,9 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   const { own, auto } = splitSubtitles(info.subtitles);
   const showSoundLanguage = info.audioTracks.length > 1;
   const audioMode = activeMode === 'audio';
-  // The Small/Normal chips are for the sound joined into a video; Audio has the ladder instead.
-  const showSoundQuality = !audioMode && info.audioOptions.length > 1 && (picked.audio !== null || picked.audioOnly) && !picked.extractAudio;
+  // Only AAC can be joined to the video. Audio-only downloads have their own format picker.
+  const activeAudio = info.audioOptions.find((a) => a.tier === activeTier);
+  const showSoundQuality = !audioMode && info.audioOptions.length > 0 && picked.audio !== null;
   const mp3Mode = audioMode && audioFormat === 'mp3';
   const outExtShown = audioMode ? (audioSave ? audioSave.ext : mp3Mode ? 'mp3' : picked.ext) : picked.ext;
   const opusNote = audioMode && ladderMode && (audioFormat === 'opus' || ((audioFormat === 'original' || audioFormat === 'best') && audioSource?.codec === 'opus'));
@@ -941,16 +1194,16 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
   const mobileNote = mobileDataLine(onMeteredNetwork, settings.network.wifiOnly, shownPicked.estBytes, shownPicked.sizeExact);
   // Best quality is shown as the file it turns out to be ("Opus audio", "M4A audio", "Original audio (FLAC)").
   const shownFormat: AudioFormatPref = audioSource ? resolvedFormat(audioSource, audioFormat) : audioFormat;
-  const audioRate = mp3Mode ? (mp3Rate === 'variable' ? 'Variable' : `${mp3Rate} kbps`) : rung?.lossless ? 'Lossless' : rung?.kbps ? `${rung.kbps} kbps` : null;
+  const audioRate = mp3Mode ? (mp3Rate === 'variable' ? 'Variable' : `${mp3Rate} kbps`) : rung?.lossless ? 'Lossless' : audioSource?.kbps ? `${audioSource.kbps} kbps` : null;
   const summary = youllGet({
     mode: activeMode,
     picked: shownPicked,
     soundLanguage: showSoundLanguage && track ? soundLanguageName(track) : null,
-    soundQuality: showSoundQuality ? activeTier : null,
+    videoAudioKbps: showSoundQuality ? activeAudio?.abrKbps : null,
     audio: audioMode ? { format: shownFormat, rate: audioRate, container: shownFormat === 'original' ? containerName(outExtShown) : null } : undefined,
     subtitleCount: subsOn && info.subtitles.length > 0 ? subLangs.length : 0,
   });
-  const meta = [siteName, info.durationSec ? clock(info.durationSec) : null].filter(Boolean).join(' · ');
+  const meta = [siteName, info.durationSec ? clockText(info.durationSec) : null].filter(Boolean).join(' · ');
   const blocked = adding || doesntFit || nameProblem !== null || needsLanguage || save.blocked;
   return (
     <Screen title={C.title} onBack={close} edges={['top', 'left', 'right', 'bottom']}>
@@ -964,40 +1217,11 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
           </View>
         </View>
 
+        {spotlight && !privateOpen ? <SpotlightNotice url={url} page={spotlight} sound={audioMode} /> : null}
         {accountControls}
-        {refresh === 'checking' ? <Banner tone="info" title={signInCopy.checkingAgain} /> : null}
+        {refresh === 'checking' ? <Banner tone="info" title={C.readingFor(url, true)} /> : null}
 
         {switchControl}
-
-        <View style={styles.labelRow}>
-          <Text style={styles.label}>{audioMode ? (ladderMode ? audioCopy.soundQuality : C.audio) : C.video}</Text>
-        </View>
-        <View style={styles.cards} accessibilityRole="radiogroup">
-          {audioMode && ladderMode
-            ? ladder.map((r) => (
-                <RadioCard
-                  key={`${r.lossless ? 'lossless' : 'kbps'}-${r.kbps ?? 'none'}`}
-                  title={rungLabel(r, audioFormat, mp3Rate, durationSec)}
-                  description=""
-                  icon="file-audio"
-                  selected={r === rung}
-                  onPress={() => {
-                    haptic('select');
-                    setRungPick({ kbps: r.kbps, lossless: r.lossless });
-                  }}
-                />
-              ))
-            : (audioMode ? [picked] : videoRows).map((o) => (
-                <RadioCard
-                  key={optionKey(o)}
-                  title={mp3Mode ? mp3RowLabel(mp3Est) : o.label}
-                  description={!audioMode && o.wontPlay ? C.wontPlay : ''}
-                  icon={o.audioOnly ? 'file-audio' : 'file-video'}
-                  selected={optionKey(o) === optionKey(picked)}
-                  onPress={() => pickOption(o)}
-                />
-              ))}
-        </View>
 
         {audioMode ? (
           <>
@@ -1027,6 +1251,35 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
           </>
         ) : null}
 
+        <View style={styles.labelRow}>
+          <Text style={styles.label}>{audioMode ? (ladderMode ? audioCopy.sourceQuality : C.audio) : C.video}</Text>
+        </View>
+        <View style={styles.cards} accessibilityRole="radiogroup">
+          {audioMode && ladderMode
+            ? ladder.map((r) => (
+                <RadioCard
+                  key={`${r.lossless ? 'lossless' : 'kbps'}-${r.kbps ?? 'none'}`}
+                  title={rungLabel(r, audioFormat, mp3Rate, durationSec)}
+                  icon="file-audio"
+                  selected={r === rung}
+                  onPress={() => {
+                    haptic('select');
+                    setRungPick({ kbps: r.kbps, lossless: r.lossless });
+                  }}
+                />
+              ))
+            : (audioMode ? [picked] : videoRows).map((o) => (
+                <RadioCard
+                  key={optionKey(o)}
+                  title={mp3Mode ? mp3RowLabel(mp3Est) : o.label}
+                  description={!audioMode && o.wontPlay ? C.wontPlay : ''}
+                  icon={o.audioOnly ? 'file-audio' : 'file-video'}
+                  selected={optionKey(o) === optionKey(picked)}
+                  onPress={() => pickOption(o)}
+                />
+              ))}
+        </View>
+
         {showSoundLanguage || showSoundQuality ? <Text style={styles.label}>{C.sound}</Text> : null}
         {showSoundLanguage && track ? (
           <ListRow title={C.soundLanguage} value={soundLanguageLabel(track)} onPress={() => setLangOpen(true)} />
@@ -1034,8 +1287,9 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
         {showSoundQuality ? (
           <ChipGroup
             label={C.soundQuality}
-            options={info.audioOptions.map((a) => ({ value: a.tier, label: a.label }))}
-            value={activeTier}
+            caption={C.audioChoices(formats.includes('opus'))}
+            options={info.audioOptions.map((a) => ({ value: soundChoice(a), label: a.label }))}
+            value={activeAudio ? soundChoice(activeAudio) : null}
             onChange={(next) => {
               haptic('select');
               setTier(next);
@@ -1082,10 +1336,13 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
         <Text style={styles.footerSize} accessibilityLiveRegion="polite">{`${C.youllGet} ${summary}`}</Text>
         {/* A batch of photos or a whole post goes through the playlist queue, which has its own list. A full phone still
             allows this: it downloads nothing. */}
-        {itemMode ? null : (
+        {itemMode || kbInset > 0 ? null : (
           <Button label={queueCopy.addToQueue} variant="secondary" size="lg" fullWidth loading={(adding || startAfterRead) && queuedAdd} disabled={((adding || startAfterRead) && !queuedAdd) || nameProblem !== null || needsLanguage || save.blocked} onPress={() => void download(true)} />
         )}
-        <MorphButton label={C.download} morphed={(adding || startAfterRead) && !queuedAdd} disabled={blocked || ((adding || startAfterRead) && queuedAdd)} onPress={() => void download()} />
+        <ButtonPair>
+          <MorphButton label={C.download} morphed={(adding || startAfterRead) && !queuedAdd} disabled={blocked || ((adding || startAfterRead) && queuedAdd)} onPress={() => void download()} />
+          <Button label="Cancel" variant="secondary" size="lg" fullWidth disabled={adding} onPress={close} />
+        </ButtonPair>
       </View>
       </View>
 
@@ -1112,6 +1369,66 @@ function DownloadOptions({ url, holder, since, handoff, ticketSite, account, fre
         <Button label={C.done} size="lg" fullWidth onPress={() => setSubsOpen(false)} />
       </Sheet>
     </Screen>
+  );
+}
+
+/** Keep inspection separate from the checkbox so opening a picture never changes the queue. */
+function PostTile({ tile, visible, disabled, onToggle, onPreview }: {
+  visible: boolean;
+  tile: PostItemTile;
+  disabled: boolean;
+  onToggle: (next: boolean) => void;
+  onPreview: () => void;
+}) {
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const [failed, setFailed] = useState<string | null>(null);
+  const uri = tile.preview === failed ? null : tile.preview;
+  return (
+    <View style={[styles.tile, tile.checked && styles.tileOn]}>
+      <PressableScale
+        style={styles.tilePicture}
+        disabled={disabled || !uri}
+        accessibilityRole="button"
+        accessibilityLabel={uri ? photoCopy.enlarge(tile.name) : photoCopy.noPreview}
+        onPress={onPreview}
+      >
+        {visible && uri ? (
+          <Image
+            source={{ uri }}
+            style={styles.tileImage}
+            resizeMode="cover"
+            resizeMethod="resize"
+            onError={() => setFailed(uri)}
+            accessibilityIgnoresInvertColors
+            accessible={false}
+          />
+        ) : null}
+        {!uri && tile.kind === 'photo' ? <Text style={styles.tileDetail}>{photoCopy.noPreview}</Text> : null}
+        {tile.kind === 'video' ? (
+          <View style={styles.tilePlay} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+            <View style={styles.tilePlayBadge}>
+              <PixelIcon name="play" size={24} color={colors.onAccent} />
+            </View>
+          </View>
+        ) : null}
+      </PressableScale>
+      <PressableScale
+        onPress={() => onToggle(!tile.checked)}
+        disabled={disabled || !tile.selectable}
+        haptic="select"
+        accessibilityRole="checkbox"
+        accessibilityLabel={tile.label}
+        accessibilityState={{ checked: tile.checked, disabled: disabled || !tile.selectable }}
+        style={styles.tileText}
+      >
+        <View style={[styles.tileTick, tile.checked ? styles.tileTickOn : styles.tileTickOff]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+          {tile.checked ? <PixelIcon name="check" size={16} color={colors.onAccent} /> : null}
+        </View>
+        <Text style={styles.tileName}>{tile.name}</Text>
+        <Text style={styles.tileDetail}>{tile.detail}</Text>
+      </PressableScale>
+    </View>
   );
 }
 
@@ -1149,6 +1466,7 @@ const makeStyles = (c: ThemeColors) =>
     title: { ...type.bodyStrong, fontSize: type.size.md, color: c.text },
     meta: { ...type.body, fontSize: type.size.sm, color: c.textMuted },
     labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    countRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.sm },
     label: { ...type.bodyStrong, fontSize: type.size.sm, color: c.textMuted, marginTop: spacing.sm },
     cards: { gap: spacing.sm },
     ext: { ...type.mono, fontSize: type.size.lg, color: c.textMuted },
@@ -1156,9 +1474,30 @@ const makeStyles = (c: ThemeColors) =>
     footerSize: { ...type.body, fontSize: type.size.sm, color: c.textMuted, textAlign: 'center' },
     subRow: { borderRadius: radius.md, overflow: 'hidden' },
     subRowContent: { paddingHorizontal: spacing.md },
-    photoList: { borderWidth: 1, borderColor: c.border, borderRadius: radius.md, backgroundColor: c.surface, overflow: 'hidden' },
-    photoRow: { minHeight: 64 },
-    photoRowContent: { paddingHorizontal: spacing.md },
-    photoRowLine: { borderTopWidth: 1, borderTopColor: c.border },
-    photoThumb: { width: 48, height: 48, borderRadius: radius.sm, backgroundColor: c.bg },
+    // The post's preview grid.
+    gridContent: { padding: spacing.lg },
+    gridRow: { gap: spacing.md },
+    headerBlock: { gap: spacing.md, marginBottom: spacing.md },
+    footerBlock: { gap: spacing.md, marginTop: spacing.md },
+    tileCell: { flex: 1, marginBottom: spacing.md },
+    tileCellHalf: { maxWidth: '50%' },
+    tile: {
+      backgroundColor: c.surface,
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: radius.lg,
+      overflow: 'hidden',
+    },
+    tileOn: { borderColor: c.accent, backgroundColor: alpha(c.accent, 0.08) },
+    tilePicture: { alignItems: 'center', justifyContent: 'center', width: '100%', aspectRatio: 4 / 3, backgroundColor: c.bg },
+    tileImage: { width: '100%', height: '100%' },
+    enlarged: { width: '100%', aspectRatio: 1 },
+    tileTick: { width: 24, height: 24, borderRadius: radius.sm, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+    tileTickOn: { backgroundColor: c.accent, borderColor: c.accent },
+    tileTickOff: { backgroundColor: c.overlay, borderColor: c.borderStrong },
+    tilePlay: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center' },
+    tilePlayBadge: { width: 40, height: 40, borderRadius: radius.pill, backgroundColor: c.accent, alignItems: 'center', justifyContent: 'center' },
+    tileText: { padding: spacing.md, gap: spacing.xs },
+    tileName: { ...type.bodyStrong, fontSize: type.size.md, color: c.text },
+    tileDetail: { ...type.mono, fontSize: type.size.sm, color: c.textMuted },
   });

@@ -1,17 +1,23 @@
 import { Platform, requireOptionalNativeModule } from 'expo-modules-core';
 import type {
+  ShareTorrentFile,
+  ShareDownloadFile,
   ActiveBlock,
+  NewsState,
+  NewsUse,
   AddDebridOptions,
   AddTorrentOptions,
   DebridAccount,
   DebridAccountState,
   DebridCheck,
   DebridConnectStart,
+  DebridSignInId,
   DebridConnectState,
   DebridJob,
   DebridJobAction,
   DebridService,
   Detail,
+  DownloadConflict,
   DownloadOptions,
   ExistingAnswer,
   TakeOverStart,
@@ -20,6 +26,8 @@ import type {
   EngineErrorCode,
   EngineResult,
   ResumeResult,
+  RestoredTorrentResumeResult,
+  DownloadResumeResult,
   ResumeAllResult,
   StartQueuedResult,
   StartQueuedRow,
@@ -34,6 +42,9 @@ import type {
   BoostStatus,
   HealthTag,
   ResolveFilesAction,
+  TorrentAddResult,
+  FileRemovalEntry,
+  FileRemovalSelection,
   ExistingFiles,
   TorrentExport,
   TrackersAdded,
@@ -56,6 +67,7 @@ import type {
   Snapshot,
   SortPreviewRequest,
   SortPreviewResult,
+  FilesLeftEvent,
   StorageStatus,
   PlaybackSupport,
   TelemetryEvent,
@@ -71,6 +83,7 @@ import type {
   BackgroundRelease,
   UpdateCheck,
   VideoQueueRequest,
+  VideoQueueStartAllResult,
   LinkQueueRequest,
   SignInMode,
   SignInUse,
@@ -177,9 +190,9 @@ function cleanBlocks(raw: unknown): ActiveBlock[] {
 /**
  * Every bridge method that reaches the native module is in exactly one group.
  *
- * USER_ACTION_METHODS change engine state because the user asked. Only these restart a stopped engine: when one
- * answers NOT_INITIALIZED the bridge starts the engine once with the last config and retries once. This is what
- * lets an add work after the notification "Shut down".
+ * USER_ACTION_METHODS change engine state because the user asked. Most restart a stopped engine once and retry
+ * once after NOT_INITIALIZED, so an add can work after "Shut down". Delete and removeDownload require a new
+ * confirmation after restart, since the same ID may identify a different transfer.
  *
  * READ_METHODS (reads, polling, config pushes, pickers, opening or sharing files) return their NOT_INITIALIZED
  * failure untouched, so a poll between "Shut down" and the activity closing cannot undo the shutdown. The UI's
@@ -191,13 +204,13 @@ const USER_ACTION_METHODS: readonly string[] = [
   // Add flow (a paste, share, search or feed add, including the preflight lookups)
   'addTorrent', 'addDownload', 'resolveMetadata', 'probeUrl', 'probeStream',
   // Torrents
-  'pause', 'resume', 'resumeAnyway', 'recheck', 'pauseAll', 'resumeAll', 'startQueued', 'delete',
+  'pause', 'resume', 'resumeAnyway', 'recheck', 'resumeRestoredTorrent', 'recheckRestoredTorrent', 'pauseAll', 'resumeAll', 'startQueued', 'delete',
   'setIncludedFiles', 'setFilePriorities', 'removeFiles', 'resolveFiles', 'takeOverFiles', 'takeOverDownload', 'cancelTakeOver', 'setHealth', 'scanFileHealth',
   'reannounce', 'addTrackers', 'removeTracker', 'moveStorage',
   // Limits
   'setGlobalLimits', 'setTorrentLimits', 'setTorrentStopWhenDone', 'setDownloadLimits',
   // Link downloads
-  'pauseDownload', 'resumeDownload', 'resumeDownloadAnyway', 'resolveExistingDownload', 'retryDownload', 'removeDownload',
+  'pauseDownload', 'resumeDownload', 'resumeRestoredDownload', 'resumeDownloadAnyway', 'resolveExistingDownload', 'retryDownload', 'removeDownload', 'moveToPhoneStorage',
   'allowLanHost', 'refreshDownloadUrl',
   // Debrid: sign-in, lookups and everything that changes a job
   'debridConnectStart', 'debridConnectPoll', 'debridSaveKey', 'debridCheck', 'addDebridTorrent', 'debridJobAction',
@@ -206,22 +219,35 @@ const USER_ACTION_METHODS: readonly string[] = [
   'runFeedCheckNow',
 ];
 export const READ_METHODS: readonly string[] = [
-  'shutdown', 'stopMaglev', 'restartEngine', 'cancelResolve', 'getResolveActivity', 'listTorrents', 'getDetail', 'fileHealth', 'exportTorrent',
+  // A duplicate lookup can be an automatic poll during Undo. It must respect Shut down.
+  'downloadConflict', 'shutdown', 'stopMaglev', 'restartEngine', 'cancelResolve', 'getResolveActivity', 'listTorrents', 'getDetail', 'fileHealth', 'exportTorrent',
   'shareExportedTorrent', 'shareViewPng', 'getFreeSpace', 'applyConfig', 'getEffectiveConfig', 'exportDebugLog', 'shareDebugLog', 'getPieceBitfield', 'streamUrl',
-  'version', 'sortPreview', 'pickDownloadFolder', 'useDefaultDownloadFolder', 'pickFolder', 'getPlaybackSupport', 'getStorageStatus', 'folderWritable', 'openFile', 'shareFile',
-  'openFolder', 'openOldFolder', 'openDefaultFolder', 'openDownloadFolder', 'openDownload', 'shareDownload', 'getActiveBlocks', 'getNetworkState', 'setFollowed', 'getFollowed',
+  'version', 'sortPreview', 'pickDownloadFolder', 'useDefaultDownloadFolder', 'pickFolder', 'getPlaybackSupport', 'getStorageStatus', 'folderWritable', 'openFile', 'shareFile', 'shareFiles',
+  'openFolder', 'openOldFolder', 'openDefaultFolder', 'openDownloadFolder', 'openDownload', 'shareDownload', 'shareDownloads', 'getActiveBlocks', 'getNetworkState', 'setFollowed', 'getFollowed',
   'getBoostStatus', 'boostStop', 'resetBoostCount', 'setLeaving',
   'openStream', 'setSchedule', 'getScheduleStatus', 'setFeedAutomation', 'getFeedAutomationStatus', 'setGovernance',
   // Debrid: account reads, and the calls that only forget or cancel
   'debridAccounts', 'debridConnectCancel', 'debridDisconnect', 'debridRefreshAccount',
 ];
-const RESTART_ON_NOT_INITIALIZED: ReadonlySet<string> = new Set(USER_ACTION_METHODS);
+const CONFIRMED_REMOVALS: ReadonlySet<string> = new Set(['delete', 'removeDownload', 'removeFiles']);
+/** Destructive choices use the original confirmation and never wait for a native restart. */
+const isConfirmedRemoval = (method: string, args: readonly unknown[]) =>
+  CONFIRMED_REMOVALS.has(method) || (method === 'debridJobAction' && args[1] === 'cancel') ||
+  (method === 'resolveFiles' && args[1] === 'stop');
+const RESTART_ON_NOT_INITIALIZED: ReadonlySet<string> = new Set(
+  // A torrent resume can observe shutdown after admitting the start.
+  USER_ACTION_METHODS.filter((method) => method !== 'resumeRestoredTorrent' && !CONFIRMED_REMOVALS.has(method)),
+);
+
+type SignInAttempt = { id: DebridSignInId; device: boolean };
 
 type VideoSitePrefs = Required<Pick<GovernanceConfig, 'videoQuality' | 'videoType' | 'soundLanguage' | 'audioQuality' | 'audioFormat' | 'mp3Bitrate' | 'lyrics' | 'shareAction' | 'embedInVideo'>>;
 
 export class MaglevEngineBridge implements MaglevEngineApi {
   private impl: MaglevEngineApi | null = null;
   private usingNative = false;
+  // Keep one sign-in identity per service so a restart cannot replay a superseded attempt.
+  private readonly signInAttempts = new Map<DebridService, SignInAttempt>();
   private status: EngineStatus = { kind: 'starting', message: 'Starting…' };
   private started = false;
   private startPromise: Promise<EngineStatus> | null = null;
@@ -243,6 +269,7 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   private completedListeners = new Set<(e: TorrentCompletedEvent) => void>();
   private actionListeners = new Set<(e: NotificationActionEvent) => void>();
   private storageListeners = new Set<(e: StorageStatus) => void>();
+  private filesLeftListeners = new Set<(e: FilesLeftEvent) => void>();
   private blocksListeners = new Set<(blocks: ActiveBlock[]) => void>();
   private networkListeners = new Set<(e: NetworkChangeEvent) => void>();
   /** Held only while someone listens, so the native side watches the network only then. */
@@ -422,15 +449,22 @@ export class MaglevEngineBridge implements MaglevEngineApi {
         this.detach.push(() => s.remove());
       };
       sub('onTelemetry', (p) => {
-        const torrents: Snapshot[] = Array.isArray(p) ? p : (p?.torrents ?? []);
-        const downloads: DownloadSnapshot[] = Array.isArray(p?.downloads) ? p.downloads : [];
-        const debridJobs: DebridJob[] = Array.isArray(p?.debridJobs) ? p.debridJobs : [];
-        const debridAccounts: DebridAccountState[] = Array.isArray(p?.debridAccounts) ? p.debridAccounts : [];
-        this.telemetryListeners.forEach((l) => l({ torrents, downloads, debridJobs, debridAccounts }));
+        try {
+          const torrents: Snapshot[] = Array.isArray(p) ? p : (p?.torrents ?? []);
+          const downloads: DownloadSnapshot[] = Array.isArray(p?.downloads) ? p.downloads : [];
+          const debridJobs: DebridJob[] = Array.isArray(p?.debridJobs) ? p.debridJobs : [];
+          const debridAccounts: DebridAccountState[] = Array.isArray(p?.debridAccounts) ? p.debridAccounts : [];
+          this.telemetryListeners.forEach((l) => l({ torrents, downloads, debridJobs, debridAccounts }));
+        } finally {
+          // Kotlin holds the next list back until this one was taken, so a busy screen never has more than one waiting.
+          // Said even when a listener throws: without it no list would come any more.
+          if (typeof p?.seq === 'number') NativeModule.telemetryTaken(p.seq);
+        }
       }, false);
       sub('onTorrentCompleted', (p) => this.completedListeners.forEach((l) => l(p)));
       sub('onNotificationAction', (p) => this.actionListeners.forEach((l) => l(p)));
       sub('onStorageStatus', (p) => this.storageListeners.forEach((l) => l(p)));
+      sub('onFilesLeft', (p) => this.filesLeftListeners.forEach((l) => l(p)));
       sub('onBlocksChanged', (p) => {
         const blocks = cleanBlocks(p?.blocks);
         this.blocksListeners.forEach((l) => l(blocks));
@@ -456,7 +490,8 @@ export class MaglevEngineBridge implements MaglevEngineApi {
       if (typeof fn !== 'function') {
         return unavailable(`Native method "${method}" is missing.`) as T;
       }
-      const raw = await fn.apply(NativeModule, args);
+      const wireArgs = method === 'debridJobAction' ? [args[0], args[1], JSON.stringify(args[2] ?? null)] : args;
+      const raw = await fn.apply(NativeModule, wireArgs);
       return withDebugMessage(camelizeKeys<T>(raw));
     } catch (e: any) {
       // Expo rejections carry a code such as NO_APP. Keep it when it looks like an engine code.
@@ -489,17 +524,24 @@ export class MaglevEngineBridge implements MaglevEngineApi {
 
   /**
    * A native call. Only methods in RESTART_ON_NOT_INITIALIZED (user-initiated changes) restart the engine once, and
-   * retry once, when it answers NOT_INITIALIZED. Reads and polling return the failure as it is.
+   * retry once, when it answers NOT_INITIALIZED. Other calls return the failure as it is.
    */
-  private async callNativeRecovering<T>(method: string, ...args: unknown[]): Promise<T> {
+  private async callNativeRecovering<T>(method: string, args: unknown[], ticket?: SignInAttempt): Promise<T> {
+    // Only the automatic Add and browser preflight opt out. Other callers include explicit user commands.
+    if ((method === 'probeUrl' || method === 'probeStream') && (args[1] as DownloadOptions | undefined)?.passiveProbe) {
+      const options = { ...args[1] as DownloadOptions };
+      delete options.passiveProbe;
+      return this.callNative<T>(method, args[0], options, ...args.slice(2));
+    }
     const first = await this.callNative<T>(method, ...args);
+    if (ticket && this.signInAttempts.get(args[0] as DebridService) !== ticket) return unavailable('Sign-in was cancelled', 'CANCELLED');
     const r = first as unknown as { ok?: boolean; code?: string };
-    // Reads and polling (anything not in USER_ACTION_METHODS) return the failure as it is.
-    if (r?.ok !== false || r.code !== 'NOT_INITIALIZED' || !RESTART_ON_NOT_INITIALIZED.has(method) || !this.lastConfig) {
+    if (r?.ok !== false || r.code !== 'NOT_INITIALIZED' || isConfirmedRemoval(method, args) || !RESTART_ON_NOT_INITIALIZED.has(method) || !this.lastConfig) {
       return first;
     }
     // One shared restart (single flight), then one retry below.
     const restarted = await this.restartNative(this.lastConfig);
+    if (ticket && this.signInAttempts.get(args[0] as DebridService) !== ticket) return unavailable('Sign-in was cancelled', 'CANCELLED');
     // `engineStopped` tells the UI to offer "Start engine" with the real reason in `message`.
     if (!restarted.ok) return { ...restarted, engineStopped: true } as unknown as T;
     // A Start all is judged against the Pause all count of its own tap: the retry carries that count, so a Pause all made
@@ -507,7 +549,9 @@ export class MaglevEngineBridge implements MaglevEngineApi {
     const retryArgs = method === 'startQueued' && typeof (first as { pausesBefore?: unknown }).pausesBefore === 'number'
       ? [args[0], (first as unknown as { pausesBefore: number }).pausesBefore]
       : args;
-    return this.callNative<T>(method, ...retryArgs);
+    const retry = await this.callNative<T>(method, ...retryArgs);
+    if (ticket && this.signInAttempts.get(args[0] as DebridService) !== ticket) return unavailable('Sign-in was cancelled', 'CANCELLED');
+    return retry;
   }
 
   /**
@@ -522,8 +566,36 @@ export class MaglevEngineBridge implements MaglevEngineApi {
 
   /** Routes to native or simulator. Before a successful start, returns a typed failure. */
   private async route<T>(method: keyof MaglevEngineApi, ...args: unknown[]): Promise<T> {
-    if (!this.usingNative && !this.impl) await this.awaitStart();
-    if (this.usingNative) return this.callNativeRecovering<T>(method, ...args);
+    const service = args[0] as DebridService;
+    let ticket: SignInAttempt | undefined;
+    if (method === 'debridConnectPoll' || method === 'debridConnectCancel') {
+      const current = this.signInAttempts.get(service);
+      if (!current || current.id !== args[1]) return unavailable('Sign-in was cancelled', 'CANCELLED');
+      if (method === 'debridConnectPoll') {
+        if (!current.device) return unavailable('Sign-in was cancelled', 'CANCELLED');
+        ticket = current;
+      } else {
+        this.signInAttempts.delete(service);
+      }
+    } else if (method === 'debridConnectStart' || method === 'debridSaveKey') {
+      const device = method === 'debridConnectStart';
+      ticket = { id: args[device ? 1 : 2] as DebridSignInId, device };
+      this.signInAttempts.set(service, ticket);
+    } else if (method === 'debridDisconnect') {
+      this.signInAttempts.delete(service);
+    }
+    if (isConfirmedRemoval(method, args)) {
+      if (this.restartPromise || this.status.kind === 'starting') {
+        return unavailable('The downloader is not ready. Confirm the removal again once it starts.', 'NOT_INITIALIZED');
+      }
+    } else if (!this.usingNative && !this.impl) {
+      await this.awaitStart();
+    }
+    if (ticket && this.signInAttempts.get(args[0] as DebridService) !== ticket) return unavailable('Sign-in was cancelled', 'CANCELLED');
+    if (this.usingNative) {
+      const wireArgs = method === 'resolveFiles' ? [...args.slice(0, 4), JSON.stringify(args[4] ?? null)] : args;
+      return this.callNativeRecovering<T>(method, wireArgs, ticket);
+    }
     if (this.impl) {
       try {
         return await (this.impl[method] as (...a: unknown[]) => Promise<T>)(...args);
@@ -556,7 +628,7 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public addTorrent(source: string, options: AddTorrentOptions = {}) {
     // The module forwards options to Rust as JSON, so they keep their snake_case keys.
     const wire = this.usingNative ? snakeizeKeys(options) : options;
-    return this.route<EngineResult<{ id: string; infoHash: string; needsChoice?: 'files_foreign'; holdReason?: 'longer'; existing?: ExistingFiles }>>('addTorrent', source, wire);
+    return this.route<EngineResult<TorrentAddResult>>('addTorrent', source, wire);
   }
   public listTorrents() {
     return this.route<
@@ -578,6 +650,16 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public recheck(id: string): Promise<EngineResult> {
     return this.route('recheck', id);
   }
+  public backupStartPauseEpoch(): number | undefined {
+    return NativeModule?.backupStartPauseEpoch();
+  }
+
+  public resumeRestoredTorrent(id: string, backupInstanceId: string, pausesBefore?: number): Promise<RestoredTorrentResumeResult> {
+    return this.route('resumeRestoredTorrent', id, backupInstanceId, pausesBefore ?? null);
+  }
+  public recheckRestoredTorrent(id: string, backupInstanceId: string): Promise<EngineResult> {
+    return this.route('recheckRestoredTorrent', id, backupInstanceId);
+  }
   public pauseAll(): Promise<EngineResult> {
     return this.route('pauseAll');
   }
@@ -588,15 +670,16 @@ export class MaglevEngineBridge implements MaglevEngineApi {
     return this.route('startQueued', rows, null);
   }
   /** Never throws: a failure only means a Start all may start a row that is waiting out its Undo. */
-  public async setLeaving(keys: readonly string[], on: boolean): Promise<void> {
+  public async setLeaving(keys: readonly string[], on: boolean, transferInstance: string): Promise<void> {
     try {
-      await this.route('setLeaving', keys, on);
+      await this.route('setLeaving', keys, on, transferInstance);
     } catch {
       // The JS side still filters the rows before the call.
     }
   }
-  public delete(id: string, deleteFiles: boolean): Promise<EngineResult> {
-    return this.route('delete', id, deleteFiles);
+  public delete(id: string, deleteFiles: boolean, transferInstance: string): Promise<EngineResult> {
+    if (!transferInstance) return Promise.resolve(unavailable('Select the transfer again to remove it.', 'INVALID_STATE'));
+    return this.route('delete', id, deleteFiles, transferInstance);
   }
   public setIncludedFiles(id: string, indices: number[]): Promise<EngineResult> {
     return this.route('setIncludedFiles', id, indices);
@@ -604,8 +687,9 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public setFilePriorities(id: string, priorities: FilePriorityEntry[]): Promise<EngineResult> {
     return this.route('setFilePriorities', id, priorities);
   }
-  public removeFiles(id: string, indices: number[]): Promise<EngineResult<{ freedBytes: number }>> {
-    return this.route('removeFiles', id, indices);
+  public removeFiles(id: string, files: readonly FileRemovalEntry[], transferInstance: string): Promise<EngineResult<{ freedBytes: number }>> {
+    if (!transferInstance) return Promise.resolve(unavailable('Choose these files again.', 'STALE_TRANSFER'));
+    return this.route('removeFiles', id, files, transferInstance);
   }
   public setHealth(id: string, tag: HealthTag | ''): Promise<EngineResult> {
     return this.route('setHealth', id, tag);
@@ -616,8 +700,9 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public fileHealth(id: string): Promise<EngineResult<{ files: FileHealthEntry[] }>> {
     return this.route('fileHealth', id);
   }
-  public resolveFiles(id: string, action: ResolveFilesAction, indices: number[], dir: string): Promise<EngineResult> {
-    return this.route('resolveFiles', id, action, indices, dir);
+  public resolveFiles(id: string, action: ResolveFilesAction, indices: number[], dir: string, selection?: FileRemovalSelection): Promise<EngineResult> {
+    if (action === 'stop' && !selection?.transferInstance) return Promise.resolve(unavailable('Choose these files again.', 'STALE_TRANSFER'));
+    return this.route('resolveFiles', id, action, indices, dir, selection);
   }
 
   public takeOverFiles(id: string, treeUri: string | null): Promise<EngineResult<TakeOverStart>> {
@@ -656,8 +741,36 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public async openLiveUpdateSettings(): Promise<void> {
     if (this.usingNative) await this.callNative('openLiveUpdateSettings');
   }
-  public async openNotificationSettings(channel: 'completed' | 'problems' = 'completed'): Promise<void> {
-    if (this.usingNative) await this.callNative('openNotificationSettings', channel);
+  // These preferences must work before engine startup and after Stop.
+  private async reminderState(result: Promise<NewsState & { ok?: boolean }>): Promise<NewsState> {
+    const state = await result;
+    if (state?.ok === false || typeof state?.enabled !== 'boolean' || typeof state.locked !== 'boolean' || typeof state.channelBlocked !== 'boolean') {
+      throw new Error("Couldn't check reminders");
+    }
+    return state;
+  }
+
+  public newsState(): Promise<NewsState> {
+    return this.reminderState(this.updateCall('newsState'));
+  }
+
+  public setNewsEnabled(enabled: boolean): Promise<NewsState> {
+    return this.reminderState(this.updateCall('setNewsEnabled', enabled));
+  }
+
+  public async noteNewsUse(kind: NewsUse): Promise<void> {
+    await this.updateCall('noteNewsUse', kind);
+  }
+
+  public async newsReady(version: string, hasNotes: boolean, knownHistory: boolean, used: NewsUse[]): Promise<void> {
+    await this.updateCall('newsReady', version, hasNotes, knownHistory, used);
+  }
+
+  public async openNotificationSettings(channel: 'completed' | 'problems' | 'news' = 'completed'): Promise<void> {
+    if (channel === 'news') {
+      const result = await this.updateCall<{ ok?: boolean } | undefined>('openNotificationSettings', channel);
+      if (result?.ok === false) throw new Error("Couldn't open reminder settings");
+    } else if (this.usingNative) await this.callNative('openNotificationSettings', channel);
   }
   public setGlobalLimits(down: number, up: number): Promise<EngineResult> {
     return this.route('setGlobalLimits', down, up);
@@ -742,6 +855,10 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public shareFile(id: string, fileIndex: number): Promise<EngineResult> {
     return this.route('shareFile', id, fileIndex);
   }
+
+  public shareFiles(id: string, files: readonly ShareTorrentFile[]): Promise<EngineResult> {
+    return this.route('shareFiles', id, files);
+  }
   public openFolder(id: string): Promise<EngineResult> {
     return this.route('openFolder', id);
   }
@@ -755,6 +872,10 @@ export class MaglevEngineBridge implements MaglevEngineApi {
     return this.route('openDownloadFolder', id);
   }
   // URL downloads. The module snake_cases option keys for Rust itself.
+  public downloadConflict(url: string, options: DownloadOptions): Promise<EngineResult<{ conflict: DownloadConflict | null; plan?: string }>> {
+    return this.route('downloadConflict', url, options);
+  }
+
   public probeUrl(url: string, options: DownloadOptions = {}, timeoutMs = 15_000): Promise<EngineResult<UrlProbe>> {
     return this.route('probeUrl', url, options, timeoutMs);
   }
@@ -774,7 +895,7 @@ export class MaglevEngineBridge implements MaglevEngineApi {
     if (!sim) return Promise.resolve(unavailable("Maglev can't read that page here.", 'NOT_FOUND') as EngineResult<{ url: string; userAgent: string }>);
     return sim.resolveFreshStreamLink(frameUrl, foundUrl, userAgent, options, timeoutMs);
   }
-  public addDownload(url: string, options: DownloadOptions = {}): Promise<EngineResult<{ id: string }>> {
+  public addDownload(url: string, options: DownloadOptions = {}): Promise<EngineResult<{ id: string; transferInstance?: string }>> {
     return this.route('addDownload', url, options);
   }
   // Video sites (prototype). They do not need the engine, so they skip `route` and its restart rule.
@@ -851,10 +972,10 @@ export class MaglevEngineBridge implements MaglevEngineApi {
     if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as EngineResult<{}>);
     return sim.videoQueueStop(id);
   }
-  public videoQueueStartAll(id: string): Promise<EngineResult<{ started: number }>> {
-    if (NativeModule) return this.callNative('videoQueueStartAll', id);
+  public videoQueueStartAll(id: string, pausesBefore?: number): Promise<VideoQueueStartAllResult> {
+    if (NativeModule) return this.callNative('videoQueueStartAll', id, pausesBefore ?? null);
     const sim = simulatorIfAllowed();
-    if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as EngineResult<{ started: number }>);
+    if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as VideoQueueStartAllResult);
     return sim.videoQueueStartAll(id);
   }
   // Sign-in for video sites. Like the other video-site calls they skip `route`; the simulator has no account to use.
@@ -924,7 +1045,13 @@ export class MaglevEngineBridge implements MaglevEngineApi {
     if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as EngineResult<{}>);
     return sim.videoWorkDismiss(id);
   }
-  public videoWorkCancel(id: string): Promise<EngineResult<{}>> {
+  public videoWorkSeen(id: string): Promise<EngineResult<{}>> {
+    if (NativeModule) return this.callNative('videoWorkSeen', id);
+    const sim = simulatorIfAllowed();
+    if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as EngineResult<{}>);
+    return sim.videoWorkSeen(id);
+  }
+  public videoWorkCancel(id: string): Promise<EngineResult<{ pending?: boolean }>> {
     if (NativeModule) return this.callNative('videoWorkCancel', id);
     const sim = simulatorIfAllowed();
     if (!sim) return Promise.resolve(unavailable("Video sites aren't available in this build.", 'VIDEO_SITES_UNAVAILABLE') as EngineResult<{}>);
@@ -990,8 +1117,8 @@ export class MaglevEngineBridge implements MaglevEngineApi {
       // The next app start applies it again.
     }
   }
-  public async videoSitesUpdate(): Promise<EngineResult<{ status: 'updated' | 'current' | 'failed'; version: string | null }>> {
-    type R = EngineResult<{ status: 'updated' | 'current' | 'failed'; version: string | null }>;
+  public async videoSitesUpdate(): Promise<EngineResult<{ status: 'updated' | 'current' | 'failed'; version: string | null; failure?: 'error' | 'timeout' | 'blocked' | null }>> {
+    type R = EngineResult<{ status: 'updated' | 'current' | 'failed'; version: string | null; failure?: 'error' | 'timeout' | 'blocked' | null }>;
     if (!NativeModule || typeof NativeModule.videoSitesUpdate !== 'function') {
       const sim = simulatorIfAllowed();
       if (sim) return sim.videoSitesUpdate();
@@ -1002,10 +1129,13 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public pauseDownload(id: string): Promise<EngineResult> {
     return this.route('pauseDownload', id);
   }
-  public resumeDownload(id: string): Promise<ResumeResult> {
+  public resumeRestoredDownload(id: string, transferInstance: string, pausesBefore?: number): Promise<DownloadResumeResult> {
+    return this.route('resumeRestoredDownload', id, transferInstance, pausesBefore ?? null);
+  }
+  public resumeDownload(id: string): Promise<DownloadResumeResult> {
     return this.route('resumeDownload', id);
   }
-  public resumeDownloadAnyway(id: string): Promise<ResumeResult> {
+  public resumeDownloadAnyway(id: string): Promise<DownloadResumeResult> {
     return this.route('resumeDownloadAnyway', id);
   }
   public resolveExistingDownload(id: string, action: ExistingAnswer): Promise<EngineResult> {
@@ -1014,8 +1144,9 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public retryDownload(id: string): Promise<ResumeResult> {
     return this.route('retryDownload', id);
   }
-  public removeDownload(id: string, deleteFiles: boolean): Promise<EngineResult> {
-    return this.route('removeDownload', id, deleteFiles);
+  public removeDownload(id: string, deleteFiles: boolean, transferInstance: string): Promise<EngineResult> {
+    if (!transferInstance) return Promise.resolve(unavailable('Select the transfer again to remove it.', 'INVALID_STATE'));
+    return this.route('removeDownload', id, deleteFiles, transferInstance);
   }
   public allowLanHost(id: string): Promise<EngineResult> {
     return this.route('allowLanHost', id);
@@ -1025,6 +1156,13 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   }
   public shareDownload(id: string): Promise<EngineResult> {
     return this.route('shareDownload', id);
+  }
+
+  public shareDownloads(files: readonly ShareDownloadFile[]): Promise<EngineResult> {
+    return this.route('shareDownloads', files);
+  }
+  public moveToPhoneStorage(id: string): Promise<EngineResult<{ folder: string; name?: string }>> {
+    return this.route('moveToPhoneStorage', id);
   }
   /** Never throws: any failure is an empty list. Unknown tags are dropped. */
   public async getActiveBlocks(): Promise<ActiveBlock[]> {
@@ -1063,7 +1201,7 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   }
   /** Never throws: a failed read says Boost is idle with nothing used. */
   public async getBoostStatus(): Promise<BoostStatus> {
-    const idle: BoostStatus = { state: 'idle', downloading: false, mobileBps: 0, usedBytes: 0, limitBytes: 0, period: 'day', mobileConnections: 0 };
+    const idle: BoostStatus = { state: 'idle', downloading: false, mobileBps: 0, usedBytes: 0, limitBytes: 0, period: 'day', mobileConnections: 0, hotTempC: null };
     try {
       const r = await this.route<Partial<BoostStatus> | EngineResult>('getBoostStatus');
       if (!r || typeof r !== 'object' || typeof (r as BoostStatus).state !== 'string') return idle;
@@ -1085,17 +1223,17 @@ export class MaglevEngineBridge implements MaglevEngineApi {
   public debridAccounts(): Promise<EngineResult<{ accounts: DebridAccount[] }>> {
     return this.route('debridAccounts');
   }
-  public debridConnectStart(service: DebridService): Promise<EngineResult<DebridConnectStart>> {
-    return this.route('debridConnectStart', service);
+  public debridConnectStart(service: DebridService, attemptId: DebridSignInId): Promise<EngineResult<DebridConnectStart>> {
+    return this.route('debridConnectStart', service, attemptId);
   }
-  public debridConnectPoll(service: DebridService): Promise<EngineResult<{ state: DebridConnectState; name?: string | null }>> {
-    return this.route('debridConnectPoll', service);
+  public debridConnectPoll(service: DebridService, attemptId: DebridSignInId): Promise<EngineResult<{ state: DebridConnectState; name?: string | null }>> {
+    return this.route('debridConnectPoll', service, attemptId);
   }
-  public debridConnectCancel(service: DebridService): Promise<EngineResult> {
-    return this.route('debridConnectCancel', service);
+  public debridConnectCancel(service: DebridService, attemptId: DebridSignInId): Promise<EngineResult> {
+    return this.route('debridConnectCancel', service, attemptId);
   }
-  public debridSaveKey(service: DebridService, key: string): Promise<EngineResult<{ name: string | null }>> {
-    return this.route('debridSaveKey', service, key);
+  public debridSaveKey(service: DebridService, key: string, attemptId: DebridSignInId): Promise<EngineResult<{ name: string | null }>> {
+    return this.route('debridSaveKey', service, key, attemptId);
   }
   public debridDisconnect(service: DebridService): Promise<EngineResult> {
     return this.route('debridDisconnect', service);
@@ -1111,8 +1249,9 @@ export class MaglevEngineBridge implements MaglevEngineApi {
     const wire = this.usingNative ? snakeizeKeys(options) : options;
     return this.route('addDebridTorrent', source, wire);
   }
-  public debridJobAction(jobId: string, action: DebridJobAction): Promise<EngineResult<{ magnet?: string }>> {
-    return this.route('debridJobAction', jobId, action);
+  public debridJobAction(jobId: string, action: DebridJobAction, childInstances?: Record<string, string> | null): Promise<EngineResult<{ magnet?: string; childrenUnconfirmed?: boolean; finishedChildren?: string[] }>> {
+    if (action === 'cancel' && !childInstances) return Promise.resolve(unavailable('Select the transfer again to remove it.', 'STALE_TRANSFER'));
+    return this.route('debridJobAction', jobId, action, childInstances ?? null);
   }
   public debridChooseFiles(jobId: string, files: 'all' | string[]): Promise<EngineResult> {
     // One JSON string, so the module takes the same argument for "all" and for a list.
@@ -1419,6 +1558,13 @@ export class MaglevEngineBridge implements MaglevEngineApi {
       this.networkSub.remove();
       this.networkSub = null;
     }
+  }
+
+  public onFilesLeft(listener: (e: FilesLeftEvent) => void): Unsubscribe {
+    this.filesLeftListeners.add(listener);
+    return () => {
+      this.filesLeftListeners.delete(listener);
+    };
   }
 
   public onStorageStatus(listener: (e: StorageStatus) => void): Unsubscribe {

@@ -362,7 +362,7 @@ Open the download and tap Change beside Link. Paste a new link, or use Find it o
 
 ### Download through a debrid service
 
-Connect TorBox, AllDebrid, Real-Debrid or Offcloud, then pick Direct or Debrid when you add a torrent. It needs a paid plan with that service. Experimental.
+Connect TorBox, AllDebrid, Real-Debrid, Offcloud or Premiumize, then pick Direct or Debrid when you add a torrent. It needs a paid plan with that service. Experimental.
 
 **Where:** Settings › Debrid services
 
@@ -370,7 +370,7 @@ Connect TorBox, AllDebrid, Real-Debrid or Offcloud, then pick Direct or Debrid w
 
 A video stream now saves as an MP4 file that plays and shares anywhere. The quality stays the same.
 
-**Where:** Browser › Find videos › Download
+**Where:** Browser › Found › Download
 
 ### Slow? Try another link
 
@@ -480,7 +480,7 @@ Stats draws a pixel city from what you downloaded. Each building is a day in a w
 
 ### Back up your settings
 
-Settings, bookmarks, feeds, schedule and your torrent and download lists in one file. Downloaded files, browsing history, chat history and API keys are not included.
+Choose what to save. Turn on Browsing history for each backup if you want it. Anyone with the file can read it. Copy downloaded files separately.
 
 **Where:** Settings › Backup and restore › Export backup
 

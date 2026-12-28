@@ -16,9 +16,10 @@ import {
 } from 'maglev-engine';
 import { getBrowserPrefs, subscribeBrowserPrefs, updateBrowserPrefs } from '../prefs/browser.ts';
 import { filterConfigOf } from './catalog.ts';
-import { guardedFetch } from '../guardedFetch.ts';
+import { catalogAllowed } from '../lists/network.ts';
+import { cappedTextFetch } from '../guardedFetch.ts';
 import { getUboLists, refreshUboCatalog, subscribeUboLists } from './catalogStore.ts';
-import { autoSwitchOn, limitedFeed, markApplied, parseLocale, withToggle, type FeedFetch, type PhoneLocale } from './uboCatalog.ts';
+import { FEED_MAX_BYTES, autoSwitchOn, limitedFeed, markApplied, parseLocale, withToggle, type FeedFetch, type PhoneLocale } from './uboCatalog.ts';
 
 export * from './catalog.ts';
 export * from './uboCatalog.ts';
@@ -162,25 +163,29 @@ export function startFilters(): () => void {
  * The catalog feed: a fetch whose redirects are judged hop by hop (no outside host may send it home), with a User-Agent, a
  * 15 s abort and a 512 KB cap. No cookies: GitHub and jsDelivr need none.
  */
-export const catalogFeed: FeedFetch = limitedFeed(((url, init) =>
-  guardedFetch(url, { headers: init?.headers, signal: init?.signal as AbortSignal | undefined, credentials: 'omit' })) as FeedFetch);
+const fetchCatalog = limitedFeed((url, init) =>
+  cappedTextFetch(url, { headers: init?.headers, signal: init?.signal, beforeRequest: init?.beforeRequest, credentials: 'omit' }, FEED_MAX_BYTES));
+export { fetchCatalog as catalogFeed };
 
 /**
  * Update now. The catalog of lists refreshes after the lists, and only when the update was allowed to start (a failure
  * there leaves the copy in use and never fails the update). Resolves with the result native reports, or the failure.
  */
-export async function updateFiltersNow(opts: { background?: boolean } = {}): Promise<FilterResult<{ result: FilterUpdateResult }>> {
+export async function updateFiltersNow(opts: {
+  background?: boolean;
+  signal?: AbortSignal;
+} = {}): Promise<FilterResult<{ result: FilterUpdateResult }>> {
+  const request: FeedFetch = (url, init) => fetchCatalog(url, {
+    ...init,
+    signal: opts.signal,
+    // Only a native run that got past its own guards can start catalog traffic.
+    allowed: async () => res.ok && res.result.kind !== 'stopped' && catalogAllowed(!opts.background),
+  });
+  const catalogFeed = Object.assign(request, { signal: opts.signal });
   // The update asks native first: native holds the Wi-Fi-only and VPN-only rules, and when one forbids the request
   // (BLOCKED) the catalog request must not go out either.
   const res = await filtersUpdateNow(opts.background === true);
   if (!res.ok && (res.code === 'BLOCKED' || res.code === 'WAITS_FOR_BROWSER')) return res;
   await refreshUboCatalog(catalogFeed).catch(() => false);
   return res;
-}
-
-/** The newest "Updated" time of the lists that are on, or null when none is known. */
-export function newestUpdate(s: FilterStatus | null): number | null {
-  if (!s) return null;
-  const times = s.lists.filter((l) => l.on && l.updatedAt != null).map((l) => l.updatedAt as number);
-  return times.length ? Math.max(...times) : null;
 }

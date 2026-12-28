@@ -10,13 +10,13 @@ import java.net.URLEncoder
 /**
  * Reads the photos of a post on a site where yt-dlp finds no video: X, Bluesky, Tumblr and Flickr. Each site has its own rule for full-size photos, from the site's own public data and never with an account,
  * a key or cookies; the page's preview picture (`og:image`) is used only where the site offers nothing better, and only
- * after yt-dlp said the post has no video, so a video's cover is never taken for a photo. Reddit (its public JSON
- * now needs an account), Imgur (its data needs a client id), Threads (a login wall) and Facebook and VK (sign-in) are
+ * after yt-dlp said the post has no video, so a video's cover is never taken for a photo. Reddit uses only gallery metadata embedded in the public post page.
+ * Imgur (its data needs a client id), Threads (a login wall) and Facebook and VK (sign-in) are
  * left out on purpose.
  *
  * The answer has the shape the read's `trim` gives (`title`, `extractor_key`, empty `formats`, `images` by place,
- * `video_items` for the videos among them), so the screens and the queue treat it like an Instagram post. Pinterest is
- * not here: yt-dlp already gives a photo pin's sizes, kept by `VideoSites.imagesOf`.
+ * `video_items` for the videos among them), so the screens and the queue treat it like an Instagram post. A Pinterest
+ * pin is read by yt-dlp, which gives only the cover of a pin with several pictures: [pinPictures] looks the rest up.
  */
 object PhotoReader {
     private const val TIMEOUT_MS = 15_000
@@ -27,12 +27,13 @@ object PhotoReader {
     private const val UA = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
 
     /** The sites this reads, by the name `videoHosts.json` gives them. */
-    private val SITES = setOf("X", "Bluesky", "Tumblr", "Flickr")
+    private val SITES = setOf("X", "Bluesky", "Tumblr", "Flickr", "Reddit")
 
     /** The site name for [url] when this reads it, else null. */
     fun siteOf(url: String): String? {
         val h = VideoHosts.hostOf(url) ?: return null
         val name = when {
+            (h == "reddit.com" || h.endsWith(".reddit.com")) && redditPost(url) != null -> "Reddit"
             h == "x.com" || h.endsWith(".x.com") || h == "twitter.com" || h.endsWith(".twitter.com") -> "X"
             h == "bsky.app" || h.endsWith(".bsky.app") -> "Bluesky"
             h == "tumblr.com" || h.endsWith(".tumblr.com") -> "Tumblr"
@@ -54,6 +55,16 @@ object PhotoReader {
         // The clock starts when the photo lookup does ([begin]), not when the read was made: yt-dlp may have run first.
         @Volatile private var deadline = Long.MAX_VALUE
         @Volatile private var stopped = false
+
+        /**
+         * The site answered, but with a refusal or a check page instead of the post. Without this a refused lookup looks
+         * like a post with no photos, and the person is told something untrue.
+         */
+        @Volatile var refused = false
+            internal set
+        /** The refusal was "too many requests": the same post can be read later. */
+        @Volatile var limited = false
+            internal set
         private val active = java.util.concurrent.ConcurrentHashMap.newKeySet<HttpURLConnection>()
 
         fun stop() {
@@ -61,9 +72,17 @@ object PhotoReader {
             for (c in active) try { c.disconnect() } catch (_: Throwable) { }
         }
 
-        internal fun begin() {
-            deadline = System.nanoTime() + limitMs * 1_000_000
+        internal fun begin(ms: Long = limitMs) {
+            refused = false
+            limited = false
+            deadline = System.nanoTime() + ms * 1_000_000
         }
+
+        /**
+         * The longest one wait of a request may take. A request waits twice, for the connection and for the answer, so each
+         * gets half of what is left, and a short limit holds for a site that stalls at both. (Looking the name up has no limit.)
+         */
+        internal fun wait(): Int = ((deadline - System.nanoTime()) / 2_000_000).coerceIn(1L, TIMEOUT_MS.toLong()).toInt()
 
         internal fun over(): Boolean = stopped || System.nanoTime() > deadline
 
@@ -86,6 +105,7 @@ object PhotoReader {
         current.set(stop)
         stop.begin()
         when (siteOf(url)) {
+            "Reddit" -> get("https://www.reddit.com" + VideoHosts.pathOf(url), redditOnly = true)?.let { redditGallery(url, it) }
             "X" -> x(url)
             "Bluesky" -> bluesky(url)
             "Tumblr" -> tumblr(url)
@@ -101,7 +121,7 @@ object PhotoReader {
     // region answer
 
     /** One item of a post: a photo with its sizes, or a video with its picture and length. */
-    internal class Item(val photo: List<Size>?, val videoThumb: String? = null, val videoSec: Double? = null)
+    internal class Item(val photo: List<Size>?, val videoThumb: String? = null, val videoSec: Double? = null, val mediaId: String? = null, val preview: String? = null)
 
     internal class Size(val url: String, val w: Int, val h: Int)
 
@@ -122,9 +142,14 @@ object PhotoReader {
                     if (s.h > 0) c.put("height", s.h)
                     cands.put(c)
                 }
-                images.put(JSONObject().put("position", position).put("candidates", cands))
+                val image = JSONObject().put("position", position).put("candidates", cands).put("media_id", item.mediaId)
+                ok.singleOrNull()?.let { original ->
+                    VideoSiteInfo.providerPreview(site, original.url, item.preview, item.mediaId)?.let { image.put("preview", it) }
+                }
+                images.put(image)
             } else {
                 val v = JSONObject().put("position", position)
+                item.mediaId?.let { v.put("media_id", it) }
                 item.videoThumb?.takeIf { it.startsWith("https://", ignoreCase = true) }?.let { v.put("thumbnail", it) }
                 item.videoSec?.takeIf { it > 0 }?.let { v.put("duration", it) }
                 videos.put(v)
@@ -137,8 +162,7 @@ object PhotoReader {
             .put("webpage_url", page)
             .put("formats", JSONArray())
             .put("images", images)
-        val first = images.getJSONObject(0).getJSONArray("candidates")
-        out.put("thumbnail", first.getJSONObject(0).getString("url"))
+        images.getJSONObject(0).optString("preview", "").takeIf { it.isNotEmpty() }?.let { out.put("thumbnail", it) }
         if (videos.length() > 0) out.put("video_items", videos)
         return out
     }
@@ -189,7 +213,7 @@ object PhotoReader {
         }
     }
 
-    private fun get(url: String, ua: String = UA): String? {
+    private fun get(url: String, ua: String = UA, redditOnly: Boolean = false, headers: Map<String, String> = emptyMap()): String? {
         var next = url
         // Redirects are followed by hand so every hop is judged like the first: a site's own redirect (a Tumblr blog
         // on its own domain) may lead anywhere public, never to the local network or this phone, and only over https.
@@ -198,27 +222,49 @@ object PhotoReader {
             val stop = current.get()
             if (stop?.over() == true) return null
             val u = publicHttps(next) ?: return null
+            if (redditOnly && u.host !in setOf("www.reddit.com", "reddit.com")) return null
             val conn = u.openConnection() as HttpURLConnection
             stop?.track(conn)
             try {
                 conn.instanceFollowRedirects = false
-                conn.connectTimeout = TIMEOUT_MS
-                conn.readTimeout = TIMEOUT_MS
+                conn.connectTimeout = stop?.wait() ?: TIMEOUT_MS
+                conn.readTimeout = stop?.wait() ?: TIMEOUT_MS
                 conn.setRequestProperty("User-Agent", ua)
                 conn.setRequestProperty("Accept-Language", "en")
+                for ((name, value) in headers) conn.setRequestProperty(name, value)
                 val code = conn.responseCode
                 if (code in 300..399) {
                     next = URL(u, conn.getHeaderField("Location") ?: return null).toString()
                     continue
                 }
+                if (code in REFUSALS) stop?.refused = true
+                if (code == 429) stop?.limited = true
                 if (code != 200) return null
-                return body(conn, stop)
+                val text = body(conn, stop)
+                if (text != null && isCheckPage(text)) {
+                    stop?.refused = true
+                    return null
+                }
+                return text
             } finally {
                 stop?.untrack(conn)
                 conn.disconnect()
             }
         }
         return null
+    }
+
+    /** Answers that mean "not for you": sign in, forbidden, too many requests. */
+    private val REFUSALS = setOf(401, 403, 429)
+
+    /**
+     * A page that wants to see a browser before it shows the post. Maglev never answers one: it only says so, and offers
+     * its browser. Reddit sends its page with a plain 200, so the status alone doesn't tell.
+     */
+    internal fun isCheckPage(html: String): Boolean {
+        val title = Regex("<title[^>]*>([^<]*)</title>", RegexOption.IGNORE_CASE).find(html)?.groupValues?.get(1)?.trim()?.lowercase() ?: ""
+        if (title.startsWith("checking your browser") || title.contains("wait for verification")) return true
+        return html.contains("namedItem(\"solution\")") && html.contains("requestSubmit(")
     }
 
     /** The answer of [conn] as UTF-8 text, or null past [MAX_BYTES] or a Stop. */
@@ -250,6 +296,126 @@ object PhotoReader {
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    // endregion
+
+    private fun redditPost(url: String): String? =
+        Regex("^/(?:gallery|r/[^/]+/comments)/([A-Za-z0-9]+)(?:/|$)").find(VideoHosts.pathOf(url))?.groupValues?.get(1)
+
+    /** Read only explicit gallery records in the page. Never infer a gallery from covers or related posts. */
+    internal fun redditGallery(page: String, html: String): JSONObject? {
+        val id = redditPost(page) ?: return null
+        val scripts = Regex("""<script\b[^>]*\btype=["']application/json["'][^>]*>""", RegexOption.IGNORE_CASE)
+        for (script in scripts.findAll(html)) {
+            val start = script.range.last + 1
+            val end = html.indexOf("</script>", start, ignoreCase = true)
+            if (end < 0) break
+            val root = try { JSONObject(html.substring(start, end)) } catch (_: Exception) { continue }
+            val post = root.optJSONObject("data")?.optJSONArray("children")?.optJSONObject(0)?.optJSONObject("data") ?: root
+            if (post.optString("id") != id || post.optBoolean("over_18") || post.optBoolean("quarantine")) continue
+            val order = post.optJSONObject("gallery_data")?.optJSONArray("items") ?: continue
+            val media = post.optJSONObject("media_metadata") ?: continue
+            if (order.length() !in 1..MAX_PHOTOS) return null
+            val seen = HashSet<String>()
+            val items = ArrayList<Item>()
+            for (i in 0 until order.length()) {
+                val key = order.optJSONObject(i)?.optString("media_id") ?: return null
+                if (key.isBlank() || !seen.add(key)) return null
+                val image = media.optJSONObject(key) ?: return null
+                if (image.optString("e") != "Image" || image.optString("status", "valid") != "valid") return null
+                val original = redditSize(image.optJSONObject("s")) ?: return null
+                val sizes = ArrayList<Size>()
+                val previews = image.optJSONArray("p")
+                if (previews != null) for (j in 0 until previews.length()) {
+                    val size = redditSize(previews.optJSONObject(j)) ?: continue
+                    if (size.w < original.w && size.h < original.h) sizes += size
+                }
+                items += Item(sizes + original, mediaId = "Reddit:$key")
+            }
+            return answer("Reddit", post.optString("title", ""), page, items)
+        }
+        return null
+    }
+
+    private fun redditSize(data: JSONObject?): Size? {
+        val link = data?.optString("u")?.replace("&amp;", "&") ?: return null
+        if (!Regex("""https://(?:i|preview)\.redd\.it/[^\\\s]+""").matches(link)) return null
+        return Size(link, data.optInt("x"), data.optInt("y")).takeIf { it.w > 0 && it.h > 0 }
+    }
+
+    // region Pinterest
+
+    /**
+     * The pictures of pin [id] when it holds more than one (a carousel or an idea pin), else null: yt-dlp gives only the
+     * cover of such a pin. The same public answer yt-dlp reads, asked without an account. In the shape of a read's `images`.
+     */
+    fun pinPictures(id: String, stop: Stop): JSONArray? = try {
+        current.set(stop)
+        stop.begin(PIN_PICTURES_MS)
+        val ask = JSONObject().put("options", JSONObject().put("field_set_key", "unauth_react_main_pin").put("id", id))
+        get(
+            "https://www.pinterest.com/resource/PinResource/get/?data=${enc(ask.toString())}",
+            headers = mapOf("X-Pinterest-PWS-Handler" to "www/[username].js"),
+        )?.let { body -> JSONObject(body).optJSONObject("resource_response")?.optJSONObject("data")?.let { pinImages(it) } }
+    } catch (t: Throwable) {
+        null
+    } finally {
+        current.remove()
+    }
+
+    /** Every picture of [pin] in its order, or null with fewer than two. A pin with a video is left to yt-dlp, which reads the video. */
+    internal fun pinImages(pin: JSONObject): JSONArray? {
+        val pinId = pin.optString("id")
+        val items = ArrayList<Item>()
+        val seen = HashSet<String>()
+        fun add(images: JSONObject?) {
+            val sizes = pinSizes(images)
+            val largest = sizes.lastOrNull() ?: return
+            // The file name is the picture's own fingerprint, so it stays the same when the pin's order changes.
+            val key = largest.url.substringBefore('?').substringAfterLast('/').substringBeforeLast('.')
+            if (seen.add(key)) items += Item(sizes, mediaId = "Pinterest:$pinId/$key")
+        }
+        val pages = pin.optJSONObject("story_pin_data")?.optJSONArray("pages")
+        val slots = pin.optJSONObject("carousel_data")?.optJSONArray("carousel_slots")
+        if (pages != null) {
+            for (i in 0 until pages.length()) {
+                val blocks = pages.optJSONObject(i)?.optJSONArray("blocks") ?: continue
+                for (b in 0 until blocks.length()) {
+                    val block = blocks.optJSONObject(b) ?: continue
+                    if (block.optJSONObject("video") != null) return null
+                    if (block.optString("type") == "story_pin_image_block") add(block.optJSONObject("image")?.optJSONObject("images"))
+                }
+            }
+        } else if (slots != null) {
+            for (i in 0 until slots.length()) {
+                val slot = slots.optJSONObject(i) ?: continue
+                if (slot.optJSONObject("videos") != null) return null
+                add(slot.optJSONObject("images"))
+            }
+        }
+        if (items.size < 2) return null
+        return answer("Pinterest", "", "https://www.pinterest.com/pin/$pinId/", items)?.optJSONArray("images")
+    }
+
+    /** The pin is already read: its other pictures are worth a few seconds more, then the cover is what there is. */
+    private const val PIN_PICTURES_MS = 6_000L
+
+    private val PIN_IMAGE = Regex("^https://i\\.pinimg\\.com/[^\\\\\\s]+$")
+
+    /**
+     * The picture as it was uploaded, or the largest size listed (a carousel may list no original), after the sizes smaller
+     * than it. A size with the same numbers as the original is left out: a pin gives those to its middle sizes too, and
+     * the picker could take one for the original.
+     */
+    private fun pinSizes(images: JSONObject?): List<Size> {
+        if (images == null) return emptyList()
+        val all = images.keys().asSequence().mapNotNull { images.optJSONObject(it) }
+            .map { Size(it.optString("url"), it.optInt("width"), it.optInt("height")) }
+            .filter { PIN_IMAGE.matches(it.url) }.distinctBy { it.url }.toList()
+        val area = { s: Size -> s.w.toLong() * s.h }
+        val whole = all.firstOrNull { it.url.startsWith("https://i.pinimg.com/originals/") } ?: all.maxByOrNull(area) ?: return emptyList()
+        return all.filter { it !== whole && it.w in 1 until whole.w && it.h in 1 until whole.h }.sortedBy(area) + whole
+    }
 
     // endregion
 
@@ -304,7 +470,28 @@ object PhotoReader {
     private fun x(url: String): JSONObject? {
         val id = Regex("/status(?:es)?/(\\d{5,25})").find(VideoHosts.pathOf(url))?.groupValues?.get(1) ?: return null
         val body = get("https://cdn.syndication.twimg.com/tweet-result?id=$id&token=${xToken(id)}&lang=en") ?: return null
-        val t = JSONObject(body)
+        return xPost(url, JSONObject(body))
+    }
+
+    // X syndication can omit id_str. The video CDN embeds the media id in
+    // the variant path. A tweet id or a thumbnail is not proof of identity.
+    private val X_VARIANT = Regex("""^https://video\.twimg\.com/(?:ext_tw|amplify)_video/([1-9][0-9]*)/""")
+    private val X_ID = Regex("""[1-9][0-9]*""")
+    private val X_KEY = Regex("""[0-9]+_([1-9][0-9]*)""")
+
+    private fun xMediaId(media: JSONObject): String? {
+        val ids = mutableSetOf<String>()
+        media.optString("id_str", "").takeIf { X_ID.matches(it) }?.let { ids.add(it) }
+        X_KEY.matchEntire(media.optString("media_key", ""))?.let { ids.add(it.groupValues[1]) }
+        val variants = media.optJSONObject("video_info")?.optJSONArray("variants")
+        if (variants != null) for (i in 0 until variants.length()) {
+            val url = variants.optJSONObject(i)?.optString("url", "") ?: continue
+            X_VARIANT.find(url)?.let { ids.add(it.groupValues[1]) }
+        }
+        return ids.singleOrNull()
+    }
+
+    internal fun xPost(url: String, t: JSONObject): JSONObject? {
         val media = t.optJSONArray("mediaDetails") ?: return null
         val items = ArrayList<Item>()
         for (i in 0 until media.length()) {
@@ -318,7 +505,7 @@ object PhotoReader {
                     val base = link.substringBeforeLast('.')
                     items += Item(listOf(Size("$base?format=$ext&name=orig", info?.optInt("width", 0) ?: 0, info?.optInt("height", 0) ?: 0)))
                 }
-                else -> items += Item(null, link, m.optJSONObject("video_info")?.optDouble("duration_millis", 0.0)?.let { it / 1000.0 })
+                else -> items += Item(null, link, m.optJSONObject("video_info")?.optDouble("duration_millis", 0.0)?.let { it / 1000.0 }, xMediaId(m))
             }
         }
         val user = t.optJSONObject("user")?.optString("screen_name", "") ?: ""
@@ -349,25 +536,37 @@ object PhotoReader {
         // `fullsize` is a re-encoded copy; the file as uploaded is the blob on the author's own server (PDS).
         // The directory is optional: when it can't be reached the post still has its copies.
         val pds = try { pdsOf(did) } catch (_: Exception) { null }
-        val blobs = blobsOf(post.optJSONObject("record")?.optJSONObject("embed"))
+        val items = blueskyItems(did, images, post.optJSONObject("record")?.optJSONObject("embed"), pds, ::reachable)
+        val handle = post.optJSONObject("author")?.optString("handle", "") ?: ""
+        val text = post.optJSONObject("record")?.optString("text", "")
+        return answer("Bluesky", titleOf(text, if (handle.isNotEmpty()) "Post by @$handle" else "Post on Bluesky"), url, items)
+    }
+
+    /** Resolve each image independently, keeping its place in the post. */
+    internal fun blueskyItems(
+        did: String, images: JSONArray, record: JSONObject?, pds: String?, reachable: (String) -> Boolean,
+    ): List<Item> {
+        // Rendered images can be in a different order from the record. Only
+        // the full-size URL can identify which upload belongs to this slot.
+        val blobs = blobsOf(record).associateBy { (cid, _) -> "https://cdn.bsky.app/img/feed_fullsize/plain/$did/$cid" }
         val items = ArrayList<Item>()
         for (i in 0 until images.length()) {
-            val img = images.optJSONObject(i) ?: continue
+            val img = images.optJSONObject(i) ?: JSONObject()
             val ratio = img.optJSONObject("aspectRatio")
             val w = ratio?.optInt("width", 0) ?: 0
             val h = ratio?.optInt("height", 0) ?: 0
-            val blob = blobs.getOrNull(i)
+            val blob = blobs[img.optString("fullsize").removeSuffix("@jpeg")]
             // The file type travels in the fragment (never sent to the server) so the saved name matches the bytes. The original is
             // offered only when its server answers now, so a server that is down or refuses leaves the copy, which then works.
             val original = if (pds != null && blob != null) "$pds/xrpc/com.atproto.sync.getBlob?did=${enc(did)}&cid=${enc(blob.first)}#format=${blob.second}" else null
             val usable = original?.takeIf { reachable(it.substringBefore('#')) }
-            // A reachable original is the only choice: left beside the copy, the builders' "a jpg wins a tie" rule would pick the
-            // re-encoded jpg over a png or webp original of the same size.
-            items += Item(listOf(Size(usable ?: img.optString("fullsize"), w, h)))
+            val mediaId = blob?.let { (cid, _) -> "Bluesky:$did/$cid" }
+            val preview = mediaId?.let {
+                VideoSiteInfo.providerPreview("Bluesky", img.optString("fullsize"), img.optString("thumb"), it)
+            }
+            items += Item(listOf(Size(usable ?: img.optString("fullsize"), w, h)), mediaId = mediaId, preview = preview)
         }
-        val handle = post.optJSONObject("author")?.optString("handle", "") ?: ""
-        val text = post.optJSONObject("record")?.optString("text", "")
-        return answer("Bluesky", titleOf(text, if (handle.isNotEmpty()) "Post by @$handle" else "Post on Bluesky"), url, items)
+        return items
     }
 
     /** The author's server (`AtprotoPersonalDataServer` in the DID document), https only, or null. */
@@ -388,14 +587,15 @@ object PhotoReader {
         return null
     }
 
-    /** The blob ids and file types of the post's own images, in order (`record.embed.images[].image`). */
+    /** The blob ids and file types of the post's own images (`record.embed.images[].image`). */
     private fun blobsOf(embed: JSONObject?): List<Pair<String, String>> {
         var e = embed ?: return emptyList()
         if (e.optString("\$type").startsWith("app.bsky.embed.recordWithMedia")) e = e.optJSONObject("media") ?: return emptyList()
         val arr = e.optJSONArray("images") ?: return emptyList()
         return (0 until arr.length()).mapNotNull {
             val image = arr.optJSONObject(it)?.optJSONObject("image") ?: return@mapNotNull null
-            val cid = image.optJSONObject("ref")?.optString("\$link")?.takeIf { l -> Regex("^\\w+$").matches(l) } ?: return@mapNotNull null
+            val cid = image.optJSONObject("ref")?.opt("\$link") as? String ?: return@mapNotNull null
+            if (!Regex("^\\w+$").matches(cid)) return@mapNotNull null
             // The blob's own type (`image/png`), so a png or webp original isn't saved under a jpg name.
             val ext = when (image.optString("mimeType").substringAfter('/').lowercase()) { "png" -> "png"; "webp" -> "webp"; else -> "jpg" }
             cid to ext

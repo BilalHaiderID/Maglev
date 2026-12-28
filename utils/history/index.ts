@@ -5,6 +5,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import { setHistoryWipeOnClose } from 'maglev-engine';
+import { tabStore } from '../browser/tabStore';
 import { getBrowserPrefs, subscribeBrowserPrefs } from '../prefs/browser';
 import { openHistoryDb } from './db';
 import { createHistoryStore, type GroupRow, type HistoryEntry, type HistoryRange, type HistoryStore, type RecordResult, type TabRow } from './store';
@@ -73,6 +74,10 @@ export async function recordVisit(input: { url: string; title: string }, now?: n
   }
 }
 
+export async function hasBrowserHistory(): Promise<boolean> {
+  return (await ensure()).hasVisits();
+}
+
 export async function listHistory(opts: { query?: string; limit?: number; before?: number | HistoryEntry } = {}): Promise<HistoryEntry[]> {
   return (await ensure()).list(opts);
 }
@@ -86,10 +91,12 @@ export async function suggestHistory(text: string, limit = 6): Promise<HistoryEn
 }
 
 export async function removePages(urls: string[]): Promise<HistoryEntry[]> {
+  tabStore.clearRecent();
   return (await ensure()).removePages(urls);
 }
 
 export async function removeHost(host: string): Promise<HistoryEntry[]> {
+  tabStore.clearRecent();
   return (await ensure()).removeHost(host);
 }
 
@@ -98,6 +105,7 @@ export async function restorePages(rows: HistoryEntry[]): Promise<void> {
 }
 
 export async function clearHistoryRange(range: HistoryRange, now?: number): Promise<number> {
+  tabStore.clearRecent();
   return (await ensure(now)).clearRange(range, now);
 }
 

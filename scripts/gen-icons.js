@@ -29,6 +29,7 @@ const MAP = {
   github: 'github',
   // actions
   plus: 'plus',
+  'plus-box': 'plus-box',
   minus: 'minus',
   'arrow-up': 'arrow-up',
   'arrow-down': 'arrow-down',
@@ -116,6 +117,9 @@ const MAP = {
   // edit the name a subtitle search uses
   pencil: 'pencil',
   undo: 'undo',
+  eye: 'eye',
+  'eye-off': 'eye-off',
+  smartphone: 'smartphone',
   // download page density
   'card-text': 'card-text',
   'grid-3x2': 'grid-3x2',

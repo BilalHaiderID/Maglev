@@ -22,6 +22,7 @@ async function main() {
   const none = {};
 
   const rows = [
+    ['MEMBER_ACCESS_DENIED', none, { message: "Couldn't open that file.", primary: 'retry' }],
     ['DISK_FULL', none, { message: 'Storage full.', primary: 'freeSpace', secondary: 'move' }],
     ['PERMISSION', none, { message: "Maglev can't write to this folder.", primary: 'pickFolder' }],
     ['FILES_MISSING', none, { message: 'Some files are missing.', primary: 'filesMissing' }],
@@ -56,6 +57,7 @@ async function main() {
     ['DEBRID_NETWORK_REFUSED', { message: "TorBox doesn't allow this network", primary: 'retry', secondary: 'maglev' }],
     ['DEBRID_GONE', { message: 'This torrent is no longer on TorBox', primary: 'resend', secondary: 'maglev' }],
     ['DEBRID_OTHER_ACCOUNT', { message: 'This was sent with another TorBox account', primary: 'resend', secondary: 'remove' }],
+    ['DEBRID_ACCOUNT_UNKNOWN', { message: "Maglev can't tell which TorBox account this was sent with", primary: 'resend', secondary: 'remove' }],
     ['DEBRID_UNKNOWN', { message: 'TorBox had a problem', primary: 'retry', secondary: 'maglev' }],
   ];
   for (const [code, expected] of debrid) {

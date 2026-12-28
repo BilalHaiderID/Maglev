@@ -26,8 +26,36 @@ async function main() {
   check('cancelled pick', (await F.pickFolderForThisDownload(async () => ({ cancelled: true }))).kind === 'cancelled');
   const direct = await F.pickFolderForThisDownload(async () => ({ ok: true, uri: 'content://x', displayName: 'Movies', mode: 'direct', path: '/storage/emulated/0/Movies' }));
   check('direct folder gives its path and name', direct.kind === 'ok' && direct.path === '/storage/emulated/0/Movies' && direct.label === 'Movies');
+  const picked = {ok:true, uri:'content://com.android.externalstorage.documents/tree/ABCD-1234%3AMovies', displayName:'Movies', mode:'staging', path:null, permissionPersisted:true, stagingPath:'/private/Staging/.picked/abc'};
+  const card = await F.pickFolderForThisDownload(async () => picked);
+  check('Android 14 card outside Download keeps its own staging path and label', card.kind === 'staging' && card.path === picked.stagingPath && card.label === 'Movies');
+  check('lost grant cannot use a staging path', (await F.pickFolderForThisDownload(async () => ({...picked, permissionPersisted:false}))).kind === 'unsupported');
+  const settingsPage = read('app/settings/storage.tsx');
+  const moduleSource = read('modules/maglev-engine/android/src/main/java/com/maglev/engine/MaglevEngineModule.kt');
+  const pickResult = moduleSource.slice(moduleSource.indexOf('private fun handlePickResult'));
+  const save = pickResult.indexOf('StorageManager.saveCustomFolder');
+  const refusal = pickResult.slice(0, save);
+  check('Settings refuses a temporary tree before saving or releasing retries', save > 0 &&
+    /saves && !direct && !persisted/.test(refusal) && /"permissionPersisted" to false/.test(refusal) &&
+    /return@launch/.test(refusal));
+  check('Settings explains lost access before updating the default', settingsPage.indexOf('defaultFolderAccessFailed(res)') >= 0 &&
+    settingsPage.indexOf('defaultFolderAccessFailed(res)') < settingsPage.indexOf('updateSettings({ downloadFolder:') &&
+    settingsPage.includes('notices.inline.folderNotDirect'));
+  check('only a durable staging pick can replace the default', typeof F.defaultFolderAccessFailed === 'function' &&
+    F.defaultFolderAccessFailed({ cancelled: true, permissionPersisted: false }) &&
+    F.defaultFolderAccessFailed({ ...picked, permissionPersisted: false }) &&
+    F.defaultFolderAccessFailed({ ...picked, permissionPersisted: undefined }) &&
+    !F.defaultFolderAccessFailed({ cancelled: true }) && !F.defaultFolderAccessFailed(picked) &&
+    !F.defaultFolderAccessFailed({ ...picked, mode: 'direct', permissionPersisted: false }));
+  const choices = await import('../utils/saveChoice.ts');
+  const choice = { kind: 'folder', path: card.path, stagedLabel: card.label };
+  const preview = choices.saveCardPreview({ choice, rootDisplay: 'Download/Maglev' });
+  check('the card explains staging without showing a private path',
+    preview.destination === 'Movies' && /space on your phone/.test(preview.note));
+  check('a one-off staged folder reaches the add with sorting off',
+    choices.saveTarget(choice, null).folder === picked.stagingPath && !choices.saveTarget(choice, null).sort);
   const staged = await F.pickFolderForThisDownload(async () => ({ ok: true, uri: 'content://x', displayName: 'SD card', mode: 'staging', path: null }));
-  check('a folder with no direct path is unsupported, not silently the default', staged.kind === 'unsupported');
+  check('a folder with neither path is unsupported, not silently the default', staged.kind === 'unsupported');
   void fail;
 
   const addDownload = read('app/add-download.tsx');
@@ -64,6 +92,62 @@ async function main() {
   // 3. Advanced network page
   console.log('Network: Advanced page');
   const network = read('app/settings/network.tsx');
+  // Exercise the import against real temporary directories, including cache eviction.
+  {
+    const { storeBlocklist, migrateBlocklist, blocklistName } = await import('../utils/ipBlocklist.ts');
+    const { pathToFileURL, fileURLToPath } = require('node:url');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'peer-list-'));
+    const cache = path.join(dir, 'cache');
+    const source = path.join(cache, 'DocumentPicker', 'uuid.p2p');
+    const docs = path.join(dir, 'files');
+    const storage = {
+      documentDirectory: pathToFileURL(docs).href + '/',
+      cacheDirectory: pathToFileURL(cache).href + '/',
+      makeDirectoryAsync: uri => fs.promises.mkdir(fileURLToPath(uri), { recursive: true }),
+      copyAsync: ({ from, to }) => fs.promises.copyFile(fileURLToPath(from), fileURLToPath(to)),
+      getInfoAsync: async uri => ({ exists: true, size: fs.statSync(fileURLToPath(uri)).size }),
+      deleteAsync: uri => fs.promises.rm(fileURLToPath(uri), { force: true }),
+    };
+    try {
+      fs.mkdirSync(path.dirname(source), { recursive: true });
+      fs.writeFileSync(source, 'first rule');
+      const { settingsStore } = await import('../modules/maglev-engine/src/MaglevSettingsStore.ts');
+      settingsStore.updateSettings({ network: { ipFilterEnabled: false, ipFilterPath: source } });
+      let current;
+      const publish = p => {
+        const previous = settingsStore.installBlocklist(p);
+        current = p;
+        return previous;
+      };
+      await migrateBlocklist(storage, source, p => settingsStore.installBlocklist(p, source));
+      current = settingsStore.getSettings().network.ipFilterPath;
+      check('migration preserves the enabled switch', !settingsStore.getSettings().network.ipFilterEnabled);
+      const first = current;
+      fs.rmSync(cache, { recursive: true });
+      check('an existing picker file survives cache eviction', fs.readFileSync(first, 'utf8') === 'first rule');
+      const second = path.join(dir, 'replacement');
+      const uri = pathToFileURL(second).href;
+      fs.writeFileSync(second, 'next rule');
+      await storeBlocklist(storage, uri, 'A # 100%.dat', publish);
+      check('replacement keeps the label and changes the restart path', blocklistName(current) === 'A # 100%.dat' &&
+        !fs.existsSync(first) && fs.readFileSync(current, 'utf8') === 'next rule');
+      check('malformed escapes in a legacy name are safe', blocklistName('/cache/old%xy') === 'old%xy');
+      const saved = current;
+      await storeBlocklist(storage, uri, '../late', p => settingsStore.installBlocklist(p, source));
+      const kv = settingsStore.kv;
+      try {
+        settingsStore.kv = { setItemSync() { throw new Error('disk full'); } };
+        await require('node:assert/strict').rejects(storeBlocklist(storage, uri, 'unsaved', publish));
+        check('a failed settings save keeps the active path', settingsStore.getSettings().network.ipFilterPath === saved);
+      } finally { settingsStore.kv = kv; }
+      fs.writeFileSync(second, '');
+      await require('node:assert/strict').rejects(storeBlocklist(storage, uri, 'empty', publish));
+      check('superseded or empty imports keep only the previous selection', current === saved &&
+        fs.existsSync(saved) && fs.readdirSync(path.dirname(saved)).length === 1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
   const advanced = read('app/settings/network-advanced.tsx');
   check('Network keeps Wi-Fi only, mobile data, VPN', ['Wi-Fi only', 'Share on mobile data', 'Only download over a VPN'].every((t) => network.includes(`title="${t}"`)));
   for (const t of ['Incoming port', 'UPnP', 'DHT', 'Local peer discovery', 'SOCKS5 proxy', 'Block bad addresses']) {

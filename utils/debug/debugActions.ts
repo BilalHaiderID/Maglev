@@ -230,7 +230,7 @@ const addLinks: Handler = async (args, deps) => {
   return ok({ state: 'added', links: ticked });
 };
 
-const START_BUTTON = /^Start download/;
+const START_BUTTON = /^Start$/;
 const ADD_ANYWAY = /^Add anyway/i;
 const ADD_TORRENT_ROUTE = '/add-torrent';
 
@@ -370,11 +370,13 @@ const transfer: Handler = async (args, deps) => {
   if (op === 'pause') done = await (link ? e.pauseDownload(id) : e.pauseTorrent(id));
   else if (op === 'resume') done = await (link ? e.resumeDownload(id) : e.resumeTorrent(id));
   else if (op === 'retry') done = await (link ? e.retryDownload(id) : e.resumeTorrent(id));
-  else if (op === 'remove') done = await (link ? e.removeDownload(id, true) : e.deleteTorrent(id, true));
   else {
-    // The row's own Remove: out of the list at once, files kept, Undo offered, the delete runs when the window ends.
-    e.removeTransfers(link ? [] : [id], link ? [id] : []);
-    done = true;
+    const transferInstance = str(args.transferInstance);
+    if (!transferInstance) return fail('bad_args', 'removal needs the transferInstance selected with the id');
+    const target = { kind: link ? 'download' as const : 'torrent' as const, id, name: id, transferInstance };
+    done = op === 'remove'
+      ? await e.removeTransfer(target, true) === 'removed'
+      : e.removeTransfers([target]);
   }
   return done ? ok({ id, op, kind: link ? 'download' : 'torrent' }) : fail('engine_refused', 'the engine did not do ' + op + ' (is the id in the dump?)');
 };
@@ -405,7 +407,7 @@ const sheet: Handler = async (args) => {
 /**
  * Any control on the screen by its label: a button, an icon button (its accessibility label, like "More options"), a
  * switch row (the row's title or the switch's label; it is toggled), a tab, a settings row. The whole label in any
- * case, or a prefix only one control has ("Start download" for "Start download · 1.0 MB").
+ * case, or a prefix only one control has ("Try again" for "Try again (3)").
  */
 const press: Handler = async (args) => {
   const label = str(args.button);

@@ -24,7 +24,7 @@ check('empty state has "Open a .torrent file"', /label="Open a \.torrent file"/.
 check('empty state has no "Paste link" or "Copy a link first"', !/Paste link|Copy a link first/.test(emptyState + index.slice(index.indexOf('<TeachingEmptyState'), index.indexOf('<TeachingEmptyState') + 400)));
 // A fragment, so it lives in the component: copy.ts strings must be full sentences (test-copy-voice.js).
 check('empty state divider says "or find something"', />or find something</.test(emptyState.replace(/\s+/g, ' ').replace(/> or/, '>or').replace(/something </, 'something<')));
-check('empty state has Search and Browser tiles', /title="Search"/.test(emptyState) && /title="Browser"/.test(emptyState) && /Find videos on a page/.test(emptyState) && /at once/.test(emptyState));
+check('empty state has Search and Browser tiles', /title="Search"/.test(emptyState) && /title="Browser"/.test(emptyState) && /Find media on a page/.test(emptyState) && /at once/.test(emptyState));
 check('Search tile counts enabled sources', /searchSources=\{searchPrefs\.enabled\.length\}/.test(index));
 check('empty state centres tile content', /finder: \{[^}]*alignItems: 'center'/.test(emptyState) && /textAlign: 'center'/.test(emptyState));
 check('empty state uses no raw hex', !/#[0-9a-fA-F]{3,8}\b/.test(emptyState));
@@ -74,6 +74,11 @@ check('reorderTabs leaves unlisted tabs in place', (() => {
 })());
 check('reorderTabs keeps hidden tabs and is a no-op when nothing moves', same(tabs.reorderTabs(d, d.order, 1, 3).hidden, d.hidden) && tabs.reorderTabs(d, d.order, 2, 2) === d);
 check('section uses GestureDetector with a long-press pan', /GestureDetector/.test(section) && /usePanGesture/.test(section) && /activateAfterLongPress: LONG_PRESS_MS/.test(section) && /LONG_PRESS_MS = 250/.test(section));
+const far = Number((read('components/motion/tokens.ts').match(/^export const NEVER_DP = ([\d_]+);/m) || [])[1]?.replace(/_/g, ''));
+for (const [what, src] of [['a tab in Settings', section], ['a tab of a group', read('components/browser/GroupPage.tsx')]]) {
+  check(`only the hold lifts ${what}: a scroll that covers exactly the touch slop in one step does not`,
+    far >= 10000 && /activateAfterLongPress: LONG_PRESS_MS,\s*minDistance: NEVER_DP,/.test(src) && /import \{[^}]*\bNEVER_DP\b[^}]*\} from '\.\.\/motion';/.test(src));
+}
 check('section no longer renders MoveButton arrows', !/MoveButton/.test(section) && !/chevron-down/.test(section));
 check('section keeps Move up / Move down accessibility actions', /accessibilityActions=/.test(section) && /Move up/.test(section) && /Move down/.test(section) && /onAccessibilityAction/.test(section));
 check('section lifts with scale 1.03, lime border and no shadow', /LIFT_SCALE = 1\.03/.test(section) && /colors\.accent/.test(section) && !/shadow|elevation/.test(section));

@@ -22,6 +22,8 @@ pub mod filters;
 pub mod http_dl;
 pub mod lyrics_tags;
 pub mod meta;
+mod news;
+mod moves;
 pub mod mp3;
 pub mod mp4_tags;
 pub mod mp4_text;
@@ -42,6 +44,7 @@ pub mod timing;
 pub mod torrent_limits;
 pub mod trackers;
 pub mod types;
+mod transfer_instance;
 
 #[cfg(feature = "jni-bridge")]
 pub mod jni;

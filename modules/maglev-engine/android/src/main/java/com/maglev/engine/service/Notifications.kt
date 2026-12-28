@@ -148,6 +148,12 @@ object Notifications {
         )
     }
 
+    /** Opens the item's own page for a notice key (`DownloadNoticeModel`), or the app when it has none. */
+    private fun itemIntent(context: Context, noticeKey: String?): PendingIntent? {
+        val r = noticeKey?.let { DownloadNoticeModel.routeOf(it) } ?: return contentIntent(context)
+        return contentIntent(context, route = r.first + "/" + Uri.encode(r.second))
+    }
+
     private fun serviceAction(context: Context, action: String, code: Int): PendingIntent {
         val i = Intent(context, MaglevTorrentService::class.java).setAction(action)
         return PendingIntent.getService(context, code, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -266,9 +272,9 @@ object Notifications {
         return b.build()
     }
 
-    /** `maglev-notice:<verb>:<key>`: the verb and the key ride in the data, so each button is its own PendingIntent. */
-    private fun noticeAction(context: Context, action: String, verb: String, key: String): PendingIntent {
-        val i = Intent(context, MaglevTorrentService::class.java).setAction(action).setData(MaglevTorrentService.noticeData(verb, key))
+    /** The instance in the data keeps an old button bound to its original transfer. */
+    private fun noticeAction(context: Context, action: String, verb: String, key: String, instance: String): PendingIntent {
+        val i = Intent(context, MaglevTorrentService::class.java).setAction(action).setData(MaglevTorrentService.noticeData(verb, key, instance))
         // Request code from verb and key together: Pause can never be filled in as Cancel for the same download.
         return PendingIntent.getService(context, (verb + key).hashCode(), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
@@ -320,16 +326,17 @@ object Notifications {
         } else {
             b.setProgress(100, c.pct.coerceAtLeast(0), c.pct < 0)
         }
+        val instance = c.transferInstance?.takeIf { it.isNotBlank() } ?: return b.build()
         when (c.action) {
             DownloadNoticeModel.ChildAction.RESUME ->
-                b.addAction(NotificationCompat.Action.Builder(0, DownloadNoticeText.RESUME, noticeAction(context, MaglevTorrentService.ACTION_NOTICE_RESUME, "resume", c.key)).build())
+                b.addAction(NotificationCompat.Action.Builder(0, DownloadNoticeText.RESUME, noticeAction(context, MaglevTorrentService.ACTION_NOTICE_RESUME, "resume", c.key, instance)).build())
             DownloadNoticeModel.ChildAction.PAUSE ->
-                b.addAction(NotificationCompat.Action.Builder(0, DownloadNoticeText.PAUSE, noticeAction(context, MaglevTorrentService.ACTION_NOTICE_PAUSE, "pause", c.key)).build())
+                b.addAction(NotificationCompat.Action.Builder(0, DownloadNoticeText.PAUSE, noticeAction(context, MaglevTorrentService.ACTION_NOTICE_PAUSE, "pause", c.key, instance)).build())
             DownloadNoticeModel.ChildAction.NONE -> Unit
         }
         // On a locked phone Cancel asks for the unlock first (Android 12+); below that the hint is ignored.
         b.addAction(
-            NotificationCompat.Action.Builder(0, DownloadNoticeText.CANCEL, noticeAction(context, MaglevTorrentService.ACTION_NOTICE_CANCEL, "cancel", c.key))
+            NotificationCompat.Action.Builder(0, DownloadNoticeText.CANCEL, noticeAction(context, MaglevTorrentService.ACTION_NOTICE_CANCEL, "cancel", c.key, instance))
                 .setAuthenticationRequired(true)
                 .build(),
         )
@@ -435,18 +442,27 @@ object Notifications {
     /**
      * A finished file that could not be moved into the person's folder. It is not in the folder, so there is no Open:
      * the action and the tap go to Storage settings, where picking the folder again makes Maglev try the copy again.
+     * [why] is the card's reason (`too_big`, `card_full`): a file too big for the card's format is never copied there,
+     * so the tap opens the item in Maglev instead, where it can be opened or shared.
      */
-    fun notifyCopyFailed(context: Context, id: String, name: String) {
+    fun notifyCopyFailed(context: Context, id: String, name: String, why: String? = null, noticeKey: String? = null) {
         val nid = copyFailedId(id)
-        val settings = contentIntent(context, route = "settings/storage")
+        val tooBig = why == "too_big"
+        val settings = if (tooBig) null else contentIntent(context, route = "settings/storage")
+        val text = when (why) {
+            "too_big" -> DownloadNoticeText.COPY_TOO_BIG
+            "card_full" -> DownloadNoticeText.COPY_CARD_FULL
+            else -> DownloadNoticeText.COPY_FAILED
+        }
         val b = NotificationCompat.Builder(context, CH_NEEDS_YOU)
             .setSmallIcon(R.drawable.ic_tile_maglev)
             .setContentTitle(name)
-            .setContentText(DownloadNoticeText.COPY_FAILED)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .setContentIntent(settings)
+            .setContentIntent(settings ?: itemIntent(context, noticeKey))
         if (settings != null) b.addAction(0, DownloadNoticeText.STORAGE_SETTINGS, settings)
         post(context, nid, b.build())
     }
@@ -603,14 +619,23 @@ object Notifications {
      * Link downloads that lost their link after a restart. A normal, dismissible notification (not the foreground
      * one). Tapping opens the app on Transfers, where each download offers a new link. Same id, so the count updates in place.
      */
-    fun notifyNeedsLink(context: Context, count: Int) {
-        val title = if (count == 1) "1 download needs a new link" else "$count downloads need a new link"
+    fun notifyNeedsLink(context: Context, count: Int, forYou: Int = 0) {
+        val title = when {
+            forYou == 0 -> if (count == 1) "1 download needs a new link" else "$count downloads need a new link"
+            count == 1 -> "1 download is waiting for you"
+            else -> "$count downloads are waiting for you"
+        }
+        val text = when {
+            forYou == 0 -> "Open Maglev to paste the link again."
+            count == 1 -> "Open it in Maglev to see what the site asks."
+            else -> "Open Maglev to see what each one needs."
+        }
         post(
             context, ID_NEEDS_LINK,
             NotificationCompat.Builder(context, CH_NEEDS_YOU)
                 .setSmallIcon(R.drawable.ic_tile_maglev)
                 .setContentTitle(title)
-                .setContentText("Open Maglev to paste the link again.")
+                .setContentText(text)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
                 .setCategory(NotificationCompat.CATEGORY_STATUS)

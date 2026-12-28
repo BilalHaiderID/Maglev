@@ -38,7 +38,7 @@ use serde_json::json;
 
 /// The adblock crate version pinned in Cargo.toml. Written into every engine file: adblock-rust promises no
 /// file format across versions, so a file from another version is never loaded, only compiled again.
-pub const ADBLOCK_VERSION: &str = "0.13.6";
+pub const ADBLOCK_VERSION: &str = "0.13.11";
 
 /// What else shapes an engine file besides the adblock version: the crate features that change how rules parse
 /// (`css-validation` turns procedural cosmetic rules into ones the engine keeps). Written next to the version, so a file
@@ -124,7 +124,7 @@ fn read_text(path: &str) -> Result<String, FilterError> {
         )
     })?;
     // A list with a stray invalid byte is still a list: replace it rather than refuse the whole text.
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
 }
 
 /// Builds an engine from list texts that are already in memory: `(id, text, format)`.
@@ -137,7 +137,7 @@ pub fn compile_texts_trusted(lists: &[(&str, &str, &str)], trusted: &[&str]) -> 
     let mut set = FilterSet::new(false);
     for (id, text, format) in lists {
         let f = format_of(format);
-        set.add_filter_list(preprocess::preprocess(text), parse_options(f, trusted.contains(id)));
+        set.add_filter_list(preprocess::preprocess(*text).into_owned(), parse_options(f, trusted.contains(id)));
     }
     let mut engine = Engine::new_with_filter_set(set);
     use_loaded_resources(&mut engine);
@@ -176,13 +176,16 @@ fn header_line() -> String {
 
 /// Maglev's engine file: magic, the version line ([header_line]), then adblock-rust's own bytes (which carry their
 /// own format version and checksum).
+fn write_engine(mut out: impl Write, body: &[u8]) -> std::io::Result<()> {
+    out.write_all(MAGIC)?;
+    writeln!(out, "{}", header_line())?;
+    out.write_all(body)
+}
+
 pub fn encode(engine: &Engine) -> Vec<u8> {
     let body = engine.serialize();
-    let mut out = Vec::with_capacity(MAGIC.len() + 16 + body.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(header_line().as_bytes());
-    out.push(b'\n');
-    out.extend_from_slice(&body);
+    let mut out = Vec::with_capacity(MAGIC.len() + header_line().len() + 1 + body.len());
+    write_engine(&mut out, &body).expect("writing to a Vec cannot fail");
     out
 }
 
@@ -205,8 +208,8 @@ pub fn decode(bytes: &[u8]) -> Result<Engine, FilterError> {
     Ok(engine)
 }
 
-/// Writes `bytes` to `path` through a temp file in the same folder, synced, then renamed over it.
-fn write_atomic(path: &str, bytes: &[u8]) -> Result<(), FilterError> {
+/// Writes the engine header and body to `path` through a temp file in the same folder, synced, then renamed over it.
+fn write_atomic(path: &str, body: &[u8]) -> Result<(), FilterError> {
     let err = || {
         FilterError::new(
             "FILTERS_WRITE",
@@ -216,7 +219,7 @@ fn write_atomic(path: &str, bytes: &[u8]) -> Result<(), FilterError> {
     let tmp = format!("{path}.tmp");
     let res = (|| -> std::io::Result<()> {
         let mut f = fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
+        write_engine(&mut f, body)?;
         f.sync_all()?;
         fs::rename(&tmp, path)
     })();
@@ -262,29 +265,27 @@ pub fn compile_to_file(
     out_path: &str,
 ) -> Result<Compiled, FilterError> {
     let started = Instant::now();
-    let mut texts = Vec::with_capacity(specs.len());
-    for s in specs {
-        texts.push(read_text(&s.path)?);
+    // FilterSet owns the processed lists. Move each plain list into it directly and
+    // drop each conditional list's raw text before reading the next file.
+    let trusted = trusted_ids(specs);
+    let mut set = FilterSet::new(false);
+    for spec in specs {
+        let text = preprocess::preprocess(read_text(&spec.path)?).into_owned();
+        let opts = parse_options(format_of(&spec.format), trusted.contains(&spec.id.as_str()));
+        set.add_filter_list(text, opts);
     }
-    let built = {
-        let lists: Vec<(&str, &str, &str)> = specs
-            .iter()
-            .zip(texts.iter())
-            .map(|(s, t)| (s.id.as_str(), t.as_str(), s.format.as_str()))
-            .collect();
-        let trusted = trusted_ids(specs);
-        compile_texts_trusted(&lists, &trusted)
-    };
-    // The texts can be large; free them before the engine is written and read back.
-    drop(texts);
-    let bytes = encode(&built);
+    let built = Engine::new_with_filter_set(set);
+    // Resources are not serialized. decode() attaches them to the verified engine.
+    let body = built.serialize();
     drop(built);
-    write_atomic(out_path, &bytes)?;
-    drop(bytes);
+    write_atomic(out_path, &body)?;
+    drop(body);
     let written = fs::read(out_path).map_err(|_| {
         FilterError::new("FILTERS_WRITE", "The filter engine couldn't be read back.")
     })?;
+    let bytes = written.len();
     let engine = decode(&written)?;
+    drop(written);
     let ids: Vec<&str> = specs.iter().map(|s| s.id.as_str()).collect();
     canary::run(&engine, &ids).map_err(|m| FilterError::new("FILTERS_CANARY", m))?;
     {
@@ -294,7 +295,7 @@ pub fn compile_to_file(
     }
     Ok(Compiled {
         epoch,
-        bytes: written.len(),
+        bytes,
         ms: started.elapsed().as_millis() as u64,
     })
 }
@@ -329,6 +330,8 @@ pub fn drop_pending(epoch: i64) {
 
 /// `nativeFiltersCheck`'s answers.
 pub const BLOCK: i32 = 1;
+/// A block with a replacement body. Android only needs a second lookup to retrieve that body.
+pub const REDIRECT: i32 = 3;
 pub const ALLOW: i32 = 0;
 /// A blocking rule matched and an exception rule overrode it. Callers that try several request types need this
 /// apart from ALLOW: an exception for one type wins, but a type no rule matched must not undo another type's block.
@@ -348,7 +351,10 @@ pub fn check_with(engine: &Engine, url: &str, source: &str, kind: &str, method: 
         Ok(req) => {
             let result = engine.check_network_request(&req);
             if result.should_block() {
-                BLOCK
+                match result.redirect.as_deref() {
+                    Some(url) if url.starts_with("data:") => REDIRECT,
+                    _ => BLOCK,
+                }
             } else if result.exception.is_some() {
                 EXCEPTED
             } else {
@@ -410,6 +416,15 @@ pub fn rewrite(url: &str, source: &str) -> Option<String> {
     ACTIVE.load_full().and_then(|e| rewrite_with(&e, url, source))
 }
 
+/// A single parsed scriptlet call from `adblock-rust`'s `injected_script`.
+/// Emitted only when every call block matches `<ident>(<json-string>, ...)` so callers can run
+/// safe isolated-world scriptlets without `eval()` and fall back to `script` otherwise.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct ScriptCall {
+    pub name: String,
+    pub args: Vec<String>,
+}
+
 /// What a frame needs to hide things: the answer to `nativeFiltersCosmetic`.
 #[derive(Debug, Default, Serialize, PartialEq, Eq)]
 pub struct Cosmetic {
@@ -426,6 +441,78 @@ pub struct Cosmetic {
     /// The scriptlets to run in the page's world before its own scripts, as one piece of JavaScript. Empty when none
     /// match or when the resources they need aren't loaded.
     pub script: String,
+    /// Structured scriptlet calls parsed from `injected_script` when every trailing call block matches
+    /// the safe `<ident>(<json-string>, ...)` grammar. Empty (omitted) otherwise; `script` is always kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_calls: Vec<ScriptCall>,
+}
+
+fn is_ident(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_' || first == '$') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn parse_call_expr(expr: &str) -> Option<ScriptCall> {
+    let expr = expr.trim();
+    let expr = expr.strip_suffix(';').unwrap_or(expr).trim();
+    let expr = expr.strip_suffix(')')?;
+    let open = expr.find('(')?;
+    let name = expr[..open].trim();
+    if !is_ident(name) {
+        return None;
+    }
+    let inner = expr[open + 1..].trim();
+    let args: Vec<String> = if inner.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&format!("[{inner}]")).ok()?
+    };
+    Some(ScriptCall {
+        name: name.to_string(),
+        args,
+    })
+}
+
+/// Parses trailing `try {\n<ident>(<json-strings>)\n} catch ( e ) { }` blocks from `adblock-rust`'s
+/// `injected_script`. Returns empty if any trailing block doesn't match the strict grammar, so callers
+/// fall back to `script` without dropping a rule.
+pub(crate) fn parse_script_calls(script: &str) -> Vec<ScriptCall> {
+    const CATCH: &str = "} catch ( e ) { }";
+    const TRY: &str = "try {";
+    let mut rest = script.trim_end();
+    let mut calls = Vec::new();
+    while let Some(before_catch) = rest.strip_suffix(CATCH) {
+        let mut pos = before_catch.len();
+        let try_at = loop {
+            let Some(idx) = before_catch[..pos].rfind(TRY) else {
+                return Vec::new();
+            };
+            let start_ok = idx == 0 || before_catch.as_bytes()[idx - 1] == b'\n';
+            let after = idx + TRY.len();
+            let end_ok = before_catch
+                .as_bytes()
+                .get(after)
+                .is_some_and(|&b| b == b'\n' || b == b'\r');
+            if start_ok && end_ok {
+                break idx;
+            }
+            pos = idx;
+        };
+        let body = before_catch[try_at + TRY.len()..].trim();
+        let Some(call) = parse_call_expr(body) else {
+            return Vec::new();
+        };
+        calls.push(call);
+        rest = before_catch[..try_at].trim_end();
+    }
+    calls.reverse();
+    calls
 }
 
 fn sorted(set: HashSet<String>) -> Vec<String> {
@@ -437,6 +524,7 @@ fn sorted(set: HashSet<String>) -> Vec<String> {
 /// The cosmetic resources of one address against an engine.
 pub fn cosmetic_with(engine: &Engine, url: &str) -> Cosmetic {
     let r = engine.url_cosmetic_resources(url);
+    let script_calls = parse_script_calls(&r.injected_script);
     Cosmetic {
         ready: true,
         hide: sorted(r.hide_selectors),
@@ -444,6 +532,7 @@ pub fn cosmetic_with(engine: &Engine, url: &str) -> Cosmetic {
         exceptions: sorted(r.exceptions),
         generichide: r.generichide,
         script: wrap_scriptlets(&r.injected_script),
+        script_calls,
     }
 }
 

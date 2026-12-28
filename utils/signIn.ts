@@ -2,7 +2,7 @@
 // Pure helpers (plain node can import this file). The screens draw the block; every word comes from `signInCopy`
 // and the error's code, never from an engine message.
 import { notices, signInCopy } from '../constants/copy.ts';
-import type { SignInStatus, SignInStatusWord } from '../modules/maglev-engine/src/MaglevEngine.types.ts';
+import type { SignInMode, SignInStatus, SignInStatusWord } from '../modules/maglev-engine/src/MaglevEngine.types.ts';
 import { videoSiteErrorMessage, type VideoSiteErrorDetails } from './videoSites.ts';
 
 /** The five places a sign-in block can send the person (each button's `id`). */
@@ -14,6 +14,7 @@ export type SignInButtonId =
   | 'openCookiesFile' // the same page; for a file that has nothing for the site, or can't be read
   | 'openSettings' // Settings → Browser → Privacy and site data
   | 'retry' // read again with the same account (`signIn: 'auto'`, `fresh: true`)
+  | 'openBrowser' // the page itself in Maglev's browser, when the site didn't say it wants an account
   | 'close';
 
 export interface SignInButton {
@@ -43,6 +44,16 @@ export interface SignInBlockModel {
   a11yLabel: string;
 }
 
+/**
+ * The account mode of a video page read. The account is the normal session's, so a read that started in a private tab never
+ * uses it by itself, also for a site on your list: only "Try again with my account" does, because you tap it for that video.
+ */
+export function privateReadMode(mode: SignInMode, privateOpen: boolean): SignInMode;
+export function privateReadMode(mode: SignInMode | null | undefined, privateOpen: boolean): SignInMode | undefined;
+export function privateReadMode(mode: SignInMode | null | undefined, privateOpen: boolean): SignInMode | undefined {
+  return privateOpen && mode !== 'on' ? 'off' : mode ?? undefined;
+}
+
 /** True for the codes that carry sign-in rules. */
 export function isSignInCode(code: string | null | undefined): boolean {
   switch (code) {
@@ -55,6 +66,7 @@ export function isSignInCode(code: string | null | undefined): boolean {
     case 'SIGN_IN_MISSING':
     case 'SIGN_IN_FILE_UNREADABLE':
     case 'SIGN_IN_UNAVAILABLE':
+    case 'SITE_MAY_NEED_LOGIN':
       return true;
     default:
       return false;
@@ -97,10 +109,12 @@ function iconFor(code: string): SignInIcon {
 }
 
 /** Buttons for a video that needs your account (steps 2, 3 and 6 of "A video needs your account"). */
+export const BROWSER_ACTION_ACCESSIBILITY_LABEL = "Open in Maglev's browser";
+
 function needsAccountButtons(site: string, status: SignInBlockInput['status']): { line: string | null; buttons: SignInButton[] } {
   const canSignIn = status ? status.browser.available : true;
   const known = !!status?.known;
-  const fileCovers = !!status?.file.covers;
+  const fileCovers = !!status?.file.covers && !status?.file.unreadable;
   const signIn: SignInButton = { id: 'signIn', label: signInCopy.signInTo(site), primary: true, caption: signInCopy.signInToCaption };
   const tryWith = (primary: boolean): SignInButton => ({ id: 'tryWithAccount', label: signInCopy.tryWithAccount, primary });
   if (!canSignIn) {
@@ -126,7 +140,7 @@ export function signInBlock(input: SignInBlockInput): SignInBlockModel {
   const { code, details, status, post } = input;
   const site = details?.site?.trim() || 'this site';
   // The titles are fixed phrases that name a video; swapping the one word keeps them in step with the body.
-  const title = post ? signInTitle(code, details).replace(/\bvideo\b/, 'post') : signInTitle(code, details);
+  const title = post ? signInTitle(code, details).replace("can't watch this", "can't see this").replace(/\bvideo\b/, 'post') : signInTitle(code, details);
   const body = videoSiteErrorMessage(code, details, post);
   let line: string | null = null;
   let buttons: SignInButton[];
@@ -142,6 +156,11 @@ export function signInBlock(input: SignInBlockInput): SignInBlockModel {
         ({ line, buttons } = needsAccountButtons(site, code === 'SIGN_IN_MISSING' && status ? { ...status, known: false } : status));
         askPrivateFirst = !!input.privateOnFallback && buttons.some((b) => b.id === 'signIn' || b.id === 'anotherAccount');
       }
+      break;
+    case 'SITE_MAY_NEED_LOGIN':
+      ({ line, buttons } = needsAccountButtons(site, status));
+      buttons = [...buttons, { id: 'openBrowser', label: signInCopy.openInBrowser, primary: false }];
+      askPrivateFirst = !!input.privateOnFallback && buttons.some((b) => b.id === 'signIn' || b.id === 'anotherAccount');
       break;
     case 'SITE_SIGN_IN_REFUSED': {
       const canSignIn = status ? status.browser.available : true;
@@ -212,6 +231,22 @@ export function takeSignedInBack(site: string, link: string): boolean {
   return at !== undefined && Date.now() - at <= SIGNED_IN_BACK_MS;
 }
 
+// Try again with my account pressed on Add a link for a private link that Download options then reads. A route can't carry
+// it, since any link could name that route. One link at a time, in memory only, taken once.
+let accountPress: { link: string; at: number } | null = null;
+
+/** Add a link hands [link] to Download options after you pressed Try again with my account for it in private browsing. */
+export function noteAccountPress(link: string): void {
+  accountPress = { link, at: Date.now() };
+}
+
+/** True once after [noteAccountPress] for [link], within a minute. Any other link drops the word. */
+export function takeAccountPress(link: string): boolean {
+  const press = accountPress;
+  accountPress = null;
+  return press !== null && press.link === link && Date.now() - press.at <= 60_000;
+}
+
 /** The page the sign-in tab opens first: YouTube's own, else the video's page when it belongs to the site, else the site's home. */
 export const YOUTUBE_SIGN_IN_PAGE = 'https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2F';
 
@@ -270,7 +305,8 @@ export function stripSignInParams(path: string): string {
   const kept = query.split('&').filter((p) => {
     if (p === '') return false;
     const key = decodeKey(p.split('=')[0]).trim();
-    return !/^signin/i.test(key) || key === 'signInTicket';
+    // `session` starts a download's hand-off in the browser, which only Maglev's own screens may do.
+    return (!/^signin/i.test(key) && !/^session$/i.test(key)) || key === 'signInTicket';
   });
   return s.slice(0, q) + (kept.length ? `?${kept.join('&')}` : '') + tail;
 }

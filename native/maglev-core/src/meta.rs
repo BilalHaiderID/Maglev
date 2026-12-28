@@ -17,6 +17,10 @@ use crate::types::ErrorInfo;
 
 pub const META_FILE: &str = "maglev_meta.json";
 
+/// The end of the name of a note about a removal the file doesn't have yet (`MetaStore::settle_removed`). librqbit's own
+/// notes, in the same folder, end in `.removed`.
+const DROPPED_SUFFIX: &str = ".dropped";
+
 /// A magnet link that is still looking for its metadata. Survives a restart.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PendingAdd {
@@ -45,6 +49,9 @@ pub struct PendingAdd {
     /// subfolder. Set for a torrent held for the user's folder choice, and once the user picked a folder.
     #[serde(default)]
     pub folder_exact: bool,
+    /// Leave missing nonempty files absent while a staged import waits for magnet metadata.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_missing_files: bool,
     /// Sum of the file lengths, known once the metadata is: a held torrent shows its size.
     #[serde(default)]
     pub total_bytes: u64,
@@ -57,6 +64,25 @@ pub struct PendingAdd {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct TorrentMeta {
+    /// Opaque per-addition identity for backup; missing when randomness or persistence is unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_instance_id: Option<String>,
+    /// Only a row added by this live engine can authorize a restored torrent action.
+    #[serde(skip)]
+    pub backup_actions_armed: bool,
+    pub transfer_instance: Option<String>,
+    /// No sharing, export or backup. Set for an unclassified result only until its metadata is known. Once it is, true
+    /// means the torrent may use only its own tracker, and a recheck, a move or a folder choice carries that on.
+    pub private_discovery: bool,
+    /// A saved ticket tells the next startup to expose this row stopped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_ticket: Option<String>,
+    /// Process-local Pause all count for the committed ticket.
+    #[serde(skip)]
+    pub host_pause_epoch: Option<u64>,
+    /// A receipt exists only after the native add or Restore has committed.
+    #[serde(skip)]
+    pub host_add_result: Option<Box<crate::engine::AddResult>>,
     pub added_at: i64,
     pub paused_by: Option<String>,
     pub queued: bool,
@@ -169,10 +195,21 @@ pub struct MetaFile {
     pub config: Option<NativeConfig>,
 }
 
+/// Do not guess an identity if the operating system cannot supply one.
+pub(crate) fn backup_instance_id() -> Option<String> {
+    crate::transfer_instance::new()
+}
+
 pub struct MetaStore {
+    pub(crate) news: std::sync::Arc<crate::news::Torrents>,
     path: PathBuf,
     pub data: MetaFile,
+    /// False when the file was there and couldn't be read: an id missing from `data` then says nothing about its torrent.
+    pub(crate) was_read: bool,
     dirty: bool,
+    /// The id and `added_at` of every row removed since the last save that landed.
+    removed: Vec<(String, i64)>,
+    revoked_instances: Vec<PathBuf>,
 }
 
 impl MetaStore {
@@ -180,15 +217,150 @@ impl MetaStore {
     /// librqbit's own persistence still restores the torrents.
     pub fn load(session_dir: &Path) -> Self {
         let path = session_dir.join(META_FILE);
-        let data = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<MetaFile>(&b).ok())
-            .unwrap_or_default();
-        Self {
+        let loaded = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<MetaFile>(&bytes).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(MetaFile::default()),
+            Err(_) => None,
+        };
+        let was_read = loaded.is_some();
+        let news = crate::news::Torrents::open(session_dir, was_read);
+        let data = loaded.unwrap_or_default();
+        let mut store = Self {
+            news,
             path,
             data,
+            was_read,
             dirty: false,
+            removed: Vec::new(),
+            revoked_instances: Vec::new(),
+        };
+        if was_read {
+            store.drop_removed();
+            store.drop_revoked_instances();
+            let missing: Vec<String> = store.data.torrents.iter_mut().filter_map(|(id, row)| {
+                if row.backup_instance_id.is_some() { return None; }
+                row.backup_instance_id = backup_instance_id();
+                row.backup_instance_id.as_ref().map(|_| id.clone())
+            }).collect();
+            if !missing.is_empty() {
+                store.dirty = true;
+                if store.save().is_err() {
+                    for id in missing {
+                        if let Some(row) = store.data.torrents.get_mut(&id) { row.backup_instance_id = None; }
+                    }
+                    store.dirty = true;
+                }
+            }
         }
+        store
+    }
+
+    /// Leaves out the rows a note names. A note that names no row is left from before a save that landed, or is about a
+    /// torrent that was added again since, which has another `added_at`.
+    fn drop_removed(&mut self) {
+        let Some(Ok(entries)) = self.path.parent().map(std::fs::read_dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some((id, at)) = name.strip_suffix(DROPPED_SUFFIX).and_then(|n| n.rsplit_once('.')) else { continue };
+            let Ok(at) = at.parse::<i64>() else { continue };
+            if self.get(id).is_some_and(|m| m.added_at == at) {
+                self.remove(id);
+            } else {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    /// A removal must hold when Android closes Maglev before the next save, also on a full phone: with the old file still
+    /// there a magnet would start looking for its torrent again. So each removal the file doesn't have gets an empty file
+    /// that names the row, which needs no room for bytes, and a save that lands deletes those.
+    fn settle_removed(&mut self, saved: bool) {
+        for (id, at) in &self.removed {
+            let note = self.path.with_file_name(format!("{id}.{at}{DROPPED_SUFFIX}"));
+            let is_back = self.data.torrents.get(id).is_some_and(|m| m.added_at == *at);
+            if saved || is_back {
+                let _ = std::fs::remove_file(note);
+            } else if let Err(e) = std::fs::File::create(note) {
+                tracing::warn!("could not note a removed torrent: {e}");
+            }
+        }
+        if saved {
+            self.removed.clear();
+        }
+    }
+
+    /// Assign identities to the currently visible rows in one durable write.
+    pub fn assign_instances(&mut self, ids: impl IntoIterator<Item = String>) {
+        let mut assigned = Vec::new();
+        for id in ids {
+            let Some(row) = self.get_mut(&id) else { continue };
+            let transfer = row.transfer_instance.is_none();
+            let backup = row.backup_instance_id.is_none();
+            if transfer { row.transfer_instance = crate::transfer_instance::new(); }
+            if backup { row.backup_instance_id = backup_instance_id(); }
+            if (transfer && row.transfer_instance.is_some()) || (backup && row.backup_instance_id.is_some()) {
+                assigned.push((id, transfer, backup));
+            }
+        }
+        if assigned.is_empty() || self.save().is_ok() {
+            return;
+        }
+        for (id, transfer, backup) in assigned {
+            if let Some(row) = self.get_mut(&id) {
+                if transfer { row.transfer_instance = None; }
+                if backup { row.backup_instance_id = None; }
+            }
+        }
+    }
+
+    /// A marker prevents an old token from returning after a crash between
+    /// session deletion and metadata save. Empty markers also work on full storage.
+    fn drop_revoked_instances(&mut self) {
+        let Some(Ok(entries)) = self.path.parent().map(std::fs::read_dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some((id, token)) = name.to_str().and_then(|name| {
+                name.strip_suffix(".instance-revoked")?.rsplit_once('.')
+            }) else { continue };
+            if let Some(meta) = self.get_mut(id) {
+                if meta.transfer_instance.as_deref() == Some(token) {
+                    meta.transfer_instance = None;
+                    self.dirty = true;
+                }
+            }
+            self.revoked_instances.push(entry.path());
+        }
+    }
+
+    /// Keep the live token until the session commits. A concurrent metadata
+    /// save must leave this marker alone while the session write is pending.
+    pub fn stage_revocation(&self, id: &str) -> Result<Option<PathBuf>, crate::EngineError> {
+        let Some(token) = self.get(id).and_then(|meta| meta.transfer_instance.as_deref()) else {
+            return Ok(None);
+        };
+        if token.len() != 32 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(crate::transfer_instance::not_saved());
+        }
+        let note = self.path.with_file_name(format!("{id}.{token}.instance-revoked"));
+        let file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&note)
+            .map_err(|_| crate::transfer_instance::not_saved())?;
+        file.sync_all()
+            .and_then(|()| {
+                let dir = std::fs::File::open(self.path.parent().expect("metadata file has a directory"))?;
+                ask_sync(|| dir.sync_all()).map(|_| ())
+            })
+            .map_err(|_| {
+                // Deletion never started. An orphan would invalidate Undo on restart.
+                let _ = std::fs::remove_file(&note);
+                crate::transfer_instance::not_saved()
+            })?;
+        Ok(Some(note))
+    }
+
+    /// Retire the marker only after a checkpoint without the removed row.
+    pub fn remove_revoked(&mut self, id: &str, note: Option<PathBuf>) -> Option<TorrentMeta> {
+        self.revoked_instances.extend(note);
+        self.remove(id)
     }
 
     pub fn mark_dirty(&mut self) {
@@ -217,24 +389,39 @@ impl MetaStore {
         r
     }
 
-    pub fn insert(&mut self, id: &str, meta: TorrentMeta) {
+    pub fn insert(&mut self, id: &str, mut meta: TorrentMeta) {
+        // Fresh adds save their receipt before returning. Rediscovered rows wait for assign_instances.
+        if meta.backup_actions_armed && meta.backup_instance_id.is_none() {
+            meta.backup_instance_id = backup_instance_id();
+        }
         self.dirty = true;
+        self.news.register(id, meta.timing.finished_at > 0);
         self.data.torrents.insert(id.to_string(), meta);
     }
 
     pub fn remove(&mut self, id: &str) -> Option<TorrentMeta> {
         self.dirty = true;
-        self.data.torrents.remove(id)
+        self.news.remove(id);
+        let row = self.data.torrents.remove(id);
+        if let Some(m) = &row {
+            self.removed.push((id.to_string(), m.added_at));
+        }
+        row
     }
 
     pub fn contains(&self, id: &str) -> bool {
         self.data.torrents.contains_key(id)
     }
 
-    /// Atomic write: temp file, flush to disk, rename over the real file.
+/// Atomic write: temp file, flush to disk, rename over the real file.
     pub fn save(&mut self) -> std::io::Result<()> {
         let bytes = serde_json::to_vec(&self.data).map_err(std::io::Error::other)?;
-        write_atomic(&self.path, &bytes)?;
+        let saved = write_atomic(&self.path, &bytes);
+        self.settle_removed(saved.is_ok());
+        saved?;
+        for note in self.revoked_instances.drain(..) {
+            let _ = std::fs::remove_file(note);
+        }
         self.dirty = false;
         Ok(())
     }
@@ -262,9 +449,33 @@ pub fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
         let tmp = staged.tmp.as_deref().unwrap_or(path);
         let mut f = std::fs::File::create(tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
+        // Where nothing can be synced, a power cut can leave this file empty. Its reader then takes it as missing.
+        ask_sync(|| f.sync_all())?;
     }
     Ok(staged)
+}
+
+/// What a sync came to (`ask_sync`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Synced {
+    OnStorage,
+    /// The file system has no sync, so nothing is known: the bytes may be on storage or not.
+    NoSyncHere,
+}
+
+/// Runs a sync, and tells a file system that has none from a card that lost bytes. The first answers every time with
+/// EINVAL, ENOSYS or EOPNOTSUPP and has dropped nothing. A lost write can give the same code, but it is told only once.
+/// So such an answer is asked for again at once: only the same kind again means that nothing can be synced here.
+pub fn ask_sync(sync: impl Fn() -> std::io::Result<()>) -> std::io::Result<Synced> {
+    let refused = |e: &std::io::Error| matches!(e.raw_os_error(), Some(22 | 38 | 95));
+    match sync() {
+        Ok(()) => Ok(Synced::OnStorage),
+        Err(e) if refused(&e) => match sync() {
+            Err(again) if refused(&again) => Ok(Synced::NoSyncHere),
+            _ => Err(e),
+        },
+        Err(e) => Err(e),
+    }
 }
 
 /// A file written and flushed under a temp name by `stage_atomic`, waiting for its rename.
@@ -351,6 +562,95 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_sync_that_is_refused_once_lost_bytes_and_one_refused_twice_is_not_there() {
+        let asked = |answers: [Option<i32>; 2]| {
+            let n = std::cell::Cell::new(0);
+            ask_sync(|| {
+                n.set(n.get() + 1);
+                answers[n.get() - 1].map_or(Ok(()), |code| Err(std::io::Error::from_raw_os_error(code)))
+            })
+            .map_err(|e| e.raw_os_error())
+        };
+        for code in [22, 38, 95] {
+            assert_eq!(asked([Some(code), Some(code)]), Ok(Synced::NoSyncHere));
+            assert_eq!(asked([Some(code), None]), Err(Some(code)), "the second answer was believed");
+            assert_eq!(asked([Some(code), Some(5)]), Err(Some(code)));
+        }
+        assert_eq!(asked([Some(5), Some(5)]), Err(Some(5)));
+        assert_eq!(asked([None, None]), Ok(Synced::OnStorage));
+    }
+
+    #[test]
+    fn backup_instance_survives_restart_and_changes_on_same_second_readd() {
+        let dir = temp_dir("backup-instance");
+        let mut store = MetaStore::load(&dir);
+        store.insert("abc", TorrentMeta { added_at: 42, backup_actions_armed: true, ..Default::default() });
+        let first = store.get("abc").unwrap().backup_instance_id.clone().expect("identity");
+        store.save().unwrap();
+        drop(store);
+        let mut reopened = MetaStore::load(&dir);
+        assert_eq!(reopened.get("abc").unwrap().backup_instance_id.as_deref(), Some(first.as_str()));
+        reopened.remove("abc");
+        reopened.insert("abc", TorrentMeta { added_at: 42, backup_actions_armed: true, ..Default::default() });
+        let second = reopened.get("abc").unwrap().backup_instance_id.clone().expect("identity");
+        assert_ne!(first, second);
+        reopened.save().unwrap();
+        drop(reopened);
+        assert_eq!(MetaStore::load(&dir).get("abc").unwrap().backup_instance_id.as_deref(), Some(second.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_discovered_torrent_withholds_unsaved_identities_and_retries() {
+        let dir = temp_dir("backup-discovered");
+        let mut store = MetaStore::load(&dir);
+        let backup = backup_instance_id().unwrap();
+        let transfer = crate::transfer_instance::new().unwrap();
+        for (id, a, b) in [
+            ("new", None, None),
+            ("old", Some(backup.clone()), None),
+            ("partial", None, Some(transfer.clone())),
+        ] {
+            store.insert(id, TorrentMeta { backup_instance_id: a, transfer_instance: b, ..Default::default() });
+        }
+        let ids = || ["new", "old", "partial", "new"].map(String::from);
+        std::fs::create_dir(&store.path).unwrap();
+        store.assign_instances(ids());
+        for id in ids() {
+            let row = store.get(&id).unwrap();
+            assert_eq!(row.backup_instance_id.as_ref(), (id == "old").then_some(&backup));
+            assert_eq!(row.transfer_instance.as_ref(), (id == "partial").then_some(&transfer));
+        }
+        std::fs::remove_dir(&store.path).unwrap();
+        store.assign_instances(ids());
+        let cold = MetaStore::load(&dir);
+        for id in ids() {
+            let row = store.get(&id).unwrap();
+            assert!(row.backup_instance_id.is_some() && row.transfer_instance.is_some());
+            assert_eq!(cold.get(&id), Some(row));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_torrent_identity_is_saved_before_it_is_exposed() {
+        let dir = temp_dir("backup-legacy");
+        std::fs::write(dir.join(META_FILE), br#"{"torrents":{"abc":{"added_at":42},"gone":{"added_at":7}}}"#).unwrap();
+        let note = dir.join("gone.7.dropped");
+        std::fs::write(&note, b"").unwrap();
+        let loaded = MetaStore::load(&dir);
+        assert!(!loaded.contains("gone"));
+        assert!(!note.exists(), "the identity migration saved the removal");
+        let identity = loaded.get("abc").unwrap().backup_instance_id.clone().expect("identity");
+        assert_eq!(loaded.get("abc").unwrap().added_at, 42);
+        drop(loaded);
+        let cold = MetaStore::load(&dir);
+        assert!(!cold.contains("gone"));
+        assert_eq!(cold.get("abc").unwrap().backup_instance_id.as_deref(), Some(identity.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

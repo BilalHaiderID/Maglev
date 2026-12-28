@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Animated, Pressable, StyleSheet } from 'react-native';
+import { Animated, Pressable, StyleSheet, View } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { ThemeColors, motion } from '../../constants/theme';
+import { perTheme } from '../../constants/perTheme';
 import { animateTo, useReduceMotion } from '../motion';
 import { haptic } from '../../constants/haptics';
 import { useDebugSwitch } from '../../utils/debug/debugControls';
@@ -12,6 +13,8 @@ export interface ToggleProps {
   onValueChange: (next: boolean) => void;
   accessibilityLabel: string;
   disabled?: boolean;
+  /** Use when the enclosing row already owns the switch interaction and accessibility. */
+  decorative?: boolean;
   /** Skip the built-in buzz, for a switch that decides itself whether to buzz (Vibration). */
   silent?: boolean;
   testID?: string;
@@ -22,7 +25,7 @@ const H = 26;
 const KNOB = 18;
 const PAD = 4;
 
-export function Toggle({ value, onValueChange, accessibilityLabel, disabled = false, silent = false, testID }: ToggleProps) {
+export function Toggle({ value, onValueChange, accessibilityLabel, disabled = false, decorative = false, silent = false, testID }: ToggleProps) {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const reduce = useReduceMotion();
@@ -33,6 +36,20 @@ export function Toggle({ value, onValueChange, accessibilityLabel, disabled = fa
   useEffect(() => {
     animateTo(x, value ? 1 : 0, motion.duration.fast, reduce);
   }, [value, x, reduce]);
+
+  const track = [styles.track, value ? styles.on : styles.off, disabled && styles.disabled];
+  const knob = (
+    <Animated.View
+      style={[
+        styles.knob,
+        { backgroundColor: value ? colors.onAccent : colors.textMuted },
+        { transform: [{ translateX: x.interpolate({ inputRange: [0, 1], outputRange: [0, W - KNOB - PAD * 2 - 2] }) }] },
+      ]}
+    />
+  );
+  if (decorative) {
+    return <View style={track} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>{knob}</View>;
+  }
 
   return (
     <Pressable
@@ -49,24 +66,19 @@ export function Toggle({ value, onValueChange, accessibilityLabel, disabled = fa
       accessibilityRole="switch"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ checked: value, disabled }}
-      style={[styles.track, value ? styles.on : styles.off, disabled && styles.disabled, focusStyle]}
+      style={[track, focusStyle]}
     >
-      <Animated.View
-        style={[
-          styles.knob,
-          { backgroundColor: value ? colors.onAccent : colors.textMuted },
-          { transform: [{ translateX: x.interpolate({ inputRange: [0, 1], outputRange: [0, W - KNOB - PAD * 2 - 2] }) }] },
-        ]}
-      />
+      {knob}
     </Pressable>
   );
 }
 
-const makeStyles = (c: ThemeColors) =>
+const makeStyles = perTheme((c: ThemeColors) =>
   StyleSheet.create({
     track: { width: W, height: H, borderRadius: 6, borderWidth: 1, justifyContent: 'center', paddingHorizontal: PAD - 1 },
     on: { backgroundColor: c.accent, borderColor: c.accent },
     off: { backgroundColor: c.surfaceRaised, borderColor: c.borderStrong },
     disabled: { opacity: 0.4 },
     knob: { width: KNOB, height: KNOB, borderRadius: 4 },
-  });
+  }),
+);

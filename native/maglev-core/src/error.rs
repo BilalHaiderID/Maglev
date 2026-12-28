@@ -11,11 +11,14 @@ pub enum ErrorCode {
     InvalidSource,
     Duplicate,
     MetadataTimeout,
+    MemberAccessDenied,
     Network,
     NotFound,
     DiskFull,
     Permission,
     FilesMissing,
+    /// The memory card the files are on isn't there.
+    StorageUnavailable,
     Tracker,
     NotInitialized,
     EngineUnavailable,
@@ -24,6 +27,8 @@ pub enum ErrorCode {
     InvalidArgument,
     /// The torrent has no metadata yet (a magnet that is still resolving).
     NotReady,
+    StaleTransfer,
+    NotActive,
     /// The torrent is moving or checking, so the call can't run now.
     InvalidState,
     Internal,
@@ -42,6 +47,13 @@ pub enum ErrorCode {
     FileChanged,
     /// URL downloads: the link opens a web page, not a file.
     NotAFile,
+    /// A link given to a waiting download can never be taken while its site asks for a sign-in: a restart lost the
+    /// download's own link, and nothing it has can tell the file. Only adding the link anew helps.
+    AddAgain,
+    /// The site wants to check that a person is there. You do that in the browser.
+    SiteCheck,
+    /// A web page came in place of a file the browser had found.
+    PageInstead,
     /// URL downloads: the link is an HLS or DASH playlist, to be saved as a stream.
     IsStream,
     /// URL downloads: the finished file does not match the checksum.
@@ -93,18 +105,22 @@ impl ErrorCode {
         match self {
             ErrorCode::InvalidSource => "INVALID_SOURCE",
             ErrorCode::Duplicate => "DUPLICATE",
+            ErrorCode::MemberAccessDenied => "MEMBER_ACCESS_DENIED",
             ErrorCode::MetadataTimeout => "METADATA_TIMEOUT",
             ErrorCode::Network => "NETWORK",
             ErrorCode::NotFound => "NOT_FOUND",
             ErrorCode::DiskFull => "DISK_FULL",
             ErrorCode::Permission => "PERMISSION",
             ErrorCode::FilesMissing => "FILES_MISSING",
+            ErrorCode::StorageUnavailable => "STORAGE_UNAVAILABLE",
             ErrorCode::Tracker => "TRACKER",
             ErrorCode::NotInitialized => "NOT_INITIALIZED",
             ErrorCode::EngineUnavailable => "ENGINE_UNAVAILABLE",
             ErrorCode::Unsupported => "UNSUPPORTED",
             ErrorCode::InvalidArgument => "INVALID_ARGUMENT",
             ErrorCode::NotReady => "NOT_READY",
+            ErrorCode::StaleTransfer => "STALE_TRANSFER",
+            ErrorCode::NotActive => "NOT_ACTIVE",
             ErrorCode::InvalidState => "INVALID_STATE",
             ErrorCode::Internal => "INTERNAL",
             ErrorCode::Cancelled => "CANCELLED",
@@ -114,6 +130,9 @@ impl ErrorCode {
             ErrorCode::LinkExpired => "LINK_EXPIRED",
             ErrorCode::FileChanged => "FILE_CHANGED",
             ErrorCode::NotAFile => "NOT_A_FILE",
+            ErrorCode::AddAgain => "ADD_AGAIN",
+            ErrorCode::SiteCheck => "SITE_CHECK",
+            ErrorCode::PageInstead => "PAGE_INSTEAD",
             ErrorCode::IsStream => "IS_STREAM",
             ErrorCode::ChecksumMismatch => "CHECKSUM_MISMATCH",
             ErrorCode::LocalRedirect => "LOCAL_REDIRECT",
@@ -489,6 +508,8 @@ mod tests {
             serde_json::to_string(&ErrorCode::MetadataTimeout).unwrap(),
             "\"METADATA_TIMEOUT\""
         );
+        assert_eq!(serde_json::to_string(&ErrorCode::MemberAccessDenied).unwrap(), "\"MEMBER_ACCESS_DENIED\"");
+        assert_eq!(ErrorCode::MemberAccessDenied.as_str(), "MEMBER_ACCESS_DENIED");
         assert_eq!(ErrorCode::MetadataTimeout.as_str(), "METADATA_TIMEOUT");
         assert_eq!(
             serde_json::to_string(&ErrorCode::Cancelled).unwrap(),

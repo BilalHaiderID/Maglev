@@ -94,6 +94,22 @@ const hueGap = (a, b) => {
     }
   }
 
+  console.log('Found button (signs >= 4.5, the line >= 3)');
+  const { FOUND_SIGNS } = await import('../utils/browser/foundButton.ts');
+  for (const name of NAMES) {
+    for (const mode of MODES) {
+      for (const pureBlack of mode === 'oled' ? [false, true] : [false]) {
+        const c = buildColors(mode, name, pureBlack);
+        const tag = `${name} ${mode}${pureBlack ? ' pure' : ''}`;
+        // The number is onAccent on the accent, checked above.
+        for (const [sign, s] of Object.entries(FOUND_SIGNS)) check(`${tag}: ${sign} sign on the button`, contrast(c[s.color], c.surface) >= MIN, contrast(c[s.color], c.surface).toFixed(2));
+        check(`${tag}: line on its track`, contrast(c.download, c.border) >= 3, contrast(c.download, c.border).toFixed(2));
+        check(`${tag}: edge of the button`, contrast(c.borderStrong, c.surface) >= 3, contrast(c.borderStrong, c.surface).toFixed(2));
+        check(`${tag}: downloading and finished differ`, c.download !== c.accentText);
+      }
+    }
+  }
+
   console.log('hue distance from danger (>= 20 degrees)');
   const dangers = [...new Set(MODES.map((m) => palettes[m].danger).concat('#FF3366'))];
   for (const name of NAMES) {
@@ -110,9 +126,9 @@ const hueGap = (a, b) => {
   }
 
   console.log('tab group colours (>= 3 on page, cards and raised surface)');
-  const GROUP_NAMES = ['blue', 'purple', 'pink', 'red', 'orange', 'yellow', 'green', 'cyan', 'grey'];
+  const GROUP_NAMES = ['blue', 'purple', 'pink', 'red', 'orange', 'yellow', 'green', 'cyan', 'brown', 'grey'];
   const { GROUP_COLORS } = await import('../utils/browser/tabs.ts');
-  check('the nine group colours, in the same order as the tab state', JSON.stringify([...GROUP_COLORS]) === JSON.stringify(GROUP_NAMES));
+  check('the ten group colours, in the same order as the tab state', JSON.stringify([...GROUP_COLORS]) === JSON.stringify(GROUP_NAMES));
   check('lime is not a group colour', !GROUP_NAMES.includes('lime') && !Object.values(theme.groupColors).some((v) => v.dark === accents.lime.bright));
   for (const mode of MODES) {
     for (const pureBlack of mode === 'oled' ? [false, true] : [false]) {

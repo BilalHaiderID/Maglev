@@ -1,3 +1,4 @@
+import { removalSummary, type RemovalTarget } from '../../utils/transferRemoval';
 import { useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'expo-router';
 import { maglevEngine, type DownloadOptions, type DownloadSnapshot, type EngineResult } from 'maglev-engine';
@@ -5,6 +6,9 @@ import { useEngineActions } from '../../context/EngineContext';
 import { notices } from '../../constants/copy';
 import {
   FRESH_LINK_FAILED_TEXT,
+  MOVED_TO_PHONE_TEXT,
+  MOVE_TO_PHONE_FAILED_TEXT,
+  MOVING_TO_PHONE_TEXT,
   OPEN_FOLDER_FAILED_TEXT,
   SHARE_FAILED_TEXT,
   actionRoute,
@@ -12,6 +16,8 @@ import {
   type DownloadAction,
 } from '../../utils/downloadCopy';
 import { openWithHelp } from '../../utils/openFile';
+import { openBrowser } from '../../utils/browser/openBrowser';
+import { sessionPage, sessionWhy } from '../../utils/browser/sessionHandOff';
 import { refreshVideoSiteDownload } from './useVideoSiteRefresh';
 import { downloadTarget, type SubtitleTarget } from '../subtitles/flow';
 
@@ -33,7 +39,7 @@ export interface DownloadActions {
   pause: (id: string) => void;
   resume: (id: string) => void;
   /** Keeping the files goes through the Undo window; deleting them happens now (the caller confirms first). */
-  remove: (id: string, deleteFiles: boolean) => Promise<boolean>;
+  remove: (target: RemovalTarget, deleteFiles: boolean) => Promise<boolean>;
   /** Speed limit for this download in bytes per second, 0 = no limit. Resolves false when the engine refused it. */
   setLimit: (id: string, downLimitBps: number) => Promise<boolean>;
   /**
@@ -51,7 +57,7 @@ export interface DownloadActions {
 
 export function useDownloadActions(): DownloadActions {
   const router = useRouter();
-  const { showNotice, pauseDownload, resumeDownload, retryDownload, removeDownload, setDownloadLimits, refreshDownloadUrl, resumeHeldNotice } = useEngineActions();
+  const { showNotice, pauseDownload, resumeDownload, retryDownload, removeTransfer, removeTransfers, setDownloadLimits, refreshDownloadUrl, resumeHeldNotice } = useEngineActions();
   const inFlightRef = useRef(new Set<string>());
 
   const open = useCallback(
@@ -97,7 +103,13 @@ export function useDownloadActions(): DownloadActions {
   );
   const pause = useCallback((id: string) => void pauseDownload(id), [pauseDownload]);
   const resume = useCallback((id: string) => void resumeDownload(id), [resumeDownload]);
-  const remove = useCallback((id: string, deleteFiles: boolean) => removeDownload(id, deleteFiles), [removeDownload]);
+  const remove = useCallback(async (target: RemovalTarget, deleteFiles: boolean) => {
+    if (!deleteFiles) return removeTransfers([target]);
+    const result = await removeTransfer(target, true);
+    const message = removalSummary([result]);
+    if (message) showNotice({ message, error: true });
+    return result === 'removed' || result === 'partial';
+  }, [removeTransfer, removeTransfers, showNotice]);
   const setLimit = useCallback((id: string, bps: number) => setDownloadLimits(id, bps), [setDownloadLimits]);
   const newLink = refreshDownloadUrl;
   const findSubtitles = useCallback((d: DownloadSnapshot) => downloadTarget(d), []);
@@ -128,6 +140,13 @@ export function useDownloadActions(): DownloadActions {
         case 'newLink':
           openPage(d.id);
           break;
+        // The site stopped it for you: its page, where you do the check or sign in, and the download goes on by itself.
+        case 'openSite': {
+          const url = sessionPage(d);
+          if (url) openBrowser(router, { url, newTab: true, relink: d.id, session: sessionWhy(d) });
+          else openPage(d.id);
+          break;
+        }
         case 'freshLink':
           if (inFlightRef.current.has(d.id)) break;
           // A debrid file: its job asks the service for a new link, keeping the bytes already here.
@@ -161,6 +180,19 @@ export function useDownloadActions(): DownloadActions {
           break;
         case 'resumeAnyway':
           resumeAnyway(d.id);
+          break;
+        // Too big for the card's format: the file goes from app storage to Download/Maglev on the phone.
+        case 'moveToPhone':
+          if (inFlightRef.current.has(d.id)) break;
+          inFlightRef.current.add(d.id);
+          showNotice({ message: MOVING_TO_PHONE_TEXT });
+          void maglevEngine
+            .moveToPhoneStorage(d.id)
+            .then((res) => showNotice({ message: res.ok ? MOVED_TO_PHONE_TEXT(res.folder) : res.debugMessage || MOVE_TO_PHONE_FAILED_TEXT }))
+            .catch(() => showNotice({ message: MOVE_TO_PHONE_FAILED_TEXT }))
+            .finally(() => {
+              inFlightRef.current.delete(d.id);
+            });
           break;
         // 'remove' is the card's own sheet step (it calls onPress); the page has Remove in its menu.
       }

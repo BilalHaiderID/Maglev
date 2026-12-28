@@ -1,5 +1,6 @@
 // Video sites. Pure helpers: which links are video pages, and the quality list built from the format list the
 // native side reads from the page. Plain node can import this file.
+import { sha256Hex } from './search/sha256.ts';
 import { sizeLabel } from '../constants/format.ts';
 import { videoSitesCopy } from '../constants/copy.ts';
 import type { AudioCodec, AudioSource } from './audioLadder.ts';
@@ -11,11 +12,12 @@ import { snapchatCopy } from '../constants/copy.ts';
  * Hosts whose links can be video pages, not files. A subdomain counts (m.youtube.com, www.instagram.com). The list is
  * constants/videoHosts.json, shared with Kotlin; the longest name is tried first so clips.twitch.tv beats twitch.tv.
  */
-const RULES = [...VIDEO_HOST_RULES].sort((a, b) => b.host.length - a.host.length);
-export const VIDEO_SITE_HOSTS: readonly string[] = VIDEO_HOST_RULES.map((h) => h.host);
-const PAGE_PATHS: Record<string, RegExp> = Object.fromEntries(VIDEO_HOST_RULES.map((h) => [h.host, new RegExp(h.path)]));
-const PAGE_QUERIES: Record<string, RegExp> = Object.fromEntries(VIDEO_HOST_RULES.filter((h) => h.query).map((h) => [h.host, new RegExp(h.query as string)]));
-const LIST_PATHS: Record<string, RegExp> = Object.fromEntries(VIDEO_HOST_RULES.filter((h) => h.list).map((h) => [h.host, new RegExp(h.list as string)]));
+const ALL_HOSTS = VIDEO_HOST_RULES.flatMap((h) => [h, ...(h.also ?? []).map((host) => ({ ...h, host }))]);
+const RULES = [...ALL_HOSTS].sort((a, b) => b.host.length - a.host.length);
+export const VIDEO_SITE_HOSTS: readonly string[] = ALL_HOSTS.map((h) => h.host);
+const PAGE_PATHS: Record<string, RegExp> = Object.fromEntries(ALL_HOSTS.map((h) => [h.host, new RegExp(h.path)]));
+const PAGE_QUERIES: Record<string, RegExp> = Object.fromEntries(ALL_HOSTS.filter((h) => h.query).map((h) => [h.host, new RegExp(h.query as string)]));
+const LIST_PATHS: Record<string, RegExp> = Object.fromEntries(ALL_HOSTS.filter((h) => h.list).map((h) => [h.host, new RegExp(h.list as string)]));
 
 /** Most heights offered. */
 export const MAX_QUALITIES = 8;
@@ -111,6 +113,14 @@ export function isReadableSiteUrl(url: string): boolean {
   return videoSiteName(url) === 'VK' ? isVideoLink(url) : true;
 }
 
+/**
+ * The video page PageScan.embedPage gives a player whose site is not on the list. Never a file: it opens Add a link,
+ * which tries any page.
+ */
+export function isEmbeddedVideoPage(url: string): boolean {
+  return /^https:\/\/www\.dailymotion\.com\/video\/[A-Za-z0-9]+$/.test(url);
+}
+
 /** True for any link on a music site (JioSaavn, YouTube Music, SoundCloud, Bandcamp, Audiomack): it opens on Audio. Mirrors `VideoHosts.isMusic`. */
 export function isMusicLink(url: string): boolean {
   const host = videoSiteHost(url);
@@ -133,24 +143,33 @@ export function isVideoPageUrl(url: string): boolean {
 
 /** One file to fetch. `size` is set only when the site states it exactly (it lets the engine fetch in ranged chunks). */
 export interface VideoSitePart {
+  /** Local evidence for a pending tap. The link itself may expire between reads. */
+  soundIdentity?: { language: string; rank: number | null; isDescription: boolean };
+  /** Different identified languages share this HLS address at the same height. */
+  sharedStreamSoundConflict?: true;
   url: string;
   headers: Record<string, string>;
   size: number | null;
 }
 
-/** #352's two sound qualities: Small is the smallest track when it is clearly smaller, Normal the best. */
-export type SoundQuality = 'small' | 'normal';
+/** Automatic choices follow the picture height. An explicit choice follows the displayed AAC bitrate. */
+export type SoundQuality = 'small' | 'normal' | `kbps-${number}`;
 
 export interface VideoSiteAudioOption {
   tier: SoundQuality;
   id: string;
-  /** "Small · 4 MB", "Normal · 10 MB", or "Small" / "Normal" when the size is unknown. */
+  /** AAC bitrate and file size, when known. */
   label: string;
   abrKbps: number | null;
   estBytes: number | null;
   /** True when `estBytes` is the file's real length, false when it is an estimate. */
   sizeExact: boolean;
   part: VideoSitePart;
+}
+
+/** The highest and lowest rates can change places on a new read. Match what the chip showed. */
+export function soundChoice(option: VideoSiteAudioOption): SoundQuality {
+  return option.abrKbps === null ? option.tier : `kbps-${Math.round(option.abrKbps)}`;
 }
 
 /**
@@ -271,6 +290,7 @@ export interface VideoSiteInfo {
 
 /** One video of a post with photos: its place (1-based, counting the photos too), its picture and length when known. */
 export interface VideoSitePostVideo {
+  mediaId?: string;
   position: number;
   thumbnail: string | null;
   durationSec: number | null;
@@ -281,12 +301,13 @@ export interface VideoSitePostVideo {
  * place in the post (`position`, 1-based, counting the videos too). `preview` is a small size for a list row.
  */
 export interface VideoSitePhoto {
+  mediaId?: string;
   url: string;
   width: number | null;
   height: number | null;
   ext: string;
   position: number;
-  preview: string;
+  preview: string | null;
 }
 
 export type VideoSiteErrorCode =
@@ -295,12 +316,13 @@ export type VideoSiteErrorCode =
   | 'PLAYLIST_EMPTY' | 'READ_TIMEOUT' | 'LAN_ADDRESS' | 'SITE_SNAPCHAT_DOWN' | 'SITE_SNAPCHAT_STORY'
   | 'SITE_SIGN_IN_REFUSED' | 'SITE_BLOCKED_WITH_SIGN_IN' | 'SITE_RATE_LIMITED' | 'SIGN_IN_PRIVATE'
   | 'SIGN_IN_BROWSER_UNSUPPORTED' | 'SIGN_IN_MISSING' | 'SIGN_IN_FILE_UNREADABLE' | 'SIGN_IN_UNAVAILABLE' | 'NETWORK'
-  | 'SITE_JS_ENGINE_FAILED' | 'SITE_BLOCKS_READER';
+  | 'SITE_RESTORE_PENDING' | 'SITE_READER_FAILED' | 'SITE_JS_ENGINE_FAILED' | 'SITE_BLOCKS_READER'
+  | 'SITE_MAY_NEED_LOGIN' | 'SITE_PHOTOS_REFUSED';
 
 /** The codes that mean "your account": the error block, the card and the notification take their rules from this list. */
 export const SIGN_IN_ERROR_CODES: readonly VideoSiteErrorCode[] = [
   'SITE_NEEDS_LOGIN', 'SITE_SIGN_IN_REFUSED', 'SITE_BLOCKED_WITH_SIGN_IN', 'SITE_RATE_LIMITED', 'SIGN_IN_PRIVATE',
-  'SIGN_IN_BROWSER_UNSUPPORTED', 'SIGN_IN_MISSING', 'SIGN_IN_FILE_UNREADABLE', 'SIGN_IN_UNAVAILABLE',
+  'SIGN_IN_BROWSER_UNSUPPORTED', 'SIGN_IN_MISSING', 'SIGN_IN_FILE_UNREADABLE', 'SIGN_IN_UNAVAILABLE', 'SITE_MAY_NEED_LOGIN',
 ];
 
 /** What a failed read says beside its code (`EngineResult.details`, a failed job's or queue entry's `site` and `source`). */
@@ -315,11 +337,11 @@ export interface VideoSiteErrorDetails {
  * and `videoSiteErrorMessage` puts the site in.
  */
 export const VIDEO_SITE_MESSAGES: Record<VideoSiteErrorCode, string> = {
-  SITE_NOT_SUPPORTED: "No video Maglev can read here. Open it in Maglev's browser to find the video.",
+  SITE_NOT_SUPPORTED: "No media Maglev can save here. Open it in Maglev's browser to look there.",
   SITE_NEEDS_LOGIN: 'This site only shows this video to people who are signed in.',
   SITE_FAILED: "Couldn't read this video. Try again.",
-  /** The page has no video (a picture or text post). Nothing to retry; Maglev's browser can still show the post. */
-  SITE_NO_VIDEO: "There's no video in this post. Open it in Maglev's browser to see it.",
+  /** The page has nothing to save (a text post). Nothing to retry; Maglev's browser can still show the post. */
+  SITE_NO_VIDEO: "There's no media Maglev can save here. Open it in Maglev's browser to see it.",
   /** The page lists video, but none of it is a file Maglev can save. The browser may still find one. */
   SITE_NO_FORMAT: "The site offers it in a way Maglev can't save yet. Open it in Maglev's browser to look for another copy.",
   VIDEO_SITES_UNAVAILABLE: "Video sites aren't available in this build.",
@@ -329,15 +351,15 @@ export const VIDEO_SITE_MESSAGES: Record<VideoSiteErrorCode, string> = {
    */
   VIDEO_SITES_OUTDATED:
     'Video support still runs the version that came with the app, and sites refuse it. Maglev gets the new one by itself on Wi-Fi, or tap Update now.',
-  /** Only HLS or DASH pieces: the browser's Find videos can save the stream. */
-  SITE_STREAM_ONLY: "This site sends the video in small pieces. Open it in Maglev's browser, play it, then tap the video in Find videos.",
+  /** Only HLS or DASH pieces: the browser's Found list can save the stream. */
+  SITE_STREAM_ONLY: "This site sends the video in small pieces. Open it in Maglev's browser, play it, then tap the video in Found.",
   SITE_PROTECTED: "The site locks this video, so Maglev can't save it.",
   SITE_UNAVAILABLE: 'It may be private, removed or blocked where you are.',
   SITE_UPCOMING: "Try again once it's out.",
   STREAM_LIVE: 'Maglev can save it once the stream has ended.',
   PLAYLIST_EMPTY: "It's empty, or every video in it is private or removed.",
   READ_TIMEOUT: "The site didn't answer in time. Try again.",
-  LAN_ADDRESS: "Maglev doesn't read video from addresses on your own network.",
+  LAN_ADDRESS: "Maglev doesn't read media from addresses on your own network.",
   /** Snapchat's reader is broken until it updates itself: nothing to retry now, and the browser can't save it either. */
   SITE_SNAPCHAT_DOWN: snapchatCopy.down,
   /** A Snapchat story or profile: no reader saves these. */
@@ -352,10 +374,16 @@ export const VIDEO_SITE_MESSAGES: Record<VideoSiteErrorCode, string> = {
   SIGN_IN_FILE_UNREADABLE: "Maglev can't open the cookies file you imported any more.",
   SIGN_IN_UNAVAILABLE: "Maglev couldn't use your account just now. Try again.",
   NETWORK: 'Connect to the internet, then try again.',
+  SITE_RESTORE_PENDING: "Restart Maglev to restore the previous video reader. Then open the link again.",
+  SITE_READER_FAILED: "The video reader couldn't start. In Android Settings, open Apps → Maglev → Storage. If Maglev is on an SD card, move the app to internal storage. Leave your download folder as it is. Then try again.",
   /** YouTube needs the JavaScript engine the app ships, and it doesn't run on this phone: a newer reader can't help. */
-  SITE_JS_ENGINE_FAILED: "YouTube needs a part of Maglev that doesn't run on this phone. Reinstalling Maglev may fix it.",
+  SITE_JS_ENGINE_FAILED: "The YouTube helper failed its check. If Maglev is on an SD card, move the app to internal storage and try again. Leave your download folder as it is.",
   /** The site sent a check page that keeps programs out. Reading again gets the same page, so there is no Try again. */
   SITE_BLOCKS_READER: "This site isn't letting Maglev read this page right now. Open it in Maglev's browser instead.",
+  /** A post site turned away a read without an account and didn't say why. */
+  SITE_MAY_NEED_LOGIN: "This site didn't show this post. It may need an account, or it was removed.",
+  /** X gives a post's video but refuses its photos to everyone. */
+  SITE_PHOTOS_REFUSED: "There's no video in this post. If it has photos, X doesn't let Maglev read them. Open it in Maglev's browser to see them.",
 };
 
 /** The read failed because video support still runs the copy that came with the app: offer Update now. */
@@ -383,6 +411,7 @@ export function videoSiteErrorAction(code: string | undefined): { primary: Video
     case 'SIGN_IN_FILE_UNREADABLE':
     case 'SIGN_IN_BROWSER_UNSUPPORTED':
     case 'SIGN_IN_UNAVAILABLE':
+    case 'SITE_MAY_NEED_LOGIN':
       return { primary: 'open', secondary: 'close' };
     case 'SITE_RATE_LIMITED':
       return { primary: 'close', secondary: null };
@@ -392,12 +421,14 @@ export function videoSiteErrorAction(code: string | undefined): { primary: Video
     case 'SITE_UNAVAILABLE':
     case 'SITE_NO_VIDEO':
     case 'PLAYLIST_EMPTY':
+    case 'SITE_PHOTOS_REFUSED':
       return { primary: 'browser', secondary: 'close' };
     case 'SITE_PROTECTED':
     case 'SITE_UPCOMING':
     case 'SITE_SNAPCHAT_DOWN':
     case 'SITE_SNAPCHAT_STORY':
     case 'LAN_ADDRESS':
+    case 'SITE_RESTORE_PENDING':
     case 'VIDEO_SITES_UNAVAILABLE':
       return { primary: 'close', secondary: null };
     case 'STREAM_LIVE':
@@ -407,6 +438,7 @@ export function videoSiteErrorAction(code: string | undefined): { primary: Video
     case 'VIDEO_SITES_OUTDATED':
       return { primary: 'update', secondary: 'close' };
     case 'NETWORK':
+    case 'SITE_READER_FAILED':
       return { primary: 'retry', secondary: 'close' };
     default:
       return { primary: 'retry', secondary: 'browser' };
@@ -428,17 +460,28 @@ export function videoJobAction(code: string | undefined): VideoJobStep {
       return 'try_again';
     case 'SITE_PROTECTED':
     case 'LAN_ADDRESS':
+    case 'SITE_RESTORE_PENDING':
     case 'VIDEO_SITES_UNAVAILABLE':
     case 'SITE_RATE_LIMITED':
       return 'show';
     case 'PERMISSION':
     case 'DISK_FULL':
+    case 'FILE_TOO_LARGE':
       return 'storage';
   }
   const { primary, secondary } = videoSiteErrorAction(code);
   const step = primary !== 'close' ? primary : secondary ?? 'close';
   const wire: Record<VideoSiteErrorStep, VideoJobStep> = { browser: 'open_browser', retry: 'try_again', update: 'update', open: 'open', close: 'show' };
   return wire[step];
+}
+
+/**
+ * The read failed for no reason Maglev knows (Try again, then Maglev's browser): another app may still manage the link.
+ * A video the site locks, or one that needs an account, has its own answer and never comes here.
+ */
+export function offersOtherApps(code: string | undefined): boolean {
+  const { primary, secondary } = videoSiteErrorAction(code);
+  return primary === 'retry' && secondary === 'browser';
 }
 
 /** The error's main action opens Maglev's browser instead of offering a retry. */
@@ -466,12 +509,16 @@ export function isVideoSiteErrorCode(code: string | undefined | null): code is V
  * one. Never the engine's own text; an unknown code reads as a failed read. `details` is `EngineResult.details` (or a
  * job's or queue entry's `site` and `source`). Mirrors `QuickShareText.errorBody`.
  */
-export function videoSiteErrorMessage(code: string | undefined, details?: VideoSiteErrorDetails | null, post = false): string {
+export function videoSiteErrorMessage(code: string | undefined, details?: VideoSiteErrorDetails | null, post = false, song = false, page = false): string {
   const known = (code ?? '') as VideoSiteErrorCode;
   const site = details?.site?.trim() || null;
   switch (known) {
+    case 'SITE_NO_VIDEO':
+      return post ? "Maglev couldn't find any photos or videos to save. Open the post in Maglev's browser." : VIDEO_SITE_MESSAGES.SITE_NO_VIDEO;
     case 'SITE_NEEDS_LOGIN':
       return `${site ?? 'This site'} only shows this ${post ? 'post' : 'video'} to people who are signed in.`;
+    case 'SITE_MAY_NEED_LOGIN':
+      return `${site ?? 'This site'} didn't show this post. It may need an account, or it was removed.`;
     case 'SITE_SIGN_IN_REFUSED':
       return post
         ? `Your ${site ? `${site} ` : ''}account can't see this post. It may be for members only or private.`
@@ -486,7 +533,8 @@ export function videoSiteErrorMessage(code: string | undefined, details?: VideoS
         : VIDEO_SITE_MESSAGES.SITE_RATE_LIMITED;
     default: {
       const text = VIDEO_SITE_MESSAGES[known] ?? VIDEO_SITE_MESSAGES.SITE_FAILED;
-      // Only the general failure names the kind of page; every other message already says what is wrong.
+      if (song && text === VIDEO_SITE_MESSAGES.SITE_FAILED) return "Couldn't read this song. Try again.";
+      if (page && text === VIDEO_SITE_MESSAGES.SITE_FAILED) return "Couldn't read this link. Try again.";
       return post && text === VIDEO_SITE_MESSAGES.SITE_FAILED ? POST_FAILED_MESSAGE : text;
     }
   }
@@ -499,6 +547,33 @@ const POST_SITE_NAMES = new Set(['Instagram', 'X', 'Bluesky', 'Pinterest', 'Tumb
 export function isPostLink(url: string): boolean {
   const name = videoSiteName(url);
   return name !== null && POST_SITE_NAMES.has(name);
+}
+
+/** Sites that hold photos, walls and posts beside videos, and short links to either. */
+const MIXED_HOSTS = new Set(['facebook.com', 'tiktok.com', 'vk.com', 'vk.ru']);
+
+/** What a link is before anything is read, which decides the words: "video", "song", "post" or, for a page Maglev doesn't know, "media". */
+export type LinkKind = 'video' | 'song' | 'post' | 'page';
+
+/** A post can hold photos or a video and an unknown page anything, so only a video site's link is called a video. Mirrors `VideoHosts.kind`. */
+export function linkKind(url: string): LinkKind {
+  if (isMusicLink(url)) return 'song';
+  if (isPostLink(url)) return 'post';
+  const host = videoSiteHost(url);
+  if (host === null || (MIXED_HOSTS.has(host) && !isVideoLink(url))) return 'page';
+  return 'video';
+}
+
+/**
+ * The line while a link is read, by what Maglev knows about it before the read. [page] is a read of a page that isn't on
+ * the site list, and [again] a second read on Download options. `QuickShareText` holds the card's words.
+ */
+export function readingLine(url: string, page = false, again = false): string {
+  const kind = linkKind(url);
+  const what = kind === 'song' ? 'song' : kind === 'video' ? 'video' : 'media';
+  if (again) return `Checking the ${what} again…`;
+  if (page && kind !== 'song') return `Looking for ${kind === 'video' ? 'a video' : 'media'} on this page…`;
+  return `Reading the ${what}…`;
 }
 
 const POST_FAILED_MESSAGE = "Couldn't read this post. Try again.";
@@ -533,6 +608,10 @@ interface Cand {
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+const locked = (f: RawFormat): boolean => {
+  const value: unknown = f.has_drm;
+  return value === true || (typeof value === 'string' && value.toLowerCase() === 'true');
+};
 
 /** The quality of a picture is its short edge: 1280x720 and 720x1280 are both 720p. Falls back to the height alone. */
 function shortEdge(f: RawFormat): number | null {
@@ -561,19 +640,31 @@ function streamUrlOf(f: RawFormat): string | null {
 
 /** A stream Maglev's stream path can save as one track: a playlist that is not locked. Whether it carries a picture is `kindOf`'s question. */
 function isStream(f: RawFormat): boolean {
-  return streamKindOf(f) !== null && streamUrlOf(f) !== null && f.has_drm !== true;
+  return streamKindOf(f) !== null && streamUrlOf(f) !== null && !locked(f);
 }
 
 type Kind = 'audio' | 'video' | 'single';
 
+/** Extensions that only ever name a sound file. Kotlin's `VideoSiteInfo.SOUND_EXT` is the same list. */
+const SOUND_EXT = /^(?:mp3|m4a|aac|ogg|oga|opus|flac|wav)$/i;
+
 /**
- * `vcodec: none` is audio only. A real video codec with `acodec: none` is video only. Anything else is one file with
- * sound (X reports neither codec; Instagram's plain files report a missing video codec and `acodec: none`).
+ * A sound file the site didn't mark as one: a plain file (not a playlist) with a sound extension, no picture codec and
+ * no picture size. A file with any other extension is not guessed to be sound.
+ */
+function isUnmarkedSound(f: RawFormat): boolean {
+  return !f.vcodec && num(f.width) === null && num(f.height) === null && streamKindOf(f) === null && SOUND_EXT.test(f.ext ?? '');
+}
+
+/**
+ * `vcodec: none` is audio only, and so is a sound file nobody marked (`isUnmarkedSound`). A real video codec with
+ * `acodec: none` is video only. Anything else is one file with sound (X reports neither codec; Instagram's plain files
+ * report a missing video codec and `acodec: none`).
  */
 function kindOf(f: RawFormat): Kind {
   if (f.vcodec === 'none') return 'audio';
   if (f.acodec === 'none' && typeof f.vcodec === 'string' && f.vcodec !== '') return 'video';
-  return 'single';
+  return isUnmarkedSound(f) ? 'audio' : 'single';
 }
 
 const quality = (c: Cand): number => num(c.fmt.tbr) ?? num(c.fmt.abr) ?? 0;
@@ -712,13 +803,77 @@ function hdrCodecRank(vcodec: string | null | undefined): number {
   return (vcodec ?? '').trim().toLowerCase().startsWith('av01') ? 1 : 0;
 }
 
+/** Normalize the reader and playlist language tags for exact comparisons. */
+export function normalizedSoundLanguage(value: unknown): string | undefined {
+  const language = typeof value === 'string' ? value.trim().toLowerCase().replace(/_/g, '-') : '';
+  return language && !/^(und|mul|zxx|unknown)(-|$)/.test(language) ? language : undefined;
+}
+
+/** Keep the site's language and role on the actual rendition, including streams outside the AAC picker. */
+function soundIdentity(f: RawFormat): VideoSitePart['soundIdentity'] {
+  const language = normalizedSoundLanguage(f.language);
+  if (!language) return undefined;
+  return { language, rank: f.language_preference ?? null, isDescription: isDescriptionTrack(f) };
+}
+
+/**
+ * What a row's sound has to match after a read again. A renewed URL or different automatic bitrate is fine. A different sound or a
+ * switch between Audio and Video needs review. A site that names no language has nothing more to compare, so the key is then
+ * the kind of row and its quality [pick], with a null label: nothing the person saw has changed while both stay the same.
+ * Null when the row's address holds several languages and the row doesn't say which.
+ */
+export function optionSoundIdentity(
+  option: VideoSiteOption | null, pick: string, choice: SoundQuality | null = null,
+): { key: string; label: string | null; rate: SoundQuality | null } | null {
+  if (!option) return null;
+  const sound = (option.audio ?? option.video).soundIdentity;
+  const rate = option.audio ? choice : null;
+  if (!sound) {
+    if (option.video.sharedStreamSoundConflict || option.audio?.sharedStreamSoundConflict) return null;
+    return { key: JSON.stringify([option.audioOnly, null, pick]), label: null, rate };
+  }
+  return {
+    rate,
+    key: JSON.stringify([option.audioOnly, sound.language, sound.rank, sound.isDescription]),
+    label: soundLabel(languageName(sound.language), sound.isDescription, sound.rank === 10),
+  };
+}
+
 function part(f: RawFormat): VideoSitePart {
-  return { url: f.url as string, headers: { ...(f.http_headers ?? {}) }, size: num(f.filesize) };
+  return { url: f.url as string, headers: { ...(f.http_headers ?? {}) }, size: num(f.filesize), soundIdentity: soundIdentity(f) };
+}
+
+function streamSoundKey(f: RawFormat): string | null {
+  const kind = kindOf(f);
+  if (streamKindOf(f) !== 'hls' || kind === 'video') return null;
+  return JSON.stringify([streamUrlOf(f), kind, kind === 'audio' ? null : num(f.height)]);
+}
+
+/** Keep the evidence from every stream before filtering rows to the chosen language. */
+function streamSoundConflicts(streams: readonly Cand[]): Set<string> {
+  const firstLanguage = new Map<string, string>();
+  const conflicts = new Set<string>();
+  for (const { fmt } of streams) {
+    const key = streamSoundKey(fmt);
+    const language = normalizedSoundLanguage(fmt.language);
+    if (key === null || !language) continue;
+    const first = firstLanguage.get(key);
+    if (!first) firstLanguage.set(key, language);
+    else if (first !== language) conflicts.add(key);
+  }
+  return conflicts;
 }
 
 /** The part of a stream format: its playlist, with the headers yt-dlp says the player sends. */
-function streamPart(f: RawFormat): VideoSitePart {
-  return { url: streamUrlOf(f) as string, headers: { ...(f.http_headers ?? {}) }, size: null };
+function streamPart(f: RawFormat, conflicts: ReadonlySet<string>): VideoSitePart {
+  const key = streamSoundKey(f);
+  return {
+    url: streamUrlOf(f) as string,
+    headers: { ...(f.http_headers ?? {}) },
+    size: null,
+    soundIdentity: soundIdentity(f),
+    ...(key !== null && conflicts.has(key) ? { sharedStreamSoundConflict: true } : {}),
+  };
 }
 
 /** A stream's size is never stated: the bitrate (audio streams give `abr`) times the length, or null when either is unknown. */
@@ -781,9 +936,9 @@ function sizesTrusted(r: Record<string, unknown>): boolean {
   return page ? isVideoSiteUrl(page) : true;
 }
 
-/** #352's chip label: "Small (4 MB)", or the word alone when the size is unknown. */
-function audioChipLabel(word: string, est: number | null, exact: boolean): string {
-  return est ? `${word} (${sizeLabel(est, exact)})` : word;
+function audioRate(c: Cand): number | null {
+  const rate = num(c.fmt.abr) ?? num(c.fmt.tbr);
+  return rate === null ? null : Math.round(rate);
 }
 
 const rankOf = (c: Cand): number | null =>
@@ -798,24 +953,39 @@ function trackKeyOf(c: Cand): string {
   return isDescriptionTrack(c.fmt) ? `${base}#ad` : base;
 }
 
-/** The two sound qualities of one language: Normal is its best track, Small its smallest when clearly smaller. */
-function tiersOf(pool: Cand[]): { normal: Cand; small: Cand | null } | null {
+/** Offer each distinct AAC rate. Only a clear size saving changes the low-resolution default. */
+function tiersOf(pool: Cand[]): Map<SoundQuality, Cand> {
   // Prefer stereo/mono over multi-channel surround (e.g. YouTube 5.1 formats 256/258, two to three times the
   // stereo size) so low qualities don't carry a surround audio track bigger than a higher muxed quality.
   const stereo = pool.filter((c) => (num(c.fmt.audio_channels) ?? 2) <= 2);
   const use = stereo.length > 0 ? stereo : pool;
   const normal = best(use);
-  if (!normal) return null;
+  const tiers = new Map<SoundQuality, Cand>();
+  if (!normal) return tiers;
   const low = smallest(use);
-  return { normal, small: low && low !== normal && quality(low) <= quality(normal) * 0.75 ? low : null };
+  const small = low && low !== normal && quality(low) <= quality(normal) * 0.75 ? low : null;
+  const highRate = audioRate(normal);
+  const lowRate = small ? audioRate(small) : null;
+  if (small && lowRate !== highRate) tiers.set('small', small);
+  const rates = new Map<number, Cand>();
+  for (const c of use) {
+    const rate = audioRate(c);
+    if (!rate || rate === highRate || rate === lowRate) continue;
+    rates.set(rate, c);
+  }
+  for (const [rate, c] of [...rates].sort(([a], [b]) => a - b)) tiers.set(`kbps-${rate}`, c);
+  tiers.set('normal', normal);
+  return tiers;
 }
 
-function audioOption(tier: SoundQuality, c: Cand): VideoSiteAudioOption {
-  const est = sizeOf(c.fmt);
+function audioOption(tier: SoundQuality, c: Cand, duration: number | null): VideoSiteAudioOption {
+  const est = sizeOf(c.fmt) ?? streamSizeOf(c.fmt, duration);
+  const rate = audioRate(c);
+  const label = rate ? `AAC · ${rate} kbps` : 'AAC';
   return {
     tier,
     id: String(c.fmt.format_id ?? `audio-${c.index}`),
-    label: audioChipLabel(tier === 'small' ? 'Small' : 'Normal', est, isExactSize(c.fmt)),
+    label: est ? `${label} (${sizeLabel(est, isExactSize(c.fmt))})` : label,
     abrKbps: num(c.fmt.abr) ?? num(c.fmt.tbr),
     estBytes: est,
     sizeExact: est !== null && isExactSize(c.fmt),
@@ -832,14 +1002,15 @@ function audioCodecOf(f: RawFormat): AudioCodec | null {
   if (ac === 'mp3') return 'mp3';
   if (ac === 'flac') return 'flac';
   if (ac.startsWith('pcm') || ext === 'wav') return 'wav';
-  return ac === '' && ext === 'm4a' ? 'aac' : null;
+  // QingTing names the extension as the codec.
+  if ((ac === '' || ac === 'm4a') && ext === 'm4a') return 'aac';
+  return ac === '' && (ext === 'mp3' || ext === 'opus' || ext === 'flac') ? ext : null;
 }
 
 const SOURCE_EXT: Record<AudioCodec, string> = { opus: 'opus', aac: 'm4a', mp3: 'mp3', flac: 'flac', wav: 'wav' };
 
 function audioSource(c: Cand, codec: AudioCodec, duration: number | null): AudioSource {
-  const rate = num(c.fmt.abr) ?? num(c.fmt.tbr);
-  const kbps = rate === null ? null : Math.round(rate);
+  const kbps = audioRate(c);
   const listed = sizeOf(c.fmt);
   return {
     id: String(c.fmt.format_id ?? `audio-${c.index}`),
@@ -853,34 +1024,22 @@ function audioSource(c: Cand, codec: AudioCodec, duration: number | null): Audio
 }
 
 /**
- * The sound ladder's sources: every sound-only plain file of the sound track in use, in any codec Maglev saves (a
- * track that only exists as Opus still counts), skipping `-drc` copies and locked files and preferring stereo. With no
- * plain file at all, a site that only streams gives its AAC playlists. `trackKey` is the track `options` use; when
- * that track has no sound-only file here, the original (top rank) is used.
+ * The sound ladder's already-matched sources: plain files first, or AAC playlists when the chosen track has no plain
+ * file. Prefer stereo and never substitute another track when the selection is unavailable.
  */
-function audioSourcesOf(all: Cand[], streams: Cand[], trackKey: string | null, duration: number | null): AudioSource[] {
-  const plain = all.filter((c) => kindOf(c.fmt) === 'audio' && !/-drc$/.test(c.fmt.format_id ?? '') && c.fmt.has_drm !== true && audioCodecOf(c.fmt) !== null);
+function audioSourcesOf(all: Cand[], streams: Cand[], duration: number | null, conflicts: ReadonlySet<string>): AudioSource[] {
+  const plain = all.filter((c) => kindOf(c.fmt) === 'audio' && !/-drc$/.test(c.fmt.format_id ?? '') && !locked(c.fmt) && audioCodecOf(c.fmt) !== null);
   if (plain.length === 0) {
     return streams
       .filter((c) => kindOf(c.fmt) === 'audio' && /^(mp4a|aac)/i.test(c.fmt.acodec ?? ''))
       .map((c) => {
         const kbps = num(c.fmt.abr) ?? num(c.fmt.tbr);
         const est = streamSizeOf(c.fmt, duration);
-        return { id: String(c.fmt.format_id ?? `audio-${c.index}`), codec: 'aac' as const, kbps: kbps === null ? null : Math.round(kbps), ext: 'm4a', estBytes: est, sizeExact: false, part: streamPart(c.fmt), stream: streamKindOf(c.fmt) as 'hls' | 'dash' };
+        return { id: String(c.fmt.format_id ?? `audio-${c.index}`), codec: 'aac' as const, kbps: kbps === null ? null : Math.round(kbps), ext: 'm4a', estBytes: est, sizeExact: false, part: streamPart(c.fmt, conflicts), stream: streamKindOf(c.fmt) as 'hls' | 'dash' };
       });
   }
-  const ranked = plain.some((c) => rankOf(c) !== null);
-  const keyOf = (c: Cand): string => (ranked ? trackKeyOf(c) : 'default');
-  let key = trackKey;
-  if (key === null || !plain.some((c) => keyOf(c) === key)) {
-    const ranks = plain.map(rankOf).filter((n): n is number => n !== null);
-    const top = ranks.length > 0 ? Math.max(...ranks) : null;
-    const lead = plain.filter((c) => top === null || rankOf(c) === top);
-    key = keyOf(lead.find((c) => !isDescriptionTrack(c.fmt)) ?? lead[0]);
-  }
-  const track = plain.filter((c) => keyOf(c) === key);
-  const stereo = track.filter((c) => (num(c.fmt.audio_channels) ?? 2) <= 2);
-  return (stereo.length > 0 ? stereo : track).map((c) => audioSource(c, audioCodecOf(c.fmt) as AudioCodec, duration));
+  const stereo = plain.filter((c) => (num(c.fmt.audio_channels) ?? 2) <= 2);
+  return (stereo.length > 0 ? stereo : plain).map((c) => audioSource(c, audioCodecOf(c.fmt) as AudioCodec, duration));
 }
 
 /** True only when a combined file's container and audio track can be copied straight into an `.m4a` container. */
@@ -1006,11 +1165,13 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
   const duration = num(r.duration);
   const all: Cand[] = rawFormats
     .map((fmt, index) => ({ fmt, index }))
-    .filter((c) => c.fmt && isFile(c.fmt));
+    .filter((c) => c.fmt && isFile(c.fmt) && !locked(c.fmt));
+  const streams: Cand[] = rawFormats.map((fmt, index) => ({ fmt, index })).filter((c) => c.fmt && isStream(c.fmt));
+  const conflicts = streamSoundConflicts(streams);
   const singleEstimate = (fmt: RawFormat): number | null =>
     (isX ? xSizeOf(fmt, rawFormats, duration) : sizeOf(fmt)) ?? sizeOrRate(fmt, duration);
 
-  const savableAudio = all.filter((c) => kindOf(c.fmt) === 'audio' && (c.fmt.ext === 'm4a' || /^mp4a/.test(c.fmt.acodec ?? '')) && !/-drc$/.test(c.fmt.format_id ?? ''));
+  const savableAudio = all.filter((c) => kindOf(c.fmt) === 'audio' && audioCodecOf(c.fmt) === 'aac' && c.fmt.has_drm !== true && (c.fmt.ext === 'm4a' || /^mp4a/.test(c.fmt.acodec ?? '')) && !/-drc$/.test(c.fmt.format_id ?? ''));
   // A video with dubbed tracks lists every language at every bitrate, and the best bitrate can be a dub. yt-dlp ranks
   // the tracks in language_preference (YouTube: original 10, default 5, other dubs -1, audio description -10). The top
   // rank is taken over every audio track, not only the m4a ones we can save, so a dub can't win just because the
@@ -1020,13 +1181,21 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     const ranks = list.map(rankOf).filter((n): n is number => n !== null);
     return ranks.length > 0 ? Math.max(...ranks) : null;
   };
-  const topRank = topOf(all.filter((c) => kindOf(c.fmt) === 'audio'));
+  const referenceAudio = [...all, ...streams].filter((c) => kindOf(c.fmt) === 'audio').sort((a, b) => a.index - b.index);
+  const topRank = topOf(referenceAudio);
   const isTop = (c: Cand, rank: number | null): boolean => rank === null || rankOf(c) === rank;
-  // When the original has no m4a track, take the best-ranked language that does, rather than any track at all.
-  const savableRank = savableAudio.some((c) => isTop(c, topRank)) ? topRank : topOf(savableAudio);
-  const ranked = savableAudio.some((c) => rankOf(c) !== null);
+  const ranked = savableAudio.some((c) => rankOf(c) !== null || !!c.fmt.language?.trim() || isDescriptionTrack(c.fmt));
+  const originalLead = referenceAudio.find((c) => isTop(c, topRank) && !isDescriptionTrack(c.fmt))
+    ?? referenceAudio.find((c) => isTop(c, topRank));
+  const sameSound = (a: Cand, b: Cand): boolean => {
+    if (isDescriptionTrack(a.fmt) !== isDescriptionTrack(b.fmt)) return false;
+    const aLang = (a.fmt.language ?? '').trim().toLowerCase();
+    const bLang = (b.fmt.language ?? '').trim().toLowerCase();
+    if (aLang || bLang) return !!aLang && aLang === bLang;
+    return rankOf(a) === rankOf(b);
+  };
 
-  // Every savable language, each with its own Small and Normal. Unranked sites give one track.
+  // Every savable language, each with its own AAC rates. Unranked sites give one track.
   const groups = new Map<string, Cand[]>();
   for (const c of savableAudio) {
     const key = ranked ? trackKeyOf(c) : 'default';
@@ -1035,9 +1204,11 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     else groups.set(key, [c]);
   }
   const audioTracks: VideoSiteAudioTrack[] = [];
+  const byTrack = new Map<string, Map<SoundQuality, Cand>>();
   for (const [key, list] of groups) {
     const t = tiersOf(list);
-    if (!t) continue;
+    if (!t.size) continue;
+    byTrack.set(key, t);
     const first = list.reduce((a, b) => (a.index < b.index ? a : b));
     const rank = ranked ? rankOf(first) : null;
     audioTracks.push({
@@ -1047,30 +1218,29 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
       isOriginal: rank === 10,
       isDescription: isDescriptionTrack(first.fmt),
       position: first.index,
-      tiers: [...(t.small ? [audioOption('small', t.small)] : []), audioOption('normal', t.normal)],
+      tiers: Array.from(t, ([tier, c]) => audioOption(tier, c, duration)),
     });
   }
   // The default: the original (rank 10), else the top-ranked savable track, else the site's first listed track.
-  const defaultTrack =
-    audioTracks.find((t) => savableRank !== null && t.rank === savableRank && !t.isDescription)
-    ?? audioTracks.find((t) => savableRank !== null && t.rank === savableRank)
-    ?? [...audioTracks].sort((a, b) => a.position - b.position)[0]
-    ?? null;
-  const chosen = (pick.track ? audioTracks.find((t) => t.key === pick.track) : null) ?? defaultTrack;
-  const chosenCands = chosen ? (groups.get(chosen.key) ?? []) : [];
-  const chosenTiers = tiersOf(chosenCands);
-  const audio = chosenTiers?.normal ?? null;
+  let defaultTrack = originalLead ? audioTracks.find((t) => (groups.get(t.key) ?? []).some((c) => sameSound(c, originalLead))) ?? null : null;
+  // Preserve the existing all-file choice when the original has no AAC; a matching playlist must not be displaced.
+  if (!defaultTrack && originalLead && all.includes(originalLead) && !streams.some((c) => sameSound(c, originalLead))) {
+    const eligible = audioTracks.filter((t) => t.isDescription === isDescriptionTrack(originalLead.fmt));
+    defaultTrack = eligible.reduce<VideoSiteAudioTrack | null>((best, t) => !best || (t.rank ?? -Infinity) > (best.rank ?? -Infinity) ? t : best, null);
+  }
+  const chosen = pick.track ? (audioTracks.find((t) => t.key === pick.track) ?? null) : defaultTrack;
+  const selectedLead = chosen ? groups.get(chosen.key)?.[0] : pick.track ? referenceAudio.find((c) => trackKeyOf(c) === pick.track) : originalLead;
+  const chosenTiers = chosen ? byTrack.get(chosen.key) : undefined;
+  const audio = chosenTiers?.get('normal') ?? null;
   // People pick 144p or 240p to save data, and there the sound is most of the file: YouTube's 128 kbps track is
   // about twice the size of a 144p picture. Those qualities get the smallest track when it is clearly smaller
   // (YouTube's 48 kbps one). 360p and up keep the normal track, and so does Audio only, which is the row for
   // people who want the sound. A quality picked by hand applies to every row.
-  const smallAudio = chosenTiers?.small ?? audio;
-  const soundFor = (h: number | null): Cand | null => {
-    if (!audio) return null;
-    if (pick.quality === 'small') return smallAudio;
-    if (pick.quality === 'normal') return audio;
-    return h !== null && h <= SMALL_SOUND_MAX_HEIGHT && smallAudio ? smallAudio : audio;
+  const tierFor = (h: number | null): SoundQuality => {
+    if (pick.quality && chosenTiers?.has(pick.quality)) return pick.quality;
+    return h !== null && h <= SMALL_SOUND_MAX_HEIGHT && chosenTiers?.has('small') ? 'small' : 'normal';
   };
+  const soundFor = (h: number | null) => chosenTiers?.get(tierFor(h));
   const videos = all.filter((c) => kindOf(c.fmt) === 'video' && pictureJoins(c.fmt) && shortEdge(c.fmt));
   // An HDR row is an extra choice next to its SDR twin, so one the phone can't decode is left out rather than listed.
   const hdrVideos = all.filter(
@@ -1079,13 +1249,27 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
   // A file with picture and sound together carries one language too. When the tracks are ranked, only one in the
   // chosen language is kept, so a dubbed single file can't stand in for the original at its height (and the
   // original's can't stand in for a dub you picked).
-  const chosenRank = chosen && chosen !== defaultTrack ? chosen.rank : topRank;
-  const chosenLang = chosen && chosen !== defaultTrack ? chosen.language : null;
-  const singles = all.filter((c) => {
-    if (kindOf(c.fmt) !== 'single' || (c.fmt.ext !== 'mp4' && c.fmt.ext !== 'm4v')) return false;
-    if (chosenLang) return (c.fmt.language ?? '').trim().toLowerCase() === chosenLang.toLowerCase();
-    return isTop(c, chosenRank);
-  });
+  const chosenRank = selectedLead ? rankOf(selectedLead) : null;
+  const chosenLang = (selectedLead?.fmt.language ?? '').trim().toLowerCase();
+  const explicit = !!pick.track;
+  const targetDescription = selectedLead ? isDescriptionTrack(selectedLead.fmt) : false;
+  const matchesSound = (c: Cand): boolean => {
+    if (explicit && !selectedLead) return false;
+    const lang = (c.fmt.language ?? '').trim().toLowerCase();
+    const rank = rankOf(c);
+    if (isDescriptionTrack(c.fmt) !== targetDescription) return false;
+    if (chosenLang && lang) return lang === chosenLang;
+    if (chosenLang && !lang) return !explicit && rank === null;
+    if (chosenRank !== null && rank !== null) return rank === chosenRank;
+    if (chosenRank !== null) return !explicit && !lang && rank === null;
+    return !explicit || (!!lang && lang === chosenLang);
+  };
+  const knownMatch = (c: Cand): boolean => {
+    const language = (c.fmt.language ?? '').trim().toLowerCase();
+    return chosenLang ? language === chosenLang : chosenRank !== null && rankOf(c) === chosenRank;
+  };
+  const singleFiles = all.filter((c) => kindOf(c.fmt) === 'single' && (c.fmt.ext === 'mp4' || c.fmt.ext === 'm4v'));
+  const singles = singleFiles.filter(matchesSound);
 
   const heights = new Set<number | null>();
   for (const c of singles) heights.add(shortEdge(c.fmt));
@@ -1105,7 +1289,9 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     const joined = best(plain.length ? plain : here);
     const plays = (c: Cand | null): boolean => c !== null && decodeLevelOf(c.fmt.vcodec, support) !== 'none';
     // A single file wins its height, unless the phone can't play it and the joined picture there plays.
-    const oneFile = best(bestPlaying(singles.filter((c) => shortEdge(c.fmt) === h), support));
+    const playableSingles = bestPlaying(singles.filter((c) => shortEdge(c.fmt) === h), support);
+    const knownSingles = playableSingles.filter(knownMatch);
+    const oneFile = best(knownSingles.length ? knownSingles : playableSingles);
     const single = oneFile && !plays(oneFile) && audio && plays(joined) ? null : oneFile;
     const video = single ? null : joined;
     const prefix = h ? `${h}p` : 'Video';
@@ -1128,8 +1314,8 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     } else if (video) {
       const sound = soundFor(h);
       if (!sound) continue;
-      const v = sizeOf(video.fmt);
-      const a = sizeOf(sound.fmt);
+      const v = sizeOrRate(video.fmt, duration);
+      const a = sizeOf(sound.fmt) ?? streamSizeOf(sound.fmt, duration);
       const est = v !== null && a !== null ? v + a : null;
       const vExact = v !== null && isExactSize(video.fmt);
       const exact = est !== null && vExact && isExactSize(sound.fmt);
@@ -1145,7 +1331,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
         sizeExact: exact,
         video: part(video.fmt),
         audio: part(sound.fmt),
-        sound: chosenTiers?.small && sound === chosenTiers.small ? 'small' : 'normal',
+        sound: tierFor(h),
         ...(plays(video) ? {} : { wontPlay: true }),
       });
     }
@@ -1159,8 +1345,8 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     const topRank = Math.min(...here.map((c) => hdrCodecRank(c.fmt.vcodec)));
     const video = best(here.filter((c) => hdrCodecRank(c.fmt.vcodec) === topRank));
     if (!video) continue;
-    const v = sizeOf(video.fmt);
-    const a = sizeOf(sound.fmt);
+    const v = sizeOrRate(video.fmt, duration);
+    const a = sizeOf(sound.fmt) ?? streamSizeOf(sound.fmt, duration);
     const est = v !== null && a !== null ? v + a : null;
     const vExact = v !== null && isExactSize(video.fmt);
     const exact = est !== null && vExact && isExactSize(sound.fmt);
@@ -1177,13 +1363,13 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
       sizeExact: exact,
       video: part(video.fmt),
       audio: part(sound.fmt),
-      sound: chosenTiers?.small && sound === chosenTiers.small ? 'small' : 'normal',
+      sound: tierFor(h),
     });
   }
   // Only picture rows are in the list here (the sound rows follow), so this orders just those: tallest first, HDR after its SDR twin.
   options.sort((x, y) => (y.height ?? -1) - (x.height ?? -1) || Number(x.hdr === true) - Number(y.hdr === true));
   if (audio) {
-    const sound = pick.quality === 'small' && smallAudio ? smallAudio : audio;
+    const sound = soundFor(null) ?? audio;
     const est = sizeOf(sound.fmt);
     options.push({
       id: `audio-${sound.fmt.format_id ?? sound.index}`,
@@ -1195,11 +1381,12 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
       sizeExact: est !== null && isExactSize(sound.fmt),
       video: part(sound.fmt),
       audio: null,
-      sound: chosenTiers?.small && sound === chosenTiers.small ? 'small' : 'normal',
+      sound: tierFor(null),
     });
   } else {
     // Pick Audio only from every extractable AAC-in-MP4 single, independent of per-height winners and MAX_QUALITIES.
-    const extractableSingles: ExtractableSingle[] = singles
+    const safeSingles = selectedLead ? singles.filter((c) => sameSound(c, selectedLead)) : singles;
+    const extractableSingles: ExtractableSingle[] = safeSingles
       .filter((c) => canExtractM4a(c.fmt))
       .map((c) => ({
         id: String(c.fmt.format_id ?? `single-${c.index}`),
@@ -1228,17 +1415,18 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
 
   // A site that only streams (SoundCloud, some Twitch videos) has no plain file for a kind: the best stream of that kind
   // stands in, saved by the stream path. Plain files always win, so a site with both is listed exactly as before.
-  const streams: Cand[] = rawFormats.map((fmt, index) => ({ fmt, index })).filter((c) => c.fmt && isStream(c.fmt));
   if (!options.some((o) => !o.audioOnly)) {
     // One track with picture and sound. A picture-only stream would need its sound joined, which the stream path does not do for a media playlist.
-    const pictures = streams.filter((c) => kindOf(c.fmt) === 'single');
+    const pictures = streams.filter((c) => kindOf(c.fmt) === 'single' && matchesSound(c));
     const rows: VideoSiteOption[] = [];
     const heights = [...new Set(pictures.map((c) => shortEdge(c.fmt)))]
       .filter((h) => h === null || h <= MAX_VIDEO_HEIGHT)
       .sort((a, b) => (b ?? -1) - (a ?? -1))
       .slice(0, MAX_QUALITIES);
     for (const h of heights) {
-      const c = best(pictures.filter((x) => shortEdge(x.fmt) === h));
+      const atHeight = pictures.filter((x) => shortEdge(x.fmt) === h);
+      const known = atHeight.filter(knownMatch);
+      const c = best(known.length ? known : atHeight);
       if (!c) continue;
       const est = streamSizeOf(c.fmt, duration);
       rows.push({
@@ -1249,7 +1437,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
         ext: 'mp4',
         estBytes: est,
         sizeExact: false,
-        video: streamPart(c.fmt),
+        video: streamPart(c.fmt, conflicts),
         audio: null,
         stream: streamKindOf(c.fmt) as 'hls' | 'dash',
       });
@@ -1258,7 +1446,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
   }
   if (!options.some((o) => o.audioOnly)) {
     // Only AAC is taken: it is copied into an `.m4a` as it is. Others (Opus in Ogg, MP3 in a playlist) are left out rather than saved as a file that won't play.
-    const sounds = streams.filter((c) => kindOf(c.fmt) === 'audio' && /^(mp4a|aac)/i.test(c.fmt.acodec ?? ''));
+    const sounds = streams.filter((c) => kindOf(c.fmt) === 'audio' && (!selectedLead || sameSound(c, selectedLead)) && matchesSound(c) && /^(mp4a|aac)/i.test(c.fmt.acodec ?? ''));
     const c = best(sounds);
     if (c) {
       const est = streamSizeOf(c.fmt, duration);
@@ -1270,17 +1458,19 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
         ext: 'm4a',
         estBytes: est,
         sizeExact: false,
-        video: streamPart(c.fmt),
+        video: streamPart(c.fmt, conflicts),
         audio: null,
         stream: streamKindOf(c.fmt) as 'hls' | 'dash',
       });
     }
   }
 
-  // A page whose only sound is a plain MP3 file (Bandcamp) has no row yet, so no screen could save it: offer that
-  // file as it is (an MP3 plays as saved; Opus stays left out). Only when nothing else is offered, so no other site's list changes.
+  // A page whose only sound is a plain MP3 file (Bandcamp), or a FLAC or WAV one, has no row yet, so no screen could save
+  // it: offer that file as it is (it plays as saved; Opus stays left out). Only when nothing else is offered, so no other site's list changes.
   if (options.length === 0) {
-    const c = best(all.filter((x) => kindOf(x.fmt) === 'audio' && !/-drc$/.test(x.fmt.format_id ?? '') && x.fmt.has_drm !== true && audioCodecOf(x.fmt) === 'mp3'));
+    const plainSounds = (...codecs: AudioCodec[]) =>
+      all.filter((x) => kindOf(x.fmt) === 'audio' && (!selectedLead || sameSound(x, selectedLead)) && matchesSound(x) && !/-drc$/.test(x.fmt.format_id ?? '') && !locked(x.fmt) && codecs.includes(audioCodecOf(x.fmt) as AudioCodec));
+    const c = best(plainSounds('mp3')) ?? best(plainSounds('flac', 'wav'));
     if (c) {
       const est = sizeOf(c.fmt) ?? streamSizeOf(c.fmt, duration);
       options.push({
@@ -1316,7 +1506,7 @@ export function buildVideoSiteInfo(raw: unknown, pick: SoundPick = {}, support: 
     audioOptions: chosen?.tiers ?? [],
     audioTracks: orderTracks(audioTracks),
     trackKey: chosen?.key ?? null,
-    audioSources: audioSourcesOf(all, streams, chosen?.key ?? null, duration),
+    audioSources: selectedLead ? audioSourcesOf(all.filter((c) => sameSound(c, selectedLead)), streams.filter((c) => sameSound(c, selectedLead)), duration, conflicts) : [],
     subtitles: subtitlesOf(r),
     lyricsCaptions: lyricsCaptionsOf(r),
     lyricsTrack: typeof r.track === 'string' && r.track.trim() ? r.track.trim() : null,
@@ -1341,7 +1531,7 @@ export function videoItemsOf(r: Record<string, unknown>): VideoSitePostVideo[] {
     seen.add(position);
     const thumb = typeof v.thumbnail === 'string' && /^https:\/\//i.test(v.thumbnail.trim()) ? v.thumbnail.trim() : null;
     const d = typeof v.duration === 'number' && v.duration > 0 ? v.duration : null;
-    out.push({ position, thumbnail: thumb, durationSec: d });
+    out.push({ position, thumbnail: thumb, durationSec: d, mediaId: v.unavailable !== true && typeof v.media_id === 'string' ? v.media_id.trim() : undefined });
   }
   return out.sort((a, b) => a.position - b.position);
 }
@@ -1356,10 +1546,30 @@ export function photoExtOf(url: string): string {
   return ext === 'jpeg' ? 'jpg' : ext;
 }
 
+/** Match VideoSiteInfo.Photo.identity. Unknown hosts may identify the image in the query. */
+export function photoIdentity(photo: VideoSitePhoto): string {
+  if (photo.mediaId) return sha256Hex('media:' + photo.mediaId);
+  const path = photo.url.split(/[?#]/, 1)[0];
+  return sha256Hex(/^https:\/\/(?:[\w-]+\.)*cdninstagram\.com\/.+\.(?:jpe?g|webp|png|avif)$/i.test(path) ? path : photo.url);
+}
+
+/** The CDN preview must name the same author and blob as the selected rendition. */
+function blueskyPreview(original: string, hint: unknown, mediaId?: string): string | null {
+  if (typeof hint !== 'string') return null;
+  const match = /^https:\/\/cdn\.bsky\.app\/img\/feed_thumbnail\/plain\/(did:(?:web|plc):[\w.:%-]+)\/([\w-]+)(?:@jpeg)?$/.exec(hint);
+  if (!match) return null;
+  const [, did, cid] = match;
+  if (mediaId !== undefined && mediaId !== `Bluesky:${did}/${cid}`) return null;
+  const full = `https://cdn.bsky.app/img/feed_fullsize/plain/${did}/${cid}`;
+  if (original === full || original === full + '@jpeg') return hint;
+  const blob = /^https:\/\/[\w.-]+\/xrpc\/com\.atproto\.sync\.getBlob\?did=([^&]+)&cid=([\w-]+)(?:#format=\w+)?$/.exec(original);
+  return blob && blob[1] === encodeURIComponent(did) && blob[2] === cid ? hint : null;
+}
+
 /**
  * The post's photos from the trimmed read's `images` (Kotlin's `trim` keeps them for Instagram): per photo the largest
- * size (width × height; a jpg wins a tie, since every gallery shows it; with no sizes at all, the last link, which
- * yt-dlp ranks best). As `VideoSiteInfo.photosOf` in Kotlin.
+ * measured area (a jpg wins a tie). Keep the last link only as a fallback when all dimensions are missing.
+ * As `VideoSiteInfo.photosOf` in Kotlin.
  */
 export function photosOf(r: Record<string, unknown>): VideoSitePhoto[] {
   const arr = Array.isArray(r.images) ? r.images : [];
@@ -1386,13 +1596,37 @@ export function photosOf(r: Record<string, unknown>): VideoSitePhoto[] {
       const top = best.w * best.h;
       if (area > top || (area === top && area > 0 && photoExtOf(c.url) === 'jpg' && photoExtOf(best.url) !== 'jpg')) best = c;
     }
-    const wide = list.filter((c) => c.w >= 150).sort((a, b) => a.w - b.w)[0];
-    out.push({ url: best.url, width: best.w || null, height: best.h || null, ext: photoExtOf(best.url), position, preview: wide?.url ?? best.url });
+    // Renditions of one photo can omit an axis. Compare only a known dimension, never the URL order.
+    const widest = list.reduce((a, b) => b.w > a.w ? b : a);
+    const tallest = list.reduce((a, b) => b.h > a.h ? b : a);
+    // With no complete sizes, follow yt-dlp's width then height priority.
+    if (!best.w || !best.h) best = widest.w ? widest : tallest.h ? tallest : best;
+    else if (!widest.h && widest.w > best.w) best = widest;
+    else if (!tallest.w && tallest.h > best.h) best = tallest;
+    // Instagram sizes can differ only in the signed query. A fragment never changes the requested bytes.
+    const instagram = typeof r.extractor_key === 'string' && /^instagram/i.test(r.extractor_key);
+    const smaller = list.filter(c => {
+      if (c.url.split('#')[0] === best.url.split('#')[0]) return false;
+      if (instagram && !/^https:\/\/(?:[\w-]+\.)*(?:cdninstagram\.com|fbcdn\.net)\/[^\\\s]+$/i.test(c.url)) return false;
+      return (c.w > 0 && c.w < best.w && (!best.h || c.h <= best.h)) ||
+        (c.h > 0 && c.h < best.h && (!best.w || c.w <= best.w));
+    }).sort((a, b) => a.w - b.w);
+    const wide = smaller.find((c) => c.w >= 150) ?? smaller[smaller.length - 1];
+    // Mirror VideoSiteInfo.providerPreview. Provider thumbnails never enter the candidate list.
+    const small = best.url.replace(/^(https:\/\/pbs\.twimg\.com\/media\/[\w-]+\?format=[a-zA-Z0-9]+&name=)orig$/, '$1small');
+    const mediaId = typeof img.media_id === 'string' ? img.media_id.trim() : undefined;
+    const preview = r.extractor_key === 'Bluesky'
+      ? blueskyPreview(best.url, img.preview, mediaId)
+      : wide?.url ?? (small !== best.url ? small : null);
+    out.push({ mediaId, url: best.url, width: best.w || null, height: best.h || null, ext: photoExtOf(best.url), position, preview });
   }
   return out.sort((a, b) => a.position - b.position);
 }
 
-const IMG_INDEX = /([?&])img_index=([^&#]*)&?/;
+/** Decode only the key. Leave unrelated query fields byte-for-byte intact. */
+function isImageIndex(field: string): boolean {
+  try { return decodeURIComponent(field.split('=')[0]) === 'img_index'; } catch { return false; }
+}
 /** X's own link to one item of a post: `/status/<id>/photo/N` (or `/video/N`). As `VideoHosts.X_ITEM`. */
 const X_ITEM = /(\/status(?:es)?\/\d+)\/(?:photo|video)\/(\d+)\/?(?=$|[?#])/;
 
@@ -1408,10 +1642,14 @@ function isXLink(url: string): boolean {
  */
 export function photoPosition(url: string | null | undefined): number | null {
   const u = url ?? '';
-  const m = (isXLink(u) ? X_ITEM.exec(u.split('#')[0].split('?')[0]) : null) ?? IMG_INDEX.exec(u.split('#')[0]);
-  if (!m) return null;
-  const n = Number(m[2]);
-  return Number.isInteger(n) && n >= 1 && n <= 99 ? n : null;
+  const body = u.split('#')[0];
+  const q = body.indexOf('?');
+  const path = isXLink(u) ? X_ITEM.exec(body.split('?')[0])?.[2] : undefined;
+  const field = q < 0 ? undefined : body.slice(q + 1).split('&').find(isImageIndex);
+  const value = path ?? field?.slice(field.indexOf('=') + 1);
+  if (!value || !/^\d+$/.test(value)) return null;
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= 500 ? n : null;
 }
 
 /** The post link without its `img_index`. As `VideoHosts.postLink`. */
@@ -1419,7 +1657,9 @@ export function postLink(url: string): string {
   const hash = url.indexOf('#');
   const body = hash >= 0 ? url.slice(0, hash) : url;
   const tail = hash >= 0 ? url.slice(hash) : '';
-  const cut0 = body.replace(IMG_INDEX, (whole, sep: string) => (whole.endsWith('&') ? sep : ''));
+  const q = body.indexOf('?');
+  const query = q < 0 ? '' : body.slice(q + 1).split('&').filter((part) => !isImageIndex(part)).join('&');
+  const cut0 = q < 0 ? body : body.slice(0, q) + (query ? '?' + query : '');
   const cut = isXLink(url) ? cut0.replace(X_ITEM, (_w, status: string) => status) : cut0;
   return cut.replace(/[?&]$/, '') + tail;
 }
@@ -1482,7 +1722,7 @@ export function defaultSoundQuality(option: VideoSiteOption | null | undefined, 
 
 /** The rows with every separate sound file switched to [tier] of the track in use, keeping row ids stable (#352). */
 export function applySoundQuality(info: VideoSiteInfo, tier: SoundQuality): VideoSiteOption[] {
-  const pickedAudio = info.audioOptions.find((a) => a.tier === tier) ?? info.audioOptions[0];
+  const pickedAudio = info.audioOptions.find((a) => a.tier === tier) ?? info.audioOptions.find((a) => a.tier === 'normal');
   if (!pickedAudio) return info.options;
   return info.options.map((o) => {
     if (o.audio !== null) {
@@ -1505,9 +1745,11 @@ export function applySoundQuality(info: VideoSiteInfo, tier: SoundQuality): Vide
  * nearest one, Normal before Small.
  */
 export function soundAfterLanguageChange(track: VideoSiteAudioTrack | null | undefined, current: SoundQuality): SoundQuality {
-  const has = (q: SoundQuality) => track?.tiers.some((t) => t.tier === q) ?? false;
-  if (has(current)) return current;
-  return has('normal') ? 'normal' : 'small';
+  const match = track?.tiers.find((t) => soundChoice(t) === current || t.tier === current);
+  if (match) return current;
+  const normal = track?.tiers.find((t) => t.tier === 'normal');
+  if (!normal) return 'small';
+  return current.startsWith('kbps-') ? soundChoice(normal) : 'normal';
 }
 
 /**
@@ -1590,11 +1832,15 @@ export function soundLanguageName(t: VideoSiteAudioTrack): string {
   return languageName(t.language) || `Track ${t.position + 1}`;
 }
 
+/** The language row and a replacement offered after refresh use the same wording. */
+function soundLabel(name: string, description: boolean, original: boolean): string {
+  if (description) return `${name} · Audio description`;
+  return original ? `${name} (original)` : name;
+}
+
 /** The Sound language row's value: "English (original)", "English · Audio description". */
 export function soundLanguageLabel(t: VideoSiteAudioTrack): string {
-  const name = soundLanguageName(t);
-  if (t.isDescription) return `${name} · Audio description`;
-  return t.isOriginal ? `${name} (original)` : name;
+  return soundLabel(soundLanguageName(t), t.isDescription, t.isOriginal);
 }
 
 /** The tag a row shows in the language sheet: Original only at rank 10, Dubbed for the other ranked tracks. */
@@ -1729,7 +1975,7 @@ export function cleanTitle(title: string): string {
 }
 
 /** The file name without its extension: the cleaned title (else the site and id, else "Video"), then the height when there is one ("Title 1080p"). A sound has none: its height only says which video it came from. */
-export function suggestedBaseName(info: VideoSiteInfo, option: VideoSiteOption): string {
+export function suggestedBaseName(info: VideoSiteInfo, option: Pick<VideoSiteOption, 'height' | 'audioOnly' | 'hdr'>): string {
   const site = cleanTitle(info.site);
   const fallback = cleanTitle(site && info.id ? `${site} ${info.id}` : site || info.id) || 'Video';
   const title = cleanTitle(info.title);
@@ -1755,6 +2001,12 @@ export function engineHeaders(p: VideoSitePart): { Cookie?: string; Referer?: st
     else if (key === 'origin') out.Origin = v;
   }
   return out;
+}
+
+/** Only the selected sound format describes a join. A master playlist resolves its own audio in the engine. */
+export function audioLanguageOption(option: VideoSiteOption): { audioLanguage?: string } {
+  const language = (option.audio ?? option.video).soundIdentity?.language;
+  return language && !option.video.sharedStreamSoundConflict ? { audioLanguage: language } : {};
 }
 
 /** `options.parts` of `addDownload`, or null for a single file. */

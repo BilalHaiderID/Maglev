@@ -1,6 +1,18 @@
 // Pure helpers for playlists (YouTube, and music sites' albums and lists): spotting a playlist link, reading the playlist JSON, picking entries.
 // Plain Node can import this file directly (relative `.ts` imports only). The queue itself runs in Kotlin.
-import { cleanTitle, isMusicLink, isSongListUrl, VIDEO_SITE_MESSAGES, type VideoSiteErrorCode } from './videoSites.ts';
+import { CARD_TOO_BIG_TEXT } from './downloadCopy.ts';
+import { cleanTitle, isMusicLink, isPostLink, isSongListUrl, VIDEO_SITE_MESSAGES, videoSiteErrorMessage } from './videoSites.ts';
+import type { VideoQueue } from 'maglev-engine';
+
+export type QueueNoun = 'link' | 'photo' | 'video' | 'song' | 'item';
+
+/** Use the selected rows, since a mixed post can be saved as photos alone. Mirrors QueueText. */
+export function queueNoun(q: VideoQueue): QueueNoun {
+  if (q.batch) return 'link';
+  if (q.quality === 'photo') return 'photo';
+  if (q.entries.some(e => e.kind === 'photo')) return q.entries.every(e => e.kind === 'photo') ? 'photo' : 'item';
+  return isMusicLink(q.pageUrl) ? 'song' : 'video';
+}
 
 export type PlaylistQuality = 'best' | '720p' | '480p' | 'audio';
 
@@ -74,6 +86,8 @@ export interface VideoPlaylistInfo {
   next: number | null;
   /** The playlist's own count when yt-dlp knows it, else null. */
   total: number | null;
+  /** Entries of this page left out because the site gave no address for them. */
+  noLink: number;
   entries: VideoPlaylistEntry[];
 }
 
@@ -130,6 +144,7 @@ export function buildVideoPlaylistInfo(raw: unknown): VideoPlaylistInfo {
   const truncated = r.truncated === true;
   const next = typeof r.next === 'number' && Number.isInteger(r.next) && r.next > 0 ? r.next : null;
   const total = typeof r.playlist_count === 'number' && Number.isFinite(r.playlist_count) && r.playlist_count > 0 ? Math.round(r.playlist_count) : null;
+  const noLink = typeof r.no_link === 'number' && Number.isInteger(r.no_link) && r.no_link > 0 ? r.no_link : 0;
   const rawEntries = Array.isArray(r.entries) ? r.entries : [];
   const seenUrls = new Set<string>();
   const entries: VideoPlaylistEntry[] = [];
@@ -154,7 +169,7 @@ export function buildVideoPlaylistInfo(raw: unknown): VideoPlaylistInfo {
       unavailable: false,
     });
   }
-  return { id, title, url, truncated, next, total, entries };
+  return { id, title, url, truncated, next, total, noLink, entries };
 }
 
 /** Plain duration (`3:45` or `1:02:03`), or an empty string when unknown. */
@@ -191,12 +206,31 @@ export interface QueueEntryLike {
   code?: string | null;
   /** In a link batch, what the link is: `file`, `torrent`, `stream`, `link` or `video`. */
   kind?: string | null;
+  url?: string;
+  /** The site the failure names, and where an account would have come from. An entry an older version saved has none. */
+  site?: string | null;
+  source?: 'browser' | 'file' | null;
+}
+
+/** Old post queues know positions only. Reopen the post without replaying those positions. */
+export function reselectPost(queue: VideoQueue) {
+  if (queue.state === 'paused' || queue.state === 'undone' || (queue.state === 'stopped' && queue.cleanupPending)) return null;
+  if (queue.batch || !queue.entries.some(e =>
+    e.result !== 'added' && e.result !== 'duplicate' &&
+    (queue.quality === 'photo' || e.kind === 'photo' || e.kind === 'video') &&
+    /^(?:photo|video)-\d+$/.test(e.id))) return null;
+  return {
+    url: queue.pageUrl, from: 'add-link', fresh: '1',
+    ...(queue.noSite ? { private: '1' } : {}),
+    ...(queue.signIn === 'off' ? { account: 'off' } : {}),
+  };
 }
 
 /**
  * What a queue entry's result says: "Added", "Already in Maglev", the read's error, and so on. [failedByKind] gives a
  * batch's words for a link that isn't a video page: its failure carries a download or engine code, or none, and a
- * video read's "Couldn't read this video" would be wrong for a file or a torrent. A video code keeps its own words.
+ * video read's "Couldn't read this video" would be wrong for a file or a torrent. A video code keeps its own words, and
+ * they name the entry's own site.
  */
 export function entryResultLabel(
   e: QueueEntryLike,
@@ -205,10 +239,12 @@ export function entryResultLabel(
 ): string {
   if (e.result === 'failed') {
     const code = e.code ?? '';
+    if (code === 'FILE_TOO_LARGE') return CARD_TOO_BIG_TEXT;
     const ownWords = code !== 'SITE_FAILED' && code in VIDEO_SITE_MESSAGES;
     const byKind = e.kind ? failedByKind?.[e.kind] : undefined;
     if (byKind && !ownWords) return byKind;
-    return VIDEO_SITE_MESSAGES[code as VideoSiteErrorCode] ?? VIDEO_SITE_MESSAGES.SITE_FAILED;
+    const url = e.url ?? '';
+    return videoSiteErrorMessage(code, e, isPostLink(url), isMusicLink(url));
   }
   return labels[e.result] ?? '';
 }
@@ -216,20 +252,72 @@ export function entryResultLabel(
 /**
  * Entries that "Try again" starts over: the ones that failed or took too long, and the ones the list stopped itself
  * before reaching (they never ran, so dropping them would lose most of a playlist that stopped at its first video).
- * A stopped queue retries every entry that wasn't added.
+ * A queue the person stopped, or that filled the storage, starts over with every entry that wasn't added.
  */
-export function retryableEntries<T extends QueueEntryLike>(entries: T[], queueState?: string): T[] {
-  // A queue the user stopped: whatever didn't get added (including entries that never started) can run again.
-  if (queueState === 'stopped') return entries.filter((e) => e.result !== 'added' && e.result !== 'duplicate' && !blocksRetry(e.code));
+export function retryableEntries<T extends QueueEntryLike>(entries: T[], queueState = 'done', cleanupPending = false): T[] {
+  // Only a stopped list is replaced. Its old receipt cannot be dismissed until cleanup settles.
+  if (queueState !== 'done' && queueState !== 'full' && (queueState !== 'stopped' || cleanupPending)) return [];
+  // The new list takes the old one's place, so an entry left out here would be lost.
+  if (queueState === 'stopped' || queueState === 'full') return entries.filter((e) => e.result !== 'added' && e.result !== 'duplicate' && !blocksRetry(e.code));
   return entries.filter((e) => (e.result === 'failed' || e.result === 'timeout' || e.result === 'listStopped') && !blocksRetry(e.code));
 }
 
 /**
- * How many entries a finished list didn't add, for its summary line. Unlike retryableEntries it keeps the ones a
- * retry can't fix (a site that blocks the reader), so an album the site blocked reads "10 couldn't be downloaded".
+ * How many entries of a finished list failed, for its summary line. Unlike failedCount it keeps the ones a retry can't
+ * fix (a site that blocks the reader), so an album the site blocked reads "10 couldn't be downloaded". What the list
+ * never reached has not failed.
  */
 export function notAddedCount(entries: QueueEntryLike[]): number {
-  return entries.filter((e) => e.result === 'failed' || e.result === 'timeout' || e.result === 'listStopped').length;
+  return entries.filter((e) => e.result === 'failed' || e.result === 'timeout').length;
+}
+
+/**
+ * The failed entries a second read may fix: what "Try again for N failed" counts. In a list that stopped for want of an
+ * account ([stoppedWhy]) the ones that ask for it are left to Try these with my account: a plain retry is refused.
+ */
+export function failedCount(entries: QueueEntryLike[], stoppedWhy?: string | null): number {
+  return entries.filter((e) => (e.result === 'failed' || e.result === 'timeout') && !blocksRetry(e.code) && !(stoppedWhy === 'account' && asksForAccount(e))).length;
+}
+
+/** A finished queue's bulk count is unknown when its revocable account grant could change what native retries. */
+export function bulkRetryCount(q: VideoQueue): number | null {
+  if (q.state !== 'done') return 0;
+  if (q.entries.some(asksForAccount) || (q.stoppedWhy === 'account' && waitingCount(q) > 0)) return null;
+  return failedCount(q.entries, q.stoppedWhy) + unreachedCount(q);
+}
+
+/** A lower bound that never counts an entry requiring a queue grant. */
+export function safeBulkRetryCount(q: VideoQueue): number {
+  return q.state === 'done' ? failedCount(q.entries, 'account') + unreachedCount(q) : 0;
+}
+
+/** The entries of an ended list that its site stopped before their turn. They say Waiting. None in a batch, or in an old post list that only Choose again helps: nothing goes on with those. */
+export function waitingCount(q: VideoQueue): number {
+  return q.batch || reselectPost(q) ? 0 : q.entries.filter((e) => e.result === 'listStopped').length;
+}
+
+/** What a list that filled the storage, a batch of links too, still has to add: Try again runs it once there is space. */
+export function fullLeftCount(q: VideoQueue): number {
+  if (q.state !== 'full' || reselectPost(q)) return 0;
+  // Transfers gets a batch without its entries, only their counts.
+  if (q.entries.length === 0 && q.counts) return q.total - q.counts.added - q.counts.duplicate;
+  return retryableEntries(q.entries, q.state).length;
+}
+
+/**
+ * Whether a list stays for the entries that wait in it, for their site or for space. One from a private tab doesn't: it
+ * leaves no title or link behind.
+ */
+export function keepsWaiting(q: VideoQueue): boolean {
+  return !q.noSite && (waitingCount(q) > 0 || fullLeftCount(q) > 0);
+}
+
+/**
+ * The entries a finished playlist never reached because its site stopped it, which one tap on Resume goes on with. None
+ * when it stopped for want of an account: Try these with my account goes on with those. Mirrors `BatchRules.restGoesOn`.
+ */
+export function unreachedCount(q: VideoQueue): number {
+  return q.state !== 'done' || q.stoppedWhy === 'account' ? 0 : waitingCount(q);
 }
 
 /** A failure a second read can't fix: the site blocks Maglev's reader, so the entry offers no Try again. */
@@ -244,18 +332,24 @@ export interface QueueLike {
   stoppedWhy?: string | null;
 }
 
+function asksForAccount(e: QueueEntryLike): boolean {
+  return e.result === 'failed' && (e.code === 'SITE_NEEDS_LOGIN' || e.code === 'SITE_MAY_NEED_LOGIN' || e.code === 'SIGN_IN_MISSING');
+}
+
 /** Entries that ended asking for an account. They are the ones Try these with my account runs again. */
 export function needAccountCount(q: QueueLike): number {
-  return q.entries.filter((e) => e.result === 'failed' && (e.code === 'SITE_NEEDS_LOGIN' || e.code === 'SIGN_IN_MISSING')).length;
+  return q.entries.filter(asksForAccount).length;
 }
 
 /**
  * Running the needy entries again at once would fail the same way after a rate limit, private browsing, an unreadable
  * file or a browser that can't share its sign-in, so the button shows only when nothing but a missing account stopped
- * the list (or the list didn't stop itself).
+ * the list (or the list didn't stop itself). A list that stopped for want of an account keeps it for the entries that
+ * wait, whatever has become of the one that asked: no other button goes on with them.
  */
-export function canTryWithAccount(q: QueueLike): boolean {
-  if (q.state === 'running' || needAccountCount(q) === 0) return false;
+export function canTryWithAccount(q: VideoQueue): boolean {
+  const waits = q.state === 'done' && q.stoppedWhy === 'account' && waitingCount(q) > 0;
+  if (q.state !== 'done' || (needAccountCount(q) === 0 && !waits)) return false;
   return !q.listStoppedBy || q.stoppedWhy === 'account';
 }
 

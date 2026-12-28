@@ -32,6 +32,17 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return initial;
   });
 
+  // Rescue picker copies saved by older versions while they are still available.
+  useEffect(() => {
+    const old = settingsStore.getSettings().network.ipFilterPath;
+    if (!old?.includes('/cache/DocumentPicker/')) return;
+    void Promise.all([import('../utils/ipBlocklist'), import('expo-file-system/legacy')]).then(([{ migrateBlocklist }, fs]) =>
+      migrateBlocklist(fs, old, (path) => settingsStore.installBlocklist(path, old))
+    ).catch(() => {
+      // Leave the old setting intact. The Network screen reports unreadable files.
+    });
+  }, []);
+
   // Haptics fire from handlers outside React, so they read a plain flag that follows the Vibration setting.
   const vibration = settings.appearance.vibration;
   useEffect(() => {

@@ -5,6 +5,7 @@ import type { Category } from '../search/types';
 import { PROVIDERS } from '../search/aggregate.ts';
 import { clearAllClearances, hydrateClearances, listClearances, onClearancesChange } from '../search/clearance.ts';
 import type { Clearance } from '../search/clearance.ts';
+import { forgetRefusals } from '../search/siteCheck.ts';
 
 /** One user-added Torznab source. */
 export interface TorznabConfig {
@@ -192,11 +193,16 @@ export function normalizeSearchPrefs(raw: unknown, legacyRecents: string[]): Sea
   };
 }
 
-function readLegacyRecents(): string[] {
+function readLegacyRecents(strict: boolean): string[] {
   try {
     const raw = Storage.getItemSync(LEGACY_RECENTS_KEY);
-    if (raw) return strings(JSON.parse(raw)).slice(0, MAX_RECENTS);
-  } catch {
+    if (raw !== null) {
+      const rows: unknown = JSON.parse(raw);
+      if (strict && (!Array.isArray(rows) || rows.some(v => typeof v !== 'string'))) throw Error('Invalid recents');
+      return strings(rows).slice(0, MAX_RECENTS);
+    }
+  } catch (error) {
+    if (strict) throw error;
     // Legacy store unreadable: start with no recents.
   }
   return [];
@@ -205,28 +211,30 @@ function readLegacyRecents(): string[] {
 let cache: SearchPrefs | null = null;
 const listeners = new Set<() => void>();
 
-function load(): SearchPrefs {
+function load(strict = false): SearchPrefs {
   if (cache) return cache;
   let parsed: unknown = null;
   let found = false;
+  let failed = false;
   try {
     const raw = Storage.getItemSync(KEY);
-    if (raw) {
+    if (raw !== null) {
       parsed = JSON.parse(raw);
       found = true;
     }
-  } catch {
-    // Storage unavailable: use defaults for this session.
+  } catch (error) {
+    if (strict) throw error;
+    failed = true;
   }
-  cache = normalizeSearchPrefs(parsed, found ? [] : readLegacyRecents());
+  cache = normalizeSearchPrefs(parsed, found ? [] : readLegacyRecents(strict));
   // Write the migration flags back at once so a later choice of "Most shared" is not migrated again.
   const flagged = found && !!parsed && typeof parsed === 'object' && (parsed as Record<string, unknown>).sortMigrated === true;
-  if (!found || !flagged) persist(cache);
+  if (!strict && !failed && (!found || !flagged)) persist(cache);
   hydrateClearances(cache.clearances);
   return cache;
 }
 
-// The HTTP layer drops a clearance when the host challenges again, and the solver adds one: mirror both into prefs.
+// A search drops a clearance when the host challenges again, and the solver adds one: mirror both into prefs.
 onClearancesChange(() => {
   if (cache) updateSearchPrefs({ clearances: listClearances() });
 });
@@ -237,6 +245,8 @@ onClearancesChange(() => {
  */
 export function clearSiteChecks(): Clearance[] {
   const had = clearAllClearances();
+  // The row promises to ask again, so a source that refused Maglev after its check gets a new chance too.
+  forgetRefusals();
   updateSearchPrefs({ clearances: [] });
   return had;
 }
@@ -252,6 +262,14 @@ function persist(p: SearchPrefs): void {
 /** Current prefs (synchronous). */
 export function getSearchPrefs(): SearchPrefs {
   return load();
+}
+
+/** Read without writing migration flags. Missing storage cannot validate stale cached entries. */
+export function searchPrefsForRestore(stored: unknown): SearchPrefs {
+  const expected = normalizeSearchPrefs(stored, stored === undefined ? readLegacyRecents(true) : []);
+  const current = load(true);
+  if (JSON.stringify(expected) !== JSON.stringify(current)) throw new Error('Search preferences changed');
+  return current;
 }
 
 /**
@@ -270,8 +288,13 @@ export function updateSearchPrefs(change: Partial<SearchPrefs> | ((p: SearchPref
       lastCategory: next.lastCategory === 'adult' ? 'all' : next.lastCategory,
     };
   }
-  cache = next;
   persist(next);
+  return publishSearchPrefs(next);
+}
+
+/** Publish a snapshot that the caller has already persisted. */
+export function publishSearchPrefs(next: SearchPrefs): SearchPrefs {
+  cache = next;
   listeners.forEach((l) => l());
   return next;
 }

@@ -48,9 +48,15 @@ async function main() {
   row('kept + health cleared returns to idle', { kind: 'kept', indices: [] }, { type: 'SYNC', health: null, missing: [] }, 'idle', []);
 
   // Missing
-  row('missing + STOP calls resolve stop with the indices', missing, { type: 'STOP' }, 'working', [
-    { type: 'call', action: 'stop', indices: [2, 5], dir: '' },
+  const target = { id: 'old', transferInstance: 'old-instance', files: [{ index: 2, path: 'folder/a' }, { index: 5, path: 'folder/b' }] };
+  row('missing + STOP calls resolve with the displayed file paths and instance', missing, { type: 'STOP', target }, 'working', [
+    { type: 'call', action: 'stop', indices: [2, 5], dir: '', target },
   ]);
+  row('missing + STOP with no identity cannot dispatch', missing, { type: 'STOP', target: null }, 'missing', [
+    { type: 'haptic', style: 'warning' },
+  ]);
+  row('a delayed STOP does not substitute the next poll’s file indices', { ...missing, indices: [7, 8] },
+    { type: 'STOP', target }, 'working', [{ type: 'call', action: 'stop', indices: [2, 5], dir: '', target }]);
   row('missing + AGAIN calls resolve again with the indices', missing, { type: 'AGAIN' }, 'working', [
     { type: 'call', action: 'again', indices: [2, 5], dir: '' },
   ]);
@@ -184,6 +190,8 @@ async function main() {
   check('a stopped take-over shows the "can\'t use" sheet with its reason', /takeFailed\s*\n?\s*\? cantUseSheet\(/.test(page));
   const fileSheet = require('fs').readFileSync(require('path').join(__dirname, '../components/detail/ExistingFilesSheet.tsx'), 'utf8');
   check('another app\'s shorter file: Continue takes it over through the allowed folder', /e\.own \? answer\('continue'\) : continueOther\(\)/.test(fileSheet) && /takeOverDownload\(d\.id, d\.folder, picked\.uri\)/.test(fileSheet));
+  const dlPage = require('fs').readFileSync(require('path').join(__dirname, '../app/download/[id].tsx'), 'utf8');
+  check('Choose on the download page reopens a dismissed sheet instead of pushing the same page', /a\.kind === 'chooseExisting' \? setAsked\(/.test(dlPage) && /<ExistingDownloadSheet download=\{d\} asked=\{asked\}/.test(dlPage) && /useEffect\(\(\) => setDismissed\(false\), \[asked\]\)/.test(fileSheet));
   check('the checking list offers Cancel only while files are taken over', /onCancel=\{snap\.takingOver \? cancelTakeOver : undefined\}/.test(page));
   check('no sheet and no folder question cover the checking list while files are taken over', /const existingSheet = !choiceOpen \|\| snap\.takingOver/.test(page) && /const choice = choiceOpen && !existingSheet && !snap\.takingOver \?/.test(page));
   const differ = ex.differSheet(['S01E03.mkv', 'S01E03.srt']);

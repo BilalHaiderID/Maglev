@@ -79,8 +79,21 @@ export const HIGHLIGHTS: Record<string, Highlight> = {
     body: 'Link and video downloads can use both connections at once, so they finish faster. You set a daily or monthly limit for mobile data.',
     icon: 'bandwidth',
     tryRoute: '/settings/speed',
-    tryLabel: 'Turn on Boost mode',
+    tryLabel: 'Try Boost',
     note: 'Plus a lot more. See the release notes for everything new.',
+    notesLabel: 'See everything new',
+  },
+  '1.8': {
+    title: 'Maglev is faster and better!',
+    body: 'Tab groups now have a bottom strip. Switch tabs with one tap.',
+    points: [
+      'Search and filter videos to find what’s playing',
+      'Save passwords in the browser',
+      'Choose what to back up and restore',
+    ],
+    icon: 'download',
+    tryRoute: '/browser',
+    tryLabel: 'Open browser',
     notesLabel: 'See everything new',
   },
 };

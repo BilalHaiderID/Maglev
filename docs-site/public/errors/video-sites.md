@@ -8,11 +8,11 @@ Related: [Videos and audio](/maglev/docs/guides/video-and-audio) · [Sign in for
 
 ## Messages
 
-### No video Maglev can read here. Open it in Maglev's browser to find the video.
+### No media Maglev can save here. Open it in Maglev's browser to look there.
 
 Maglev's video reader did not recognize a supported video on this link.
 
-**What to do:** Open the link in Maglev's **Browser** tab, play the video, and check **Find videos**.
+**What to do:** Open the link in Maglev's **Browser** tab, play the video, and check **Found**.
 
 Code: SITE_NOT_SUPPORTED
 
@@ -28,11 +28,11 @@ Code: SITE_NEEDS_LOGIN
 
 Maglev could not finish reading the video details from this site.
 
-**What to do:** Tap **Try again**. If it still fails, run **Settings → Video sites → Update now**.
+**What to do:** Tap **Try again**. If it still fails, run **Settings → Video sites → Update now**. **Open in another app** passes the link, and nothing else, to another app on your phone.
 
 Code: SITE_FAILED
 
-### There's no video in this post. Open it in Maglev's browser to see it.
+### There's no media Maglev can save here. Open it in Maglev's browser to see it.
 
 This link points to a post without a downloadable video (for example text or images only).
 
@@ -64,11 +64,11 @@ The bundled video reader is older than what the site currently requires.
 
 Code: VIDEO_SITES_OUTDATED
 
-### This site sends the video in small pieces. Open it in Maglev's browser, play it, then tap the video in Find videos.
+### This site sends the video in small pieces. Open it in Maglev's browser, play it, then tap the video in Found.
 
 This site delivers the video in small stream pieces instead of one direct file.
 
-**What to do:** Open the page in Maglev's **Browser** tab, press play, then tap the video inside **Find videos**.
+**What to do:** Open the page in Maglev's **Browser** tab, press play, then tap the video inside **Found**.
 
 Code: SITE_STREAM_ONLY
 
@@ -120,7 +120,7 @@ The website took too long to respond.
 
 Code: READ_TIMEOUT
 
-### Maglev doesn't read video from addresses on your own network.
+### Maglev doesn't read media from addresses on your own network.
 
 Maglev does not fetch video pages from addresses on your home network.
 
@@ -216,7 +216,15 @@ Maglev could not reach the site over your current connection.
 
 Code: NETWORK
 
-### YouTube needs a part of Maglev that doesn't run on this phone. Reinstalling Maglev may fix it.
+### Restart Maglev to restore the previous video reader. Then open the link again.
+
+Code: SITE_RESTORE_PENDING
+
+### The video reader couldn't start. In Android Settings, open Apps → Maglev → Storage. If Maglev is on an SD card, move the app to internal storage. Leave your download folder as it is. Then try again.
+
+Code: SITE_READER_FAILED
+
+### The YouTube helper failed its check. If Maglev is on an SD card, move the app to internal storage and try again. Leave your download folder as it is.
 
 The helper needed to read this site's page stopped unexpectedly.
 
@@ -227,3 +235,19 @@ Code: SITE_JS_ENGINE_FAILED
 ### This site isn't letting Maglev read this page right now. Open it in Maglev's browser instead.
 
 Code: SITE_BLOCKS_READER
+
+### This site didn't show this post. It may need an account, or it was removed.
+
+A post site did not show the post without an account and did not say why.
+
+**What to do:** Open the post in Maglev's **Browser** tab to see whether it is still there, or sign in under **Settings → Video sites → Sites that use your account** and try again.
+
+Code: SITE_MAY_NEED_LOGIN
+
+### There's no video in this post. If it has photos, X doesn't let Maglev read them. Open it in Maglev's browser to see them.
+
+X gives the video of a post but does not let Maglev read its photos.
+
+**What to do:** Open the post in Maglev's **Browser** tab to see the photos.
+
+Code: SITE_PHOTOS_REFUSED

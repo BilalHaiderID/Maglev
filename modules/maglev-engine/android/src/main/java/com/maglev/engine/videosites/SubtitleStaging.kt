@@ -5,7 +5,6 @@ import android.net.Uri
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import com.maglev.engine.EngineHost
-import com.maglev.engine.storage.SafStorageManager
 import com.maglev.engine.storage.StorageManager
 import com.maglev.engine.subtitles.SubtitleFiles
 import kotlinx.coroutines.launch
@@ -131,27 +130,12 @@ object SubtitleStaging {
 
     private fun placedPrefs(context: Context) = context.getSharedPreferences("subtitle-placed", Context.MODE_PRIVATE)
 
-    /**
-     * Delete files on a video also removes the subtitle files Maglev wrote next to it, and only those: the paths or
-     * document URIs [placeOne] recorded. A subtitle the user added by hand, or another video's, is never touched.
-     * The record is dropped either way, since the download is gone.
-     */
-    fun removePlaced(context: Context, downloadId: String, deleteFiles: Boolean) {
+    /** Retire location-only receipts. A path or URI alone cannot authorize deleting a subtitle. */
+    fun removePlaced(context: Context, downloadId: String, deleteFiles: Boolean): Boolean = synchronized(lock) {
         val prefs = placedPrefs(context)
-        val saved = synchronized(lock) {
-            val set = prefs.getStringSet(downloadId, null)?.toList() ?: emptyList()
-            prefs.edit().remove(downloadId).apply()
-            set
-        }
-        if (!deleteFiles) return
-        for (where in saved) {
-            try {
-                if (where.startsWith("content://")) SafStorageManager.deleteDocument(context, Uri.parse(where))
-                else File(where).delete()
-            } catch (t: Throwable) {
-                Log.w(TAG, "could not delete a subtitle: ${t.javaClass.simpleName}")
-            }
-        }
+        val hasPlaced = !prefs.getStringSet(downloadId, null).isNullOrEmpty()
+        prefs.edit().remove(downloadId).apply()
+        !deleteFiles || !hasPlaced
     }
 
     /** The download was removed: stop its fetch and delete what it fetched. */
@@ -212,14 +196,18 @@ object SubtitleStaging {
         val folder = d["folder"] as? String
         val name = d["name"] as? String
         if (folder == null || name == null) return
+        val staged = StorageManager.isStagingPath(context, folder)
+        val copied = if (staged) copiedUri(id) else null
+        // Even the failure note says that the video was saved.
+        if (staged && copied == null) return
         var wrote = !failed
         if (!failed) {
-            val staged = StorageManager.customUri(context) != null && StorageManager.isStagingPath(context, folder)
-            val copied = if (staged) copiedUri(id) else null
-            // The video's copy into the user's folder isn't there yet: try again on a later poll.
-            if (staged && copied == null) return
             val video = copied ?: File(folder, name).absolutePath
-            val finalName = if (copied != null) DocumentFile.fromSingleUri(context, Uri.parse(copied))?.name ?: name else name
+            val finalName = when {
+                copied == null -> name
+                copied.startsWith("/") -> File(copied).name
+                else -> DocumentFile.fromSingleUri(context, Uri.parse(copied))?.name ?: name
+            }
             val base = finalName.substringBeforeLast('.', finalName)
             // Under the lock, so a download removed meanwhile ([discard]) can't leave a subtitle beside a video it deleted.
             synchronized(lock) {
@@ -236,11 +224,17 @@ object SubtitleStaging {
                     }
                 }
                 if (files.isEmpty()) wrote = false
-                // Remembered so removing the download with its files can take these away too.
+                // Remember the location so removal can report that the subtitle was kept.
                 if (written.isNotEmpty()) placedPrefs(context).edit().putStringSet(id, written).apply()
             }
         }
-        synchronized(lock) { dir(context, id).deleteRecursively() }
-        if (!wrote) trouble(d, TROUBLE_NOTE) else if (partial) trouble(d, PARTIAL_NOTE)
+        synchronized(lock) {
+            val waiting = dir(context, id)
+            // Gone while this ran: the download was removed ([discard]), and nothing is said about it. The notice is posted
+            // under the lock too, so a removal that comes now waits and then takes the notice away.
+            if (!waiting.isDirectory) return
+            waiting.deleteRecursively()
+            if (!wrote) trouble(d, TROUBLE_NOTE) else if (partial) trouble(d, PARTIAL_NOTE)
+        }
     }
 }

@@ -79,6 +79,10 @@ const tsNames = ((/APP_ACTIONS = \[([^\]]*)\]/.exec(actionsTs) || [])[1] || '').
 check('the catalog lists the first set of actions', ['open', 'add_link', 'add_links', 'add_torrent', 'share_text', 'set_setting', 'transfer', 'undo', 'stop_maglev', 'sheet', 'press', 'back', 'list_actions'].every((n) => catalog.some((e) => e.name === n)));
 check('every app action in the catalog has a JS handler, and no handler is missing from the catalog', JSON.stringify([...tsNames].sort()) === JSON.stringify(appNames));
 check('receiver checks its action name and PrDebugHooks.enabled', /intent\.action != DebugActions\.ACTION/.test(receiverKt) && /!PrDebugHooks\.enabled\(context\)/.test(receiverKt));
+check('a debug removal requires the instance from the selected PR dump row',
+  actionsKt.includes('transferInstance (required for removal, from the selected row in the dump)') &&
+  /"transferInstance" to t\["transferInstance"\]/.test(read(dbg + 'PrDebugHooks.kt')) &&
+  /transferInstance = str\(args\.transferInstance\)[\s\S]*?if \(!transferInstance\) return fail\([\s\S]*?e\.removeTransfer\(target, true\)/.test(actionsTs));
 check('the app side answers only in a build with hooks', /PrDebugHooks\.enabled\(it\)\) DebugActions\.finishFromApp/.test(debugModuleKt) && /ready && \(context\?\.let \{ PrDebugHooks\.enabled\(it\) \}/.test(debugModuleKt));
 check('an app action with no app running says so in its answer file', /app_not_ready/.test(actionsKt) && /app_no_answer/.test(actionsKt) && /action-\$id\.json/.test(actionsKt));
 check('answers are cleaned like the dump', /DebugLogRedactor\.redact\(o\.toString\(2\), secrets\)/.test(actionsKt));
@@ -88,7 +92,9 @@ const ciText = read('.github/workflows/ci.yml');
 check('CI fails a release APK that has the action receiver or its action name', /HAS_ACTIONS" = "\$WANT_RECEIVER"/.test(ciText) && /HAS_ACTION_NAME" = "\$WANT_RECEIVER"/.test(ciText));
 check('JS handler reads no cookies, tokens or history', !/cookie|history|getToken|signIn/i.test(actionsTs.replace(/\/\*[\s\S]*?\*\//g, '').replace(/SECRET_KEY = [^\n]*/, '')));
 check('Button and MorphButton report to the debug registry', /useDebugButton\(label/.test(read('components/ui/Button.tsx')) && /useDebugButton\(label/.test(read('components/ui/MorphButton.tsx')));
-check('Sheet, Dialog and FloatingSheet mark their buttons as overlay buttons', ['components/ui/Sheet.tsx', 'components/ui/Dialog.tsx', 'components/browser/FloatingSheet.tsx'].every((f) => /OverlayScope\.Provider value>/.test(read(f))));
+check('Sheet, Dialog and FloatingSheet mark their buttons as overlay buttons', ['components/ui/Sheet.tsx', 'components/ui/Dialog.tsx'].every((f) => /OverlayScope\.Provider value>/.test(read(f))) && /<Sheet\b/.test(read('components/browser/FloatingSheet.tsx')));
+// Tabs behind the one on screen stay mounted at full size, see-through: only `active` tells them apart.
+check('the state dump names the page of the active tab, not of a tab behind it', /val onScreen = views\.filter \{[\s\S]*?\n            \}\n            val v = onScreen\.firstOrNull \{ it\.active \} \?: onScreen\.firstOrNull\(\)/.test(/fun foundForDump\(\)[\s\S]*?\n        \}\n/.exec(read('modules/maglev-engine/android/src/main/java/com/maglev/engine/browser/MaglevBrowserView.kt'))?.[0] ?? ''));
 check('the root layout mounts the action host', /<DebugActionHost \/>/.test(read('app/_layout.tsx')));
 
 if (failed) {

@@ -46,4 +46,6 @@ The body copy and long text stay in Inter for readability.
 
 **Tabs** decides which bottom tabs are visible. **Reorder tabs** changes their order. Hiding a tab does not delete anything; its features stay reachable from other screens.
 
+The bottom bar shows icons only by default. Hold a tab to see its name, or turn on **Show tab names** to keep all names visible. Screen readers still say every name. If you already chose a setting, Maglev keeps it.
+
 Feeds is hidden by default on new installs, while Browser takes its place. Turn either one on or off at any time.

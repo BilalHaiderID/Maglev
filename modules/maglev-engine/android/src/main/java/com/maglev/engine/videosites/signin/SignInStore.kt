@@ -99,17 +99,53 @@ object SignInStore {
 
     fun isDeclined(c: Context, site: String): Boolean = synchronized(SignInFiles.lock) { site in strings(readSites(c), "declined") }
 
-    /** `YouAddSite`: adds [site], or does nothing if listed; takes it off the declined list; empties the read cache. */
-    fun addSite(c: Context, site: String) {
-        locked(site) {
+    /**
+     * `YouAddSite`, `YouSwitchOn`: adds [site], takes it off the declined list and empties the read cache. Returns the new
+     * entry's `addedAt`, which [takeBackSite] needs, or null when the site was listed already and its entry stays as it is.
+     * With [restamp] (a yes given outside the shared card) a listed site gets a new `addedAt`, so the card's switch going
+     * off no longer takes it back.
+     */
+    fun addSite(c: Context, site: String, restamp: Boolean = false): Long? {
+        val added = locked(site) {
             val j = readSites(c)
             val sites = siteList(j)
-            if (sites.none { it.site == site }) sites.add(Site(site, System.currentTimeMillis()))
+            val old = sites.firstOrNull { it.site == site }
+            val at = when {
+                old == null -> System.currentTimeMillis()
+                restamp -> maxOf(System.currentTimeMillis(), old.addedAt + 1)
+                else -> null
+            }
+            if (at != null) {
+                sites.removeAll { it.site == site }
+                sites.add(Site(site, at))
+            }
             putSites(j, sites)
             j.put("declined", JSONArray(strings(j, "declined").filter { it != site }))
             writeSites(c, j)
+            at
         }
         SignInFiles.clearReadCache(c)
+        return added
+    }
+
+    /**
+     * `YouSwitchOff`: removes the entry for [site] that [addSite] made at [addedAt], and nothing else. An entry made any
+     * other way stays, and so does every queue grant: a playlist you said yes to keeps running with your account. Returns
+     * whether the entry was there. To stop using the account on a site altogether, call [removeSite].
+     */
+    fun takeBackSite(c: Context, site: String, addedAt: Long): Boolean {
+        val was = locked(site) {
+            val j = readSites(c)
+            val sites = siteList(j)
+            val had = sites.removeAll { it.site == site && it.addedAt == addedAt }
+            if (had) {
+                putSites(j, sites)
+                writeSites(c, j)
+            }
+            had
+        }
+        if (was) SignInFiles.clearReadCache(c)
+        return was
     }
 
     /** The next-time question's No: the site goes on the declined list until you add it. */
@@ -133,9 +169,10 @@ object SignInStore {
             val j = readSites(c)
             val sites = siteList(j)
             val had = sites.removeAll { it.site == site }
+            // Refuse the operation before changing the site when grants cannot be inspected.
+            SignInGrants.revokeLocked(c, site)
             putSites(j, sites)
             writeSites(c, j)
-            SignInGrants.revokeLocked(c, site)
             had
         }
         SignInFiles.clearReadCache(c)
@@ -283,7 +320,7 @@ object SignInStore {
     }
 
     /** Reading never makes a key: a missing or unreadable one is "try later", and the file stays. */
-    private fun readKey(c: Context): SecretKey = KeystoreKey.obtain(ALIAS, sealedDataExists = encFile(c).isFile) { newKey() }
+    private fun readKey(): SecretKey = KeystoreKey.obtain(ALIAS, sealedDataExists = true) { newKey() }
 
     /**
      * An import replaces the whole file, so it is the user's own action: a key that stays unreadable is replaced then
@@ -298,10 +335,10 @@ object SignInStore {
         return cipher.iv + cipher.doFinal(plain)
     }
 
-    private fun decrypt(c: Context, raw: ByteArray): ByteArray {
+    private fun decrypt(raw: ByteArray): ByteArray {
         if (raw.size <= IV_BYTES + GCM_TAG_BITS / 8) throw AEADBadTagException("short")
         val cipher = Cipher.getInstance(TRANSFORM)
-        cipher.init(Cipher.DECRYPT_MODE, readKey(c), GCMParameterSpec(GCM_TAG_BITS, raw, 0, IV_BYTES))
+        cipher.init(Cipher.DECRYPT_MODE, readKey(), GCMParameterSpec(GCM_TAG_BITS, raw, 0, IV_BYTES))
         return cipher.doFinal(raw, IV_BYTES, raw.size - IV_BYTES)
     }
 
@@ -323,34 +360,36 @@ object SignInStore {
         }
         // The Keystore call holds no lock: the Keystore can take its time.
         val plain = try {
-            decrypt(c, raw)
+            decrypt(raw)
         } catch (_: AEADBadTagException) {
-            markUnreadable(c)
-            throw SignInException(SignInCodes.FILE_UNREADABLE, source = SignInSource.FILE)
+            throw unreadableSnapshot(c, raw)
         } catch (_: KeyPermanentlyInvalidatedException) {
-            markUnreadable(c)
-            throw SignInException(SignInCodes.FILE_UNREADABLE, source = SignInSource.FILE)
+            throw unreadableSnapshot(c, raw)
         } catch (t: Throwable) {
             throw unavailable(t = t)
         }
         return try {
             parseNetscape(String(plain, Charsets.UTF_8), nowSec = 0).cookies
         } catch (_: SignInException) {
-            markUnreadable(c)
-            throw SignInException(SignInCodes.FILE_UNREADABLE, source = SignInSource.FILE)
+            throw unreadableSnapshot(c, raw)
         }
     }
 
-    private fun markUnreadable(c: Context) {
-        try {
+    internal fun unreadableSnapshot(c: Context, raw: ByteArray): SignInException {
+        val marked = try {
             synchronized(SignInFiles.lock) {
                 val old = fileInfo(c)
-                encFile(c).delete()
+                val enc = encFile(c)
+                // Decryption ran unlocked. Only the exact encrypted file we read may be discarded.
+                if (!enc.isFile || !enc.readBytes().contentEquals(raw)) return@synchronized false
+                if (!enc.delete()) return@synchronized false
                 val j = JSONObject().put("importedAt", old?.importedAt ?: 0).put("sites", JSONArray(old?.sites ?: emptyList<String>()))
                     .put("cookies", old?.cookies ?: 0).put("unreadable", true)
                 SignInFiles.writeAtomic(infoFile(c), j.toString().toByteArray(Charsets.UTF_8))
+                true
             }
-        } catch (_: Throwable) { }
+        } catch (_: Throwable) { false }
+        return if (marked) SignInException(SignInCodes.FILE_UNREADABLE, source = SignInSource.FILE) else unavailable()
     }
 
     /** `signInRemoveCookies`: removes the whole file. `SIGN_IN_UNAVAILABLE` if it can't be removed. */

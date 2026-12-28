@@ -1,10 +1,8 @@
 // What the Add a link field says it recognised, from the link alone (no network). Plain node can import this file.
 import { recognisedCopy } from '../constants/copy.ts';
+import { joinLinks } from '../modules/maglev-engine/src/linkText.ts';
 import { isPlaylistUrl } from './videoPlaylist.ts';
-import { isMusicLink, isVideoLink, videoSiteName } from './videoSites.ts';
-
-/** Sites whose pages are posts rather than videos. */
-const POST_SITES = new Set(['Instagram', 'X', 'Reddit', 'Tumblr', 'LinkedIn']);
+import { isMusicLink, isPostLink, isVideoLink, videoSiteName } from './videoSites.ts';
 
 /** Google Docs, Sheets, Slides and Forms have no file behind the link; the engine names them, and so does the field. */
 const GOOGLE_APPS: Record<string, string> = { document: 'Google Docs', spreadsheets: 'Google Sheets', presentation: 'Google Slides', forms: 'Google Forms' };
@@ -80,6 +78,19 @@ export function shareLinkKind(url: string): ShareKind | null {
   return null;
 }
 
+/** The file identifier native keeps when shortening a recognized share URL for display. */
+export function shareFileQueryId(url: string): string | null {
+  const p = shareParts(url);
+  if (!p?.query || shareLinkKind(url) !== 'file') return null;
+  if (p.host === 'mediafire.com' || p.host === 'www.mediafire.com') {
+    return p.segs.length === 0 ? p.query.split('&')[0] : null;
+  }
+  const drive = p.host === 'drive.google.com' || p.host === 'docs.google.com' || p.host === 'drive.usercontent.google.com';
+  if (drive && !['open', 'uc', 'download'].includes(p.segs[0])) return null;
+  const id = queryValue(p.query, drive ? 'id' : 'resid');
+  return id && !p.path.includes(id) ? id : null;
+}
+
 /** The site a share link is on, for the field's line ("Google Drive file", "OneDrive folder"). Null otherwise. */
 function shareSite(url: string): { site: string; folder: boolean } | null {
   const kind = shareLinkKind(url);
@@ -113,7 +124,7 @@ export function isCloudShareLink(text: string): boolean {
  * else (empty, a magnet, half-typed text), so the field shows its usual help.
  */
 export function recognisedLink(text: string): string | null {
-  let u = (text ?? '').trim();
+  let u = joinLinks(text ?? '').trim();
   if (!u || /\s/.test(u) || /^magnet:/i.test(u)) return null;
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = `https://${u}`;
   if (!/^https?:\/\//i.test(u)) return null;
@@ -137,7 +148,7 @@ export function recognisedLink(text: string): string | null {
       }
       return isPlaylistUrl(u) ? recognisedCopy.songs(site) : recognisedCopy.song(site);
     }
-    if (site) return POST_SITES.has(site) ? recognisedCopy.post(site) : recognisedCopy.video(site);
+    if (site) return isPostLink(u) ? recognisedCopy.post(site) : recognisedCopy.video(site);
   }
   return recognisedCopy.other(host);
 }

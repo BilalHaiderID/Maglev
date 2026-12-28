@@ -1,3 +1,4 @@
+import { privateMagnet } from '../search/magnet.ts';
 // Watch for a title: pure logic. A watch is a saved search that Maglev re-runs in the background. The first check only
 // records what exists; after that, a check that finds unseen results posts one notification for the best of them.
 // No React, no storage, no native calls, so scripts/test-watch.js can run it in Node.
@@ -289,7 +290,9 @@ export function openUrl(w: Pick<Watch, 'query' | 'category'>): string {
  * [riskyIds] are the sources of a copy only risky sources list. They ride in the route itself, so the Add screen's
  * warning survives Android closing Maglev between the tap and the screen (the route waits on disk until then).
  */
-export function downloadUrl(r: Pick<MergedResult, 'magnet'>, riskyIds?: readonly string[] | null): string | undefined {
+export function downloadUrl(r: Pick<MergedResult, 'magnet' | 'trackerPolicy'>, riskyIds?: readonly string[] | null): string | undefined {
+  if (r.trackerPolicy === 'private' || r.trackerPolicy === 'unknown' ||
+      privateMagnet(r.magnet)) return undefined;
   if (!/^magnet:\?/i.test(r.magnet ?? '')) return undefined;
   const risky = riskyIds && riskyIds.length > 0 ? `&risky=${encodeURIComponent(riskyIds.join(','))}` : '';
   return `maglev://add-torrent?source=${encodeURIComponent(r.magnet)}${risky}`;
@@ -306,7 +309,7 @@ export interface WatchSafety {
 /** Judges nothing risky. Only for callers that have no search prefs; the background job always passes real ones. */
 export const NO_RISK: WatchSafety = { riskyOf: () => null, allowRisky: false };
 
-/** The notification for a fresh copy: text, Open (Search for the title) and, unless the copy is held, Download. */
+/** The notification for a fresh copy. Restricted copies open Search. */
 export function notificationFor(w: Watch, r: MergedResult, safety: WatchSafety): { title: string; text: string; openUrl: string; downloadUrl?: string } {
   const riskyIds = safety.riskyOf(r);
   const risk: RiskHandling = !riskyIds ? 'none' : safety.allowRisky ? 'marked' : 'held';
@@ -364,4 +367,30 @@ export function filtersLine(w: Watch): string {
 
 export function intervalLabel(h: IntervalHours): string {
   return h === 1 ? 'Every hour' : h === 24 ? 'Every day' : `Every ${h} hours`;
+}
+
+// Preserve non-Latin titles, which the ordinary ASCII match can collapse to an empty string.
+export function watchIdentity(w: Watch): string {
+  const query = w.query.normalize('NFC').toLowerCase();
+  return JSON.stringify([w.category, query.replace(/[^a-z0-9\u0080-\uffff]+/g, '') || query]);
+}
+
+/** Validate the whole batch before the tolerant watch reader can drop or truncate rows. */
+export function checkedWatches(raw: unknown): Watch[] {
+  if (!Array.isArray(raw) || raw.length > MAX_WATCHES) throw new Error('Invalid watch list');
+  const rows = normalizeWatches(raw);
+  if (rows.length !== raw.length) throw new Error('Unreadable watch');
+  const ids = new Set<string>();
+  const titles = new Set<string>();
+  rows.forEach((row, i) => {
+    const original = raw[i];
+    if (!row.id.trim() || ids.has(row.id) || titles.has(watchIdentity(row)) ||
+        original.query.trim().replace(/\s+/g, ' ') !== row.query ||
+        (original.category !== undefined && original.category !== row.category)) {
+      throw new Error('Ambiguous watch');
+    }
+    ids.add(row.id);
+    titles.add(watchIdentity(row));
+  });
+  return rows;
 }

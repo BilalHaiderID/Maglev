@@ -66,6 +66,7 @@ async function main() {
       resolved: [],
       ...o,
     };
+    const withInstance = (row) => ({ transferInstance: `instance-${row.id}`, ...row });
     const log = (n, ...a) => w.calls.push([n, ...a]);
     w.deps = {
       async search(q, category, opts) {
@@ -81,11 +82,11 @@ async function main() {
       engine: {
         async listTorrents() {
           if (w.throwList) throw new Error('boom');
-          return { ok: true, torrents: w.torrents, downloads: w.downloads };
+          return { ok: true, torrents: w.torrents.map(withInstance), downloads: w.downloads.map(withInstance) };
         },
         async getDetail(id) {
           const d = w.details.get(id);
-          return d ? { ok: true, ...d } : { ok: false, code: 'NOT_FOUND', message: 'nope' };
+          return d ? { ok: true, ...d, snapshot: withInstance(d.snapshot) } : { ok: false, code: 'NOT_FOUND', message: 'nope' };
         },
         resolveMetadata(source, timeoutMs) {
           log('resolveMetadata', source, timeoutMs);
@@ -107,12 +108,24 @@ async function main() {
         },
         async pause(id) { log('pause', id); return { ok: true }; },
         async resume(id) { log('resume', id); return { ok: true }; },
-        async removeFiles(id, idx) { log('removeFiles', id, idx); return w.removeResult ?? { ok: true, freedBytes: 1.9 * GB }; },
-        async delete(id, del) { log('delete', id, del); return { ok: true }; },
+        async removeFiles(id, entries, instance) {
+          log('removeFiles', id, entries, instance);
+          const d = w.details.get(id);
+          if (!d || withInstance(d.snapshot).transferInstance !== instance ||
+              !entries.every(({ index, path }) => d.files.some((f) => f.index === index && f.path === path))) {
+            return { ok: false, code: 'STALE_TRANSFER' };
+          }
+          return w.removeResult ?? { ok: true, freedBytes: 1.9 * GB };
+        },
+        async delete(id, del, instance) {
+          log('delete', id, del, instance);
+          const row = w.torrents.find((item) => item.id === id);
+          return row && withInstance(row).transferInstance === instance ? { ok: true } : { ok: false, code: 'STALE_TRANSFER' };
+        },
         async getFreeSpace() { return { ok: true, ...w.free }; },
         async pauseDownload(id) { log('pauseDownload', id); return { ok: true }; },
         async resumeDownload(id) { log('resumeDownload', id); return { ok: true }; },
-        async removeDownload(id, del) { log('removeDownload', id, del); return { ok: true }; },
+        async removeDownload(id, del, instance) { log('removeDownload', id, del, instance); return { ok: true }; },
       },
       playbackSupport: async () => null,
       now: () => 1700100000000,
@@ -189,6 +202,125 @@ async function main() {
     check('min_seeders default of 1 drops the 0 sharing row', !j2.data.results.some((r) => r.sharing === 0));
     check('sourceFor is undefined before the result is opened or resolved, magnet when known', runner.sourceFor('r1')?.startsWith('magnet:'));
     check('sourceFor of an unknown handle is undefined', runner.sourceFor('r99') === undefined);
+  }
+
+  console.log('search: results that must open Search');
+  {
+    const query = 'The Last Harbor 2023';
+    const fixture = 'fixture-passkey';
+    for (const [label, trackerPolicy, magnet] of [
+      ['private', 'private', `magnet:?xt=urn:btih:${hash('a')}&tr=https://tracker.example/${fixture}`],
+      ['unknown', 'unknown', `magnet:?xt=urn:btih:${hash('a')}&tr=https://tracker.example/${fixture}`],
+      ['trackerless private', 'private', ''],
+      ['marked', undefined, `magnet:?xt=urn:btih:${hash('a')}&tr=https://tracker.example/${fixture}&x.maglev.private=1`],
+      ['unclassified marker', undefined, `magnet:?xt=urn:btih:${hash('a')}&tr=https://tracker.example/${fixture}&x.maglev.private=unknown`],
+    ]) {
+      const w = world({ rows: [merged({
+        name: HARBOR_A, trackerPolicy, magnet,
+        torrentUrl: `https://indexer.example/fixture.torrent?key=${fixture}`,
+      })] });
+      const runner = createToolRunner(w.deps);
+      const out = await call(runner, 'search_torrents', { query });
+      const handle = parse(out).data.results[0].id;
+      const ctx = ctxOf();
+      const details = await call(runner, 'get_result_details', { result_id: handle }, ctx);
+      const proposal = await runner.prepareCard('restricted', 'propose_add', { result_id: handle });
+      check(`Assistant sends ${label} to Search without resolving it or rebuilding a source`,
+        parse(details).ok === false && details.link?.target.screen === 'search' &&
+        runner.sourceFor(handle) === undefined && /Search/.test(proposal.error ?? '') &&
+        w.resolved.length === 0 && !w.calls.some(([kind]) => kind === 'resolveMetadata' || kind === 'addTorrent'));
+      check(`Assistant output and progress omit ${label} source credentials`,
+        !/fixture-passkey|tracker\.example|indexer\.example|magnet:/.test(JSON.stringify([out, details, proposal, ctx.lines])));
+    }
+  }
+  {
+    const query = 'The Last Harbor';
+    const pub = merged({ name: HARBOR_A });
+    const w = world({ rows: [pub] });
+    w.metadata.set(pub.infoHash, {
+      infoHash: pub.infoHash, totalBytes: GB, files: [{ index: 0, path: 'The.Last.Harbor.2023.mkv', length: GB }],
+    });
+    const runner = createToolRunner(w.deps);
+    await call(runner, 'search_torrents', { query });
+    const handle = runner.registry.handleFor('result', pub.infoHash);
+    const details = await call(runner, 'get_result_details', { result_id: handle });
+    const card = await runner.prepareCard('earlier-public', 'propose_add', { result_id: handle });
+    check('public control resolves metadata and can prepare an Add before provenance changes',
+      parse(details).ok === true && !('error' in card) && (await runner.revalidate('earlier-public')).ok);
+
+    let finishSearch;
+    w.deps.search = (_q, _category, opts) => {
+      opts.onUpdate?.({
+        results: [], hiddenPrivateResults: [{ ...pub, trackerPolicy: 'private', magnet: '', seeders: 0 }],
+        sources: w.sources, done: false,
+      });
+      return new Promise(resolve => { finishSearch = resolve; });
+    };
+    const pending = call(runner, 'search_torrents', { query });
+    const blockedDuringSearch = runner.sourceFor(handle) === undefined;
+    finishSearch({ results: [pub], sources: w.sources, done: true });
+    const newer = await pending;
+    const again = await call(runner, 'get_result_details', { result_id: handle });
+    const validation = await runner.revalidate('earlier-public');
+    const execution = await runner.execute('earlier-public');
+    check('a hidden private duplicate retires a public link before the final search reply and a later public snapshot cannot revive it',
+      blockedDuringSearch && runner.sourceFor(handle) === undefined && again.link?.target.screen === 'search' &&
+      newer.results?.every(row => !row.details));
+    check('an earlier public proposal cannot confirm or execute after restricted provenance is observed',
+      !validation.ok && /Search/.test(validation.reason ?? '') && !execution.ok && /Search/.test(execution.message ?? '') &&
+      !w.calls.some(([kind]) => kind === 'addTorrent'));
+  }
+  {
+    const query = 'The Last Harbor';
+    const pub = merged({ name: HARBOR_A, magnet: '' });
+    const w = world({ rows: [pub] });
+    let finishLookup;
+    w.deps.resolveResult = () => new Promise(resolve => { finishLookup = resolve; });
+    const runner = createToolRunner(w.deps);
+    await call(runner, 'search_torrents', { query });
+    const handle = runner.registry.handleFor('result', pub.infoHash);
+    const pending = call(runner, 'get_result_details', { result_id: handle });
+    w.rows = [{ ...pub, trackerPolicy: 'unknown' }];
+    await call(runner, 'search_torrents', { query });
+    finishLookup({ ...pub, magnet: `magnet:?xt=urn:btih:${pub.infoHash}` });
+    const out = await pending;
+    check('an earlier detail-page lookup cannot start native metadata after the same hash becomes restricted',
+      out.link?.target.screen === 'search' && !w.calls.some(([kind]) => kind === 'resolveMetadata'));
+  }
+  {
+    const query = 'The Last Harbor';
+    const pub = merged({ name: HARBOR_A });
+    const w = world({ rows: [pub] });
+    let finishRead;
+    w.deps.engine.resolveMetadata = () => new Promise(resolve => { finishRead = resolve; });
+    const runner = createToolRunner(w.deps);
+    await call(runner, 'search_torrents', { query });
+    const handle = runner.registry.handleFor('result', pub.infoHash);
+    const pending = call(runner, 'get_result_details', { result_id: handle });
+    w.rows = [{ ...pub, trackerPolicy: 'private' }];
+    await call(runner, 'search_torrents', { query });
+    finishRead({ ok: true, infoHash: pub.infoHash, totalBytes: GB, files: [{ index: 0, path: 'prior-public.mkv', length: GB }] });
+    const out = await pending;
+    check('a public native reply that settles after a private duplicate cannot publish files',
+      out.link?.target.screen === 'search' && !JSON.stringify(out).includes('prior-public.mkv'));
+  }
+  {
+    const query = 'The Last Harbor';
+    const pub = merged({ name: HARBOR_A });
+    const w = world({ rows: [{ ...pub, magnet: '' }] });
+    let finishLookup;
+    w.deps.resolveResult = () => new Promise(resolve => { finishLookup = resolve; });
+    const runner = createToolRunner(w.deps);
+    await call(runner, 'search_torrents', { query });
+    const pending = call(runner, 'get_result_details', { result_id: 'r1' });
+    runner.reset();
+    w.rows = [pub];
+    await call(runner, 'search_torrents', { query });
+    const currentHandle = runner.registry.handleFor('result', pub.infoHash);
+    finishLookup({ ...pub, trackerPolicy: 'private' });
+    const out = parse(await pending);
+    check('a lookup from a cleared chat cannot restrict the current chat',
+      out.error?.code === 'cancelled' && !!runner.sourceFor(currentHandle));
   }
 
   console.log('search: query parsing');
@@ -982,6 +1114,29 @@ async function main() {
     check('remove_files card is danger with the exact copy', rm.danger === true && rm.title === 'Remove 1 file?' && rm.confirmLabel === 'Remove 1 file' && rm.facts.some((f) => f === 'Deletes 1.0 GB from your phone and stops downloading it. Other files keep going.'), rm);
     const rmr = await runner.execute('c7');
     check('remove_files reports freed space', rmr.ok && rmr.summary === 'Freed 1.9 GB.', rmr);
+    const detail = w.details.get('tor1');
+    check('remove_files sends the confirmed path and instance', JSON.stringify(w.calls.find((c) => c[0] === 'removeFiles')) ===
+      JSON.stringify(['removeFiles', 'tor1', [{ index: 0, path: detail.files[0].path }], 'instance-tor1']));
+    for (const change of ['instance', 'path']) {
+      const cardId = `stale-file-${change}`;
+      const card = await runner.prepareCard(cardId, 'propose_remove_files',
+        arg('propose_remove_files', { transfer_id: 't1', file_indices: [0], reason: 'Watched.' }));
+      w.details.set('tor1', change === 'instance'
+        ? { ...detail, snapshot: { ...detail.snapshot, transferInstance: 'replacement-tor1' } }
+        : { ...detail, files: detail.files.map((f) => f.index === 0 ? { ...f, path: 'replacement/path' } : f) });
+      const revalidated = await runner.revalidate(cardId);
+      const executed = await runner.execute(cardId);
+      const sent = w.calls.filter((call) => call[0] === 'removeFiles').at(-1);
+      check('remove_files refuses changed ' + change + ' and only dispatches the confirmed selection',
+        !('error' in card) && !revalidated.ok && !executed.ok && executed.code === 'STALE_TRANSFER' &&
+        sent[2][0]?.path === detail.files[0].path && sent[3] === 'instance-tor1', executed);
+      w.details.set('tor1', detail);
+    }
+    w.details.set('tor1', { ...detail, snapshot: { ...detail.snapshot, transferInstance: undefined } });
+    const noInstance = await runner.prepareCard('file-without-instance', 'propose_remove_files',
+      arg('propose_remove_files', { transfer_id: 't1', file_indices: [0], reason: 'Watched.' }));
+    check('remove_files requires an instance on the displayed detail', 'error' in noInstance);
+    w.details.set('tor1', detail);
     const rmAll = await runner.prepareCard('c8', 'propose_remove_files', arg('propose_remove_files', { transfer_id: 't1', file_indices: [0, 1, 2], reason: 'x' }));
     check('removing every file is refused', 'error' in rmAll, rmAll);
     w.removeResult = { ok: false, code: 'INVALID_ARGUMENT', message: 'raw' };
@@ -994,10 +1149,19 @@ async function main() {
     const delf = await runner.prepareCard('c11', 'propose_delete', arg('propose_delete', { transfer_id: 't3', delete_files: true, reason: 'Free space.' }));
     check('delete with files adds the size line and a folder line', delf.facts.some((f) => /^This permanently deletes 2\.0 GB from your device\.$/.test(f)) && delf.facts.some((f) => f === 'Folder: x') && !/\/storage\//.test(JSON.stringify(delf)), delf.facts);
     await runner.execute('c11');
-    check('delete passes deleteFiles to the engine', w.calls.some((c) => c[0] === 'delete' && c[1] === 'tor3' && c[2] === true));
+    check('delete passes deleteFiles to the engine', w.calls.some((c) => c[0] === 'delete' && c[1] === 'tor3' && c[2] === true && c[3] === 'instance-tor3'));
     const dl = await runner.prepareCard('c12', 'propose_delete', arg('propose_delete', { transfer_id: 't5', reason: 'Bad link.' }));
     await runner.execute('c12');
-    check('deleting a link download uses removeDownload', !('error' in dl) && w.calls.some((c) => c[0] === 'removeDownload' && c[1] === 'dl9'));
+    check('deleting a link download uses removeDownload', !('error' in dl) && w.calls.some((c) => c[0] === 'removeDownload' && c[1] === 'dl9' && c[3] === 'instance-dl9'));
+
+    // A replacement can have the same ID before the original confirmation reaches the engine.
+    const staleCard = await runner.prepareCard('stale', 'propose_delete', arg('propose_delete', { transfer_id: 't3', reason: 'Finished.' }));
+    w.torrents = w.torrents.map((row) => row.id === 'tor3' ? { ...row, transferInstance: 'replacement-tor3' } : row);
+    const rejected = await runner.revalidate('stale');
+    const stale = await runner.execute('stale');
+    check('a confirmed card cannot remove a different instance with the same ID',
+      !('error' in staleCard) && !rejected.ok && !stale.ok && stale.code === 'STALE_TRANSFER' &&
+      w.calls.filter((call) => call[0] === 'delete').at(-1)[3] === 'instance-tor3', stale);
 
     // Target disappears before Confirm.
     w.torrents = w.torrents.filter((t) => t.id !== 'tor3');
