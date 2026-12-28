@@ -272,6 +272,7 @@ pub fn probe_hls_media(p: &MediaPlan, url: &str) -> StreamProbe {
 pub struct Selected {
     pub video_uri: String,
     pub audio_uri: Option<String>,
+    pub codecs: Option<String>,
     pub height: Option<u32>,
     pub bandwidth: u64,
 }
@@ -299,7 +300,7 @@ pub fn select_hls(m: &Master, spec: &StreamSpec) -> Result<Selected, StreamError
         if spec.audio_id.is_none() && !automatic_external(m, audio) { return Err(StreamError::Unsupported); }
         audio.uri.clone()
     };
-    Ok(Selected { video_uri: v.uri.clone(), audio_uri, height: v.height, bandwidth: v.avg_bandwidth.unwrap_or(v.bandwidth) })
+    Ok(Selected { video_uri: v.uri.clone(), audio_uri, codecs: v.codecs.clone(), height: v.height, bandwidth: v.avg_bandwidth.unwrap_or(v.bandwidth) })
 }
 
 // ---- DASH ----
