@@ -120,7 +120,10 @@ async fn measure() -> (u128, u128, usize) {
         }
     });
     let chunks = Arc::new(AtomicUsize::new(0));
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = librqbit::maglev_tls::client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let (started, mut ready) = tokio::sync::mpsc::channel(4);
     for _ in 0..4 {
         let (client, chunks, started) = (client.clone(), chunks.clone(), started.clone());
