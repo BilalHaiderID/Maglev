@@ -1,0 +1,364 @@
+namespace maglev_blood.folders
+
+// Port of components/transfers/folders.ts: destination folder extraction and collapsible folder grouping.
+
+pub const DEFAULT_FOLDER_NAME: str = "Downloads"
+
+@derive(Copy, Eq, Show)
+pub enum TransferKind {
+    Torrent,
+    Download,
+    Debrid,
+}
+
+pub struct TransferSummary {
+    id: str,
+    kind: TransferKind,
+    sorted_into: Option<str>,
+    folder_path: Option<str>,
+    size_bytes: u64,
+    active: bool,
+    down_speed_bytes: u64,
+    not_started: bool,
+}
+
+pub struct FolderHeader {
+    folder_key: str,
+    name: str,
+    count: u64,
+    total_bytes: u64,
+    active_count: u64,
+    down_speed_bytes: u64,
+    collapsed: bool,
+}
+
+pub enum ListEntry {
+    NotStartedHeader(u64),
+    Folder(FolderHeader),
+    Item(str),
+}
+
+fn clean_path(raw: str) -> str {
+    let trimmed = raw.trim().replace("\\", "/")
+    let end = strip_trailing_slashes(trimmed, trimmed.len())
+    return trimmed[0..end].clone()
+}
+
+fn strip_trailing_slashes(s: str, end: u64) -> u64 {
+    if (end > 0 && s.byte(end - 1) == '/') {
+        return strip_trailing_slashes(s, end - 1)
+    }
+    return end
+}
+
+fn first_segment(s: str) -> Option<str> {
+    let parts = s.split("/")
+    for p in parts {
+        let t = p.trim()
+        if (!t.is_empty()) {
+            return .Some(t.clone())
+        }
+    }
+    return .None
+}
+
+fn last_segment(s: str) -> Option<str> {
+    let parts = s.split("/")
+    let found = find_last_non_empty(parts, parts.len())
+    return found
+}
+
+fn find_last_non_empty(parts: Vec<str>, idx: u64) -> Option<str> {
+    if (idx == 0) {
+        return .None
+    }
+    let next = idx - 1
+    let t = parts[next].trim()
+    if (!t.is_empty()) {
+        return .Some(t.clone())
+    }
+    return find_last_non_empty(parts, next)
+}
+
+fn is_generic_root_name(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    return low == "maglev" || low == "download" || low == "downloads"
+}
+
+/// Extract the first subfolder segment below `root_folder` (or `Download/Maglev`), or the custom folder's name.
+pub fn folder_name_of_path(raw_path: str, root_folder: str) -> Option<str> {
+    let path = clean_path(raw_path)
+    if (path.is_empty()) {
+        return .None
+    }
+    let root = clean_path(root_folder)
+    if (!root.is_empty()) {
+        let low_path = std.text.ascii_lower_str(path)
+        let low_root = std.text.ascii_lower_str(root)
+        if (low_path == low_root) {
+            return .None
+        }
+        let prefix = "$low_root/"
+        if (low_path.starts_with(prefix)) {
+            let rest = path[root.len() + 1..path.len()]
+            return first_segment(rest)
+        }
+    }
+    let low_path = std.text.ascii_lower_str(path)
+    let marker = "/download/maglev"
+    if (low_path.ends_with(marker)) {
+        return .None
+    }
+    let with_slash = "/download/maglev/"
+    let found_pos = low_path.find(with_slash) catch { NotFound => return last_non_empty_custom(path) }
+    let after = path[found_pos + with_slash.len()..path.len()]
+    return first_segment(after)
+}
+
+fn last_non_empty_custom(path: str) -> Option<str> {
+    let .Some(seg) = last_segment(path) else {
+        return .None
+    }
+    if (is_generic_root_name(seg)) {
+        return .None
+    }
+    return .Some(seg)
+}
+
+/// Normalized lowercase key for persisting collapsed folder state.
+pub fn folder_key_of(name: str) -> str {
+    let trimmed = name.trim()
+    if (trimmed.is_empty()) {
+        return std.text.ascii_lower_str(DEFAULT_FOLDER_NAME)
+    }
+    return std.text.ascii_lower_str(trimmed)
+}
+
+/// Choose the real destination folder name for a transfer.
+pub fn folder_of_transfer(item: TransferSummary, root_folder: str) -> str {
+    if (item.sorted_into is .Some(s)) {
+        let trimmed = s.trim()
+        if (!trimmed.is_empty()) {
+            return trimmed.clone()
+        }
+    }
+    if (item.folder_path is .Some(p)) {
+        if (item.kind is .Debrid) {
+            if (first_segment(p) is .Some(top)) {
+                if (!is_generic_root_name(top)) {
+                    return top
+                }
+            }
+        }
+        if (folder_name_of_path(p, root_folder) is .Some(seg)) {
+            return seg
+        }
+    }
+    return DEFAULT_FOLDER_NAME.clone()
+}
+
+struct Bucket {
+    folder_key: str,
+    name: str,
+    item_ids: Vec<str>,
+    total_bytes: u64,
+    active_count: u64,
+    down_speed_bytes: u64,
+}
+
+fn compare_folder_keys(a: str, b: str, default_key: str) -> Ordering {
+    if (a == default_key && b != default_key) {
+        return .Greater
+    }
+    if (b == default_key && a != default_key) {
+        return .Less
+    }
+    if (a < b) {
+        return .Less
+    }
+    if (a > b) {
+        return .Greater
+    }
+    return .Equal
+}
+
+/// Group transfer rows into collapsible folder sections.
+/// Not-started items stay pinned at the top ahead of all folders.
+/// Named folders sort alphabetically, with the default "Downloads" folder last.
+pub fn group_transfers_by_folder(
+    items: [TransferSummary],
+    collapsed_keys: Set<str>,
+    root_folder: str,
+) -> Vec<ListEntry> {
+    let not_started_ids = Vec.new<str>()
+    let buckets = Map.new<str, Bucket>()
+    let order_keys = Vec.new<str>()
+
+    for item in items {
+        if (item.not_started) {
+            not_started_ids.push(item.id.clone())
+        } else {
+            let name = folder_of_transfer(item, root_folder)
+            let key = folder_key_of(name)
+            match buckets.lookup(key) {
+                .Some(existing) => {
+                    let updated = existing
+                    updated.item_ids.push(item.id.clone())
+                    updated.total_bytes = updated.total_bytes + item.size_bytes
+                    if (item.active) {
+                        updated.active_count = updated.active_count + 1
+                    }
+                    updated.down_speed_bytes = updated.down_speed_bytes + item.down_speed_bytes
+                    buckets.insert(key.clone(), move updated)
+                },
+                .None => {
+                    let ids = Vec.new<str>()
+                    ids.push(item.id.clone())
+                    let active_n = if (item.active) { 1 } else { 0 }
+                    order_keys.push(key.clone())
+                    buckets.insert(key.clone(), Bucket {
+                        folder_key: key.clone(),
+                        name,
+                        item_ids: ids,
+                        total_bytes: item.size_bytes,
+                        active_count: active_n,
+                        down_speed_bytes: item.down_speed_bytes,
+                    })
+                },
+            }
+        }
+    }
+
+    let default_key = std.text.ascii_lower_str(DEFAULT_FOLDER_NAME)
+    order_keys.sort_by { a, b => compare_folder_keys(a, b, default_key) }
+
+    let out = Vec.new<ListEntry>()
+    if (!not_started_ids.is_empty()) {
+        out.push(.NotStartedHeader(not_started_ids.len()))
+        for id in not_started_ids {
+            out.push(.Item(id.clone()))
+        }
+    }
+
+    for key in order_keys {
+        if (buckets.lookup(key) is .Some(b)) {
+            let is_collapsed = collapsed_keys.contains(b.folder_key)
+            out.push(.Folder(FolderHeader {
+                folder_key: b.folder_key.clone(),
+                name: b.name.clone(),
+                count: b.item_ids.len(),
+                total_bytes: b.total_bytes,
+                active_count: b.active_count,
+                down_speed_bytes: b.down_speed_bytes,
+                collapsed: is_collapsed,
+            }))
+            if (!is_collapsed) {
+                for id in b.item_ids {
+                    out.push(.Item(id.clone()))
+                }
+            }
+        }
+    }
+    return out
+}
+
+test "folder_name_of_path cases" {
+    assert folder_name_of_path("/storage/emulated/0/Download/Maglev/Videos", "") == .Some("Videos")
+    assert folder_name_of_path("/mnt/sd/MyDownloads/Courses/Week1", "/mnt/sd/MyDownloads") == .Some("Courses")
+    assert folder_name_of_path("/storage/emulated/0/Download/Maglev", "") == .None
+    assert folder_name_of_path("/mnt/sd/MyDownloads", "/mnt/sd/MyDownloads") == .None
+    assert folder_name_of_path("/storage/emulated/0/Podcasts", "") == .Some("Podcasts")
+    assert folder_name_of_path("", "") == .None
+}
+
+test "group_transfers_by_folder orders and folds" {
+    let items = [
+        TransferSummary {
+            id: "a",
+            kind: .Torrent,
+            sorted_into: .Some("Videos"),
+            folder_path: .None,
+            size_bytes: 2000,
+            active: true,
+            down_speed_bytes: 512,
+            not_started: false,
+        },
+        TransferSummary {
+            id: "b",
+            kind: .Download,
+            sorted_into: .Some("Music"),
+            folder_path: .None,
+            size_bytes: 300,
+            active: false,
+            down_speed_bytes: 0,
+            not_started: false,
+        },
+        TransferSummary {
+            id: "c",
+            kind: .Torrent,
+            sorted_into: .Some("Videos"),
+            folder_path: .None,
+            size_bytes: 1000,
+            active: false,
+            down_speed_bytes: 0,
+            not_started: false,
+        },
+        TransferSummary {
+            id: "d",
+            kind: .Download,
+            sorted_into: .None,
+            folder_path: .Some("/storage/emulated/0/Download/Maglev"),
+            size_bytes: 400,
+            active: false,
+            down_speed_bytes: 0,
+            not_started: false,
+        },
+        TransferSummary {
+            id: "ns1",
+            kind: .Torrent,
+            sorted_into: .Some("Videos"),
+            folder_path: .None,
+            size_bytes: 100,
+            active: false,
+            down_speed_bytes: 0,
+            not_started: true,
+        },
+    ]
+
+    let collapsed = Set.new<str>()
+    collapsed.insert("videos")
+    let out = group_transfers_by_folder(items, collapsed, "")
+
+    // Expected: NotStartedHeader(1), ns1, Folder(Music), b, Folder(Videos collapsed), Folder(Downloads), d
+    assert out.len() == 7
+    assert out[0] is .NotStartedHeader(1)
+    assert out[1] is .Item("ns1")
+    match out[2] {
+        .Folder(h) => {
+            assert h.name == "Music"
+            assert h.count == 1
+            assert h.collapsed == false
+        },
+        _ => assert false,
+    }
+    assert out[3] is .Item("b")
+    match out[4] {
+        .Folder(h) => {
+            assert h.name == "Videos"
+            assert h.count == 2
+            assert h.total_bytes == 3000
+            assert h.active_count == 1
+            assert h.down_speed_bytes == 512
+            assert h.collapsed == true
+        },
+        _ => assert false,
+    }
+    match out[5] {
+        .Folder(h) => {
+            assert h.name == "Downloads"
+            assert h.count == 1
+        },
+        _ => assert false,
+    }
+    assert out[6] is .Item("d")
+}

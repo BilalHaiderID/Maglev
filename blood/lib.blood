@@ -1,0 +1,9 @@
+namespace maglev_blood
+
+pub fn greet() -> str {
+    "hello from maglev_blood\n"
+}
+
+test "greets" {
+    assert greet() == "hello from maglev_blood\n"
+}

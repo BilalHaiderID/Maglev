@@ -1,0 +1,139 @@
+namespace maglev_blood.youtube_search
+
+// Port of pure helpers from utils/youtube/search.ts:
+// video ID validation, URL builders, and string-aware ytInitialData JSON extraction.
+
+fn is_video_id_byte(b: u8) -> bool {
+    return (b >= 'a' && b <= 'z')
+        || (b >= 'A' && b <= 'Z')
+        || (b >= '0' && b <= '9')
+        || b == '-'
+        || b == '_'
+}
+
+/// True for a valid YouTube video ID (6 to 20 URL-safe characters).
+pub fn is_valid_video_id(id: str) -> bool {
+    let n = id.len()
+    if (n < 6 || n > 20) {
+        return false
+    }
+    for i in 0..n {
+        if (!is_video_id_byte(id.byte(i))) {
+            return false
+        }
+    }
+    return true
+}
+
+fn hex_digit(n: u8) -> u8 {
+    if (n < 10) {
+        return '0' + n
+    }
+    return 'A' + (n - 10)
+}
+
+fn encode_query_component(raw: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let ch = raw.byte(i)
+        if ((ch >= 'a' && ch <= 'z')
+            || (ch >= 'A' && ch <= 'Z')
+            || (ch >= '0' && ch <= '9')
+            || ch == '-'
+            || ch == '_'
+            || ch == '.'
+            || ch == '~') {
+            b.push_byte(ch)
+        } else {
+            b.push_byte('%')
+            b.push_byte(hex_digit(ch >> 4))
+            b.push_byte(hex_digit(ch & 15))
+        }
+    }
+    return b.to_str() ?? ""
+}
+
+/// Canonical YouTube watch URL for a video ID.
+pub fn youtube_watch_url(video_id: str) -> str {
+    let encoded = encode_query_component(video_id)
+    return "https://www.youtube.com/watch?v=$encoded"
+}
+
+/// YouTube web search URL for a query.
+pub fn youtube_search_page_url(query: str) -> str {
+    let encoded = encode_query_component(query.trim())
+    return "https://www.youtube.com/results?search_query=$encoded"
+}
+
+fn find_json_start(html: str) -> Option<u64> {
+    let markers = [
+        "var ytInitialData = ",
+        "window[\"ytInitialData\"] = ",
+        "ytInitialData = ",
+    ]
+    for m in markers {
+        let pos = html.find(m) catch { NotFound => continue }
+        let brace = html.find_from("{", pos + m.len()) catch { NotFound => return .None }
+        return .Some(brace)
+    }
+    return .None
+}
+
+/// Extract the JSON object assigned to `ytInitialData` using string-aware brace matching.
+pub fn extract_yt_initial_data(html: str) -> Option<str> {
+    let .Some(start) = find_json_start(html) else {
+        return .None
+    }
+    let end = scan_object_end(html, start, 0, false, false)
+    let .Some(close_pos) = end else {
+        return .None
+    }
+    return .Some(html[start..close_pos + 1].clone())
+}
+
+priv fn scan_object_end(html: str, idx: u64, depth: u64, in_string: bool, escaped: bool) -> Option<u64> {
+    if (idx >= html.len()) {
+        return .None
+    }
+    let ch = html.byte(idx)
+    if (in_string) {
+        if (escaped) {
+            return scan_object_end(html, idx + 1, depth, true, false)
+        }
+        if (ch == '\\') {
+            return scan_object_end(html, idx + 1, depth, true, true)
+        }
+        if (ch == '"') {
+            return scan_object_end(html, idx + 1, depth, false, false)
+        }
+        return scan_object_end(html, idx + 1, depth, true, false)
+    }
+    if (ch == '"') {
+        return scan_object_end(html, idx + 1, depth, true, false)
+    }
+    if (ch == '{') {
+        return scan_object_end(html, idx + 1, depth + 1, false, false)
+    }
+    if (ch == '}') {
+        if (depth == 1) {
+            return .Some(idx)
+        }
+        return scan_object_end(html, idx + 1, depth - 1, false, false)
+    }
+    return scan_object_end(html, idx + 1, depth, false, false)
+}
+
+test "youtube url helpers" {
+    assert is_valid_video_id("dQw4w9WgXcQ") == true
+    assert is_valid_video_id("bad") == false
+    assert is_valid_video_id("a b c d") == false
+    assert youtube_watch_url("dQw4w9WgXcQ") == "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    assert youtube_search_page_url("lofi beats") == "https://www.youtube.com/results?search_query=lofi%20beats"
+}
+
+test "extract_yt_initial_data handles braces in strings" {
+    let html = "<html><script>var ytInitialData = {\"contents\":{\"nested\":\"brace } inside\"},\"ok\":true};</script></html>"
+    let extracted = extract_yt_initial_data(html)
+    assert extracted == .Some("{\"contents\":{\"nested\":\"brace } inside\"},\"ok\":true}")
+    assert extract_yt_initial_data("<html></html>") == .None
+}
