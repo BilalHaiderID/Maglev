@@ -2938,6 +2938,10 @@ export const transfersMenuCopy = {
   /** Shown while a message on the message bar is hidden: puts every hidden one back. */
   showHidden: (n: number) => `Show hidden messages (${n})`,
   showHiddenBody: 'Puts the messages you hid back on the bar.',
+  groupByFolder: 'Group by folder',
+  groupByFolderBody: 'Fold downloads into collapsible folders.',
+  flatList: 'Show flat list',
+  flatListBody: 'Show every download in one list.',
 } as const;
 
 // ---------------------------------------------------------------------------------------------
@@ -3180,3 +3184,47 @@ export const connectionTest = {
   back: 'Back to files',
   reportTitle: 'Maglev connection test',
 } as const;
+
+/** Collapsible folder rows on the Transfers tab. */
+export const transfersFoldersCopy = {
+  folderWord: 'folder',
+  itemCount: (n: number) => `${n} ${n === 1 ? 'item' : 'items'}`,
+  activeCount: (n: number) => `${n} active`,
+  collapsedHint: 'folded, tap to expand',
+  expandedHint: 'expanded, tap to fold',
+  toggleOn: 'Group downloads by folder',
+  toggleOff: 'Show downloads as a flat list',
+} as const;
+
+/** YouTube search and download screen (app/youtube-search.tsx). */
+export const youtubeSearchCopy = {
+  title: 'YouTube search',
+  buttonLabel: 'YouTube',
+  buttonA11y: 'Search YouTube videos',
+  placeholder: 'Search YouTube videos…',
+  inputLabel: 'Search YouTube',
+  clearLabel: 'Clear YouTube search',
+  searchBtn: 'Search',
+  recent: 'Recent',
+  clearRecent: 'Clear',
+  clearRecentLabel: 'Clear recent YouTube searches',
+  idleTitle: 'Search YouTube',
+  idleBody: 'Find any video or song and choose quality, audio, or subtitles to download.',
+  searching: 'Searching YouTube…',
+  resultCount: (n: number) => `${n} ${n === 1 ? 'video' : 'videos'}`,
+  loadMore: 'Load more',
+  loadingMore: 'Loading more…',
+  download: 'Download',
+  downloadA11y: (title: string) => `Download ${title}`,
+  openInBrowser: 'Open in browser',
+  copyLink: 'Copy link',
+  copiedLink: 'Link copied',
+  noResultsTitle: (q: string) => `No videos for “${q}”`,
+  noResultsBody: 'Try different words, or open the search on YouTube.',
+  errorTitle: "Couldn't search YouTube",
+  errorBody: 'Check your connection and try again, or open the search in the browser.',
+  retry: 'Retry',
+  openOnYoutube: 'Open on YouTube',
+  live: 'Live',
+} as const;
+

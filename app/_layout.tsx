@@ -277,6 +277,7 @@ const AppScreens = React.memo(function AppScreens({ engineFirst }: { engineFirst
           <Stack.Screen name="add-links" />
           <Stack.Screen name="choose-videos" />
           <Stack.Screen name="download-options" />
+          <Stack.Screen name="youtube-search" />
           <Stack.Screen name="browser" />
           <Stack.Screen name="browser-history" />
           <Stack.Screen name="browser-bookmarks" />

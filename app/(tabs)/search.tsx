@@ -40,7 +40,7 @@ import { UnansweredSheet } from '../../components/search/UnansweredSheet';
 import { passesResultFilter } from '../../components/search/sharing';
 import { hasSizeFilter, type SizeFilter } from '../../components/search/sizeRange';
 import { SizeFilterChip } from '../../components/search/SizeFilterChip';
-import { SEARCH_ADD_SOURCES, SEARCH_TURN_ON_MORE, empty, notices, refusedSourceCopy, watchCopy } from '../../constants/copy';
+import { SEARCH_ADD_SOURCES, SEARCH_TURN_ON_MORE, empty, notices, refusedSourceCopy, watchCopy, youtubeSearchCopy } from '../../constants/copy';
 import { countOffSources } from '../../utils/search/offSources';
 import { addWatchToStore } from '../../utils/watch/store';
 import { Reveal } from '../../components/motion';
@@ -925,6 +925,15 @@ function SearchScreen() {
       edges={EDGES_NO_BOTTOM}
       actions={
         <>
+          <PressableScale
+            onPress={() => router.push({ pathname: '/youtube-search' as never, params: trimmed ? { q: trimmed } : undefined } as never)}
+            style={styles.browserBtn}
+            accessibilityRole="button"
+            accessibilityLabel={youtubeSearchCopy.buttonA11y}
+          >
+            <PixelIcon name="play" size={16} color={colors.text} />
+            <Text style={styles.browserText}>{youtubeSearchCopy.buttonLabel}</Text>
+          </PressableScale>
           {/* Labelled, not icon-only: people could not tell the globe opened the browser. Hidden when the Browser tab is on. */}
           {!browserTabShown ? (
             <PressableScale

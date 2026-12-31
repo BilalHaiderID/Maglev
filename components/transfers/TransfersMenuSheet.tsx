@@ -26,6 +26,8 @@ export interface TransfersMenuSheetProps {
   onSelect: () => void;
   onClearFinished: () => void;
   onOpenFolder: () => void;
+  groupedByFolder?: boolean;
+  onToggleGroupByFolder?: () => void;
   onStop: () => void;
 }
 
@@ -66,6 +68,15 @@ export function TransfersMenuSheet(p: TransfersMenuSheetProps) {
           subtitle={copy.showHiddenBody}
           accessibilityLabel={copy.showHidden(p.hiddenMessages)}
           onPress={run(p.onShowHidden)}
+        />
+      ) : null}
+      {p.onToggleGroupByFolder ? (
+        <ListRow
+          icon="folder"
+          title={p.groupedByFolder ? copy.flatList : copy.groupByFolder}
+          subtitle={p.groupedByFolder ? copy.flatListBody : copy.groupByFolderBody}
+          accessibilityLabel={p.groupedByFolder ? copy.flatList : copy.groupByFolder}
+          onPress={run(p.onToggleGroupByFolder)}
         />
       ) : null}
       <ListRow icon="folder" title={copy.openFolder} subtitle={copy.openFolderBody} accessibilityLabel={copy.openFolder} onPress={run(p.onOpenFolder)} />

@@ -115,3 +115,84 @@ export function fileNameTextProps(lines: NameLines): { numberOfLines?: number; e
   if (lines === 0) return {};
   return { numberOfLines: lines, ellipsizeMode: lines === 1 ? 'middle' : 'tail' };
 }
+
+// ---- Folder grouping on the Transfers tab ----
+
+const GROUP_FOLDERS_KEY = 'maglev.transfers.groupByFolder.v1';
+const COLLAPSED_FOLDERS_KEY = 'maglev.transfers.collapsedFolders.v1';
+
+let savedGroupByFolder: boolean | undefined;
+const groupListeners = new Set<() => void>();
+
+function readGroupByFolder(): boolean {
+  const raw = kvGet(GROUP_FOLDERS_KEY);
+  if (raw === null) return true;
+  return raw === '1' || raw === 'true';
+}
+
+export function loadTransferGroupByFolder(): boolean {
+  return (savedGroupByFolder ??= readGroupByFolder());
+}
+
+export function saveTransferGroupByFolder(enabled: boolean): void {
+  const previous = loadTransferGroupByFolder();
+  kvSet(GROUP_FOLDERS_KEY, enabled ? '1' : '0');
+  if (enabled === previous) return;
+  savedGroupByFolder = enabled;
+  groupListeners.forEach((listener) => listener());
+}
+
+function subscribeGroupByFolder(listener: () => void): () => void {
+  groupListeners.add(listener);
+  return () => {
+    groupListeners.delete(listener);
+  };
+}
+
+export function useTransferGroupByFolder(): boolean {
+  return useSyncExternalStore(subscribeGroupByFolder, loadTransferGroupByFolder, loadTransferGroupByFolder);
+}
+
+let savedCollapsed: ReadonlySet<string> | undefined;
+const collapsedListeners = new Set<() => void>();
+
+function readCollapsedFolders(): ReadonlySet<string> {
+  const raw = kvGet(COLLAPSED_FOLDERS_KEY);
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((s): s is string => typeof s === 'string' && s.length > 0));
+  } catch {
+    return new Set();
+  }
+}
+
+export function loadCollapsedFolders(): ReadonlySet<string> {
+  return (savedCollapsed ??= readCollapsedFolders());
+}
+
+export function saveCollapsedFolders(next: ReadonlySet<string>): void {
+  savedCollapsed = new Set(next);
+  kvSet(COLLAPSED_FOLDERS_KEY, JSON.stringify([...savedCollapsed]));
+  collapsedListeners.forEach((listener) => listener());
+}
+
+export function toggleCollapsedFolder(folderKey: string): void {
+  const next = new Set(loadCollapsedFolders());
+  if (next.has(folderKey)) next.delete(folderKey);
+  else next.add(folderKey);
+  saveCollapsedFolders(next);
+}
+
+function subscribeCollapsedFolders(listener: () => void): () => void {
+  collapsedListeners.add(listener);
+  return () => {
+    collapsedListeners.delete(listener);
+  };
+}
+
+export function useCollapsedFolders(): ReadonlySet<string> {
+  return useSyncExternalStore(subscribeCollapsedFolders, loadCollapsedFolders, loadCollapsedFolders);
+}
+

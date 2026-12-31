@@ -31,6 +31,8 @@ import { TransfersMenuSheet } from '../../components/transfers/TransfersMenuShee
 import { SortSheet } from '../../components/transfers/SortSheet';
 import { TeachingEmptyState } from '../../components/transfers/TeachingEmptyState';
 import { NotStartedHeader } from '../../components/transfers/NotStartedHeader';
+import { TransferFolderRow } from '../../components/transfers/TransferFolderRow';
+import { groupTransfersByFolder, type TransferFolderHeader } from '../../components/transfers/folders';
 import { groupNotStarted, isNotStarted, type NotStartedHeader as NotStartedItem } from '../../components/transfers/resumeRules';
 import { FILTERS, TransferFilter, countByFilter, debridMatchesFilter, downloadMatchesFilter, finishedTransfers, isHeldByFiles, magnetHash, matchesFilter, mergeTransfers, sortTorrents, splitDebridChildren, type DebridRow, type TransferItem } from '../../components/transfers/model';
 import { Button, EmptyBlock, IconButton, TextField } from '../../components/ui/index';
@@ -63,8 +65,8 @@ import type { DownloadAction } from '../../utils/downloadCopy';
 import { removalSummary, removalTarget, type RemovalTarget } from '../../utils/transferRemoval';
 import { BulkVerb, bulkSummary, splitSelection, transferSelectionKey } from '../../utils/bulkSummary';
 import { useSearchPrefs } from '../../utils/prefs/search';
-import { saveTransferSort, useTransferNameLines, useTransferSort } from '../../utils/prefs/transfers';
-import { PLAYLIST_COPY, empty, messageBarCopy, notices, playCopy, transfersMenuCopy } from '../../constants/copy';
+import { saveTransferGroupByFolder, saveTransferSort, toggleCollapsedFolder, useCollapsedFolders, useTransferGroupByFolder, useTransferNameLines, useTransferSort } from '../../utils/prefs/transfers';
+import { PLAYLIST_COPY, empty, messageBarCopy, notices, playCopy, transfersFoldersCopy, transfersMenuCopy } from '../../constants/copy';
 import { alreadyCount, queueNoun } from '../../utils/videoPlaylist';
 import { clipboardRoute, clipboardUsesCard } from '../../constants/clipboardCopy';
 import { dismissClip, isDismissedClip } from '../../utils/prefs/clipboard';
@@ -72,7 +74,7 @@ import { isAddableLink } from '../../utils/addableLink';
 import { openBrowser } from '../../utils/browser/openBrowser';
 
 const Separator = () => <View style={{ height: CARD_GAP }} />;
-type ListItem = TransferItem<TransferTelemetry> | NotStartedItem;
+type ListItem = TransferItem<TransferTelemetry> | NotStartedItem | TransferFolderHeader;
 function keyOfItem(item: ListItem): string {
   // Remount a replacement before it can inherit a swipe or long press from the retired row.
   if (item.kind === 'torrent') return transferSelectionKey('t', item.torrent.id, item.torrent.transferInstance);
@@ -211,6 +213,10 @@ export default function TransfersScreen() {
   const [removeRow, setRemoveRow] = useState<DebridRow | null>(null);
 
   const sort = useTransferSort();
+  const groupByFolder = useTransferGroupByFolder();
+  const collapsedFolders = useCollapsedFolders();
+  const toggleGroupByFolder = useCallback(() => saveTransferGroupByFolder(!groupByFolder), [groupByFolder]);
+  const rootDownloadFolder = settings.storage.customSafPath || settings.storage.defaultPath;
   const [filter, setFilter] = useState<TransferFilter>('all');
   // An optional `filter` route param (from assistant links) is applied once, then cleared.
   const { filter: filterParam } = useLocalSearchParams<{ filter?: string }>();
@@ -393,6 +399,13 @@ export default function TransfersScreen() {
   const headerActions = useMemo(
     () => (
       <>
+        <IconButton
+          icon="folder"
+          accessibilityLabel={groupByFolder ? transfersFoldersCopy.toggleOff : transfersFoldersCopy.toggleOn}
+          selected={groupByFolder}
+          color={groupByFolder ? colors.accentText : undefined}
+          onPress={toggleGroupByFolder}
+        />
         <IconButton icon="sort" accessibilityLabel="Sort transfers" pressableRef={sortRef} onPress={() => setSortOpen(true)} />
         <IconButton
           icon="search"
@@ -404,7 +417,7 @@ export default function TransfersScreen() {
         <IconButton icon="more" accessibilityLabel="More options" pressableRef={moreRef} onPress={() => setMoreOpen(true)} />
       </>
     ),
-    [searchOpen, colors, toggleSearch],
+    [groupByFolder, toggleGroupByFolder, searchOpen, colors, toggleSearch],
   );
 
   const nothingHere = all.length === 0 && downloads.length === 0 && debridRows.length === 0 && allWorkRows.length === 0;
@@ -893,11 +906,11 @@ export default function TransfersScreen() {
   const rows = useMemo(() => mergeTransfers(visible, shownDownloads, sort, shownDebrid), [visible, shownDownloads, sort, shownDebrid]);
   // Rows added with "Add to queue" and never started sit first under their own header; the rest keep the sort order.
   const notStartedRef = useRef<NotStartedItem | null>(null);
-  const items = useMemo(() => {
+  const items = useMemo<readonly ListItem[]>(() => {
     const next = groupNotStarted(rows, notStartedRef.current);
     notStartedRef.current = next[0]?.kind === 'notStarted' ? (next[0] as NotStartedItem) : null;
-    return next;
-  }, [rows]);
+    return groupByFolder ? groupTransfersByFolder(next, collapsedFolders, rootDownloadFolder) : next;
+  }, [rows, groupByFolder, collapsedFolders, rootDownloadFolder]);
   // The ref stops a second tap in the same frame; the state turns the button off.
   const startingAllRef = useRef(false);
   const [startingAll, setStartingAll] = useState(false);
@@ -933,6 +946,8 @@ export default function TransfersScreen() {
     ({ item }: { item: ListItem }) =>
       item.kind === 'notStarted' ? (
         <NotStartedHeader count={item.rows.length} canStart={!selectionMode} busy={startingAll} onStartAll={startAll} />
+      ) : item.kind === 'folder' ? (
+        <TransferFolderRow folder={item} onToggle={toggleCollapsedFolder} />
       ) : item.kind === 'torrent' ? (
         renderTorrent(item)
       ) : item.kind === 'debrid' ? (
@@ -1143,6 +1158,8 @@ export default function TransfersScreen() {
         onResumeAll={() => void resumeAll()}
         onSelect={selectFirstRow}
         onClearFinished={openClearFinished}
+        groupedByFolder={groupByFolder}
+        onToggleGroupByFolder={toggleGroupByFolder}
         onOpenFolder={openDownloadFolder}
         onStop={() => setStopOpen(true)}
       />
