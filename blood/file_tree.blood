@@ -1,0 +1,238 @@
+namespace maglev_blood.file_tree
+
+// Port of utils/fileTree.ts:
+// torrent file tree helpers, folder tick states, progress totals, and show-kind filters.
+
+@derive(Copy, Eq, Show)
+pub enum TickState {
+    All,
+    Some,
+    None,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ShowKind {
+    Video,
+    Audio,
+    Subtitles,
+    Image,
+    Other,
+}
+
+pub struct TreeFile {
+    index: u64,
+    path: str,
+    length: u64,
+    progress_bytes: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct TickTotals {
+    count: u64,
+    bytes: u64,
+}
+
+@derive(Copy)
+pub struct TickedProgress {
+    done_bytes: u64,
+    want_bytes: u64,
+    all_done: bool,
+    fraction: f64,
+}
+
+priv fn ext_lower(path: str) -> Option<str> {
+    let dot: Option<u64> = loop (i: u64 = path.len()) {
+        if i == 0 {
+            break .None
+        }
+        let pos = i - 1
+        let ch = path.byte(pos)
+        if ch == '.' {
+            break .Some(pos)
+        }
+        if ch == '/' || ch == '\\' {
+            break .None
+        }
+        continue(pos)
+    }
+    let .Some(d) = dot else {
+        return .None
+    }
+    if d + 1 >= path.len() {
+        return .None
+    }
+    return .Some(std.text.ascii_lower_str(path[d + 1..path.len()].clone()))
+}
+
+pub fn show_kind(path: str) -> ShowKind {
+    let .Some(ext) = ext_lower(path) else {
+        return .Other
+    }
+    match ext {
+        "srt" | "sub" | "ass" | "ssa" | "vtt" | "idx" | "sup" => .Subtitles,
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "m4v" | "wmv" | "flv" | "ts" | "mpg" | "mpeg" => .Video,
+        "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" | "aac" | "wma" => .Audio,
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "svg" => .Image,
+        _ => .Other,
+    }
+}
+
+pub fn parent_dir(dir: str) -> str {
+    let slash: Option<u64> = loop (i: u64 = dir.len()) {
+        if i == 0 {
+            break .None
+        }
+        if dir.byte(i - 1) == '/' {
+            break .Some(i - 1)
+        }
+        continue(i - 1)
+    }
+    match slash {
+        .Some(pos) => dir[0..pos].clone(),
+        .None => "",
+    }
+}
+
+pub fn dir_name(dir: str) -> str {
+    let slash: Option<u64> = loop (i: u64 = dir.len()) {
+        if i == 0 {
+            break .None
+        }
+        if dir.byte(i - 1) == '/' {
+            break .Some(i - 1)
+        }
+        continue(i - 1)
+    }
+    match slash {
+        .Some(pos) => dir[pos + 1..dir.len()].clone(),
+        .None => dir.clone(),
+    }
+}
+
+/// Detect the single top-level folder shared by every file path (empty string when none).
+pub fn common_root(paths: [str]) -> str {
+    if paths.is_empty() {
+        return ""
+    }
+    let first_slash = paths[0].find("/") catch { NotFound => return "" }
+    let root = paths[0][0..first_slash].clone()
+    if root.is_empty() {
+        return ""
+    }
+    let prefix = "$root/"
+    for p in paths {
+        if !p.starts_with(prefix) {
+            return ""
+        }
+    }
+    return root
+}
+
+pub fn tick_state(files: [TreeFile], selected: Set<u64>) -> TickState {
+    let on: u64 = 0
+    for f in files {
+        if selected.contains(f.index) {
+            on = on + 1
+        }
+    }
+    if on == 0 {
+        return .None
+    }
+    if on == files.len() {
+        return .All
+    }
+    return .Some
+}
+
+pub fn tick_totals(files: [TreeFile], selected: Set<u64>) -> TickTotals {
+    let count: u64 = 0
+    let bytes: u64 = 0
+    for f in files {
+        if selected.contains(f.index) {
+            count = count + 1
+            bytes = bytes + f.length
+        }
+    }
+    return TickTotals { count, bytes }
+}
+
+pub fn ticked_progress(files: [TreeFile], selected: Set<u64>) -> TickedProgress {
+    let done: u64 = 0
+    let want: u64 = 0
+    let all_done = true
+    let any = false
+    for f in files {
+        if !selected.contains(f.index) {
+            continue
+        }
+        any = true
+        want = want + f.length
+        let have = std.num.min(f.progress_bytes, f.length)
+        done = done + have
+        if f.length > 0 && have < f.length {
+            all_done = false
+        }
+    }
+    let frac = if want > 0 { done.to_f64() / want.to_f64() } else { 0.0 }
+    return TickedProgress {
+        done_bytes: done,
+        want_bytes: want,
+        all_done: any && all_done,
+        fraction: frac,
+    }
+}
+
+/// Toggle a group of files: untick all when already fully ticked, otherwise tick all.
+pub fn toggle_files(selected: Set<u64>, files: [TreeFile]) -> Set<u64> {
+    let next = Set.new<u64>()
+    for idx in selected.items_view() {
+        next.insert(idx)
+    }
+    let untick = tick_state(files, selected) == .All
+    for f in files {
+        if untick {
+            let _ = next.remove(f.index)
+        } else {
+            let _ = next.insert(f.index)
+        }
+    }
+    return next
+}
+
+test "file_tree paths, root, and show_kind" {
+    assert parent_dir("Season 1/Extras/trailer.mkv") == "Season 1/Extras"
+    assert parent_dir("file.mkv") == ""
+    assert dir_name("Season 1/Extras") == "Extras"
+    assert common_root(["Show/S01/e1.mkv", "Show/S01/e2.mkv"]) == "Show"
+    assert common_root(["Show/e1.mkv", "readme.txt"]) == ""
+    assert show_kind("ep1.srt") == .Subtitles
+    assert show_kind("ep1.mkv") == .Video
+    assert show_kind("ost.flac") == .Audio
+    assert show_kind("poster.jpg") == .Image
+    assert show_kind("info.nfo") == .Other
+}
+
+test "file_tree tick states, totals, progress, and toggle" {
+    let files = [
+        TreeFile { index: 0, path: "Show/e1.mkv", length: 1000, progress_bytes: 1000 },
+        TreeFile { index: 2, path: "Show/e2.mkv", length: 2000, progress_bytes: 500 },
+    ]
+    let sel = Set.new<u64>()
+    assert tick_state(files, sel) == .None
+    let _ = sel.insert(0)
+    assert tick_state(files, sel) == .Some
+    assert tick_totals(files, sel) == TickTotals { count: 1, bytes: 1000 }
+    let p1 = ticked_progress(files, sel)
+    assert p1.all_done == true
+    assert p1.done_bytes == 1000
+
+    let ticked_all = toggle_files(sel, files)
+    assert tick_state(files, ticked_all) == .All
+    let p2 = ticked_progress(files, ticked_all)
+    assert p2.all_done == false
+    assert p2.want_bytes == 3000
+    assert p2.done_bytes == 1500
+
+    let cleared = toggle_files(ticked_all, files)
+    assert tick_state(files, cleared) == .None
+}

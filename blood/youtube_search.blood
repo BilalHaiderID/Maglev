@@ -1,7 +1,25 @@
 namespace maglev_blood.youtube_search
 
-// Port of pure helpers from utils/youtube/search.ts:
-// video ID validation, URL builders, and string-aware ytInitialData JSON extraction.
+// Port of utils/youtube/search.ts:
+// video ID validation, URL builders, string-aware ytInitialData JSON extraction,
+// and streaming InnerTube JSON videoRenderer parsing via std.json.Cursor.
+
+pub struct YoutubeVideoResult {
+    id: str,
+    url: str,
+    title: str,
+    channel: str,
+    duration_text: Option<str>,
+    views_text: Option<str>,
+    published_text: Option<str>,
+    thumbnail: Option<str>,
+    is_live: bool,
+}
+
+pub struct YoutubeSearchResponse {
+    videos: Vec<YoutubeVideoResult>,
+    continuation: Option<str>,
+}
 
 fn is_video_id_byte(b: u8) -> bool {
     return (b >= 'a' && b <= 'z')
@@ -14,11 +32,11 @@ fn is_video_id_byte(b: u8) -> bool {
 /// True for a valid YouTube video ID (6 to 20 URL-safe characters).
 pub fn is_valid_video_id(id: str) -> bool {
     let n = id.len()
-    if (n < 6 || n > 20) {
+    if n < 6 || n > 20 {
         return false
     }
     for i in 0..n {
-        if (!is_video_id_byte(id.byte(i))) {
+        if !is_video_id_byte(id.byte(i)) {
             return false
         }
     }
@@ -26,7 +44,7 @@ pub fn is_valid_video_id(id: str) -> bool {
 }
 
 fn hex_digit(n: u8) -> u8 {
-    if (n < 10) {
+    if n < 10 {
         return '0' + n
     }
     return 'A' + (n - 10)
@@ -36,17 +54,18 @@ fn encode_query_component(raw: str) -> str {
     let b = std.bytes.Bytes.new()
     for i in 0..raw.len() {
         let ch = raw.byte(i)
-        if ((ch >= 'a' && ch <= 'z')
+        if (ch >= 'a' && ch <= 'z')
             || (ch >= 'A' && ch <= 'Z')
             || (ch >= '0' && ch <= '9')
             || ch == '-'
             || ch == '_'
             || ch == '.'
-            || ch == '~') {
+            || ch == '~'
+        {
             b.push_byte(ch)
         } else {
             b.push_byte('%')
-            b.push_byte(hex_digit(ch >> 4))
+            b.push_byte(hex_digit((ch >> 4) & 15))
             b.push_byte(hex_digit(ch & 15))
         }
     }
@@ -84,43 +103,253 @@ pub fn extract_yt_initial_data(html: str) -> Option<str> {
     let .Some(start) = find_json_start(html) else {
         return .None
     }
-    let end = scan_object_end(html, start, 0, false, false)
-    let .Some(close_pos) = end else {
+    let .Some(close_pos) = scan_object_end(html, start, 0, false, false) else {
         return .None
     }
     return .Some(html[start..close_pos + 1].clone())
 }
 
 priv fn scan_object_end(html: str, idx: u64, depth: u64, in_string: bool, escaped: bool) -> Option<u64> {
-    if (idx >= html.len()) {
+    if idx >= html.len() {
         return .None
     }
     let ch = html.byte(idx)
-    if (in_string) {
-        if (escaped) {
+    if in_string {
+        if escaped {
             return scan_object_end(html, idx + 1, depth, true, false)
         }
-        if (ch == '\\') {
+        if ch == '\\' {
             return scan_object_end(html, idx + 1, depth, true, true)
         }
-        if (ch == '"') {
+        if ch == '"' {
             return scan_object_end(html, idx + 1, depth, false, false)
         }
         return scan_object_end(html, idx + 1, depth, true, false)
     }
-    if (ch == '"') {
+    if ch == '"' {
         return scan_object_end(html, idx + 1, depth, true, false)
     }
-    if (ch == '{') {
+    if ch == '{' {
         return scan_object_end(html, idx + 1, depth + 1, false, false)
     }
-    if (ch == '}') {
-        if (depth == 1) {
+    if ch == '}' {
+        if depth == 1 {
             return .Some(idx)
         }
         return scan_object_end(html, idx + 1, depth - 1, false, false)
     }
     return scan_object_end(html, idx + 1, depth, false, false)
+}
+
+priv fn text_of_cursor(node: std.json.Cursor) -> str fails { std.json.Bad } {
+    if node.get_field("simpleText")? is .Some(st) {
+        return st.as_str()?.trim().clone()
+    }
+    if node.get_field("runs")? is .Some(runs_c) {
+        let rc = runs_c
+        let out = ""
+        loop {
+            let .Some(elem) = rc.next_elem()? else {
+                break
+            }
+            if elem.get_field("text")? is .Some(tc) {
+                out.push(tc.as_str()?)
+            }
+        }
+        return out.trim().clone()
+    }
+    return ""
+}
+
+priv fn text_field_of(obj: std.json.Cursor, key: str) -> str fails { std.json.Bad } {
+    match obj.get_field(key)? {
+        .Some(c) => text_of_cursor(c)?,
+        .None => "",
+    }
+}
+
+priv fn non_empty_opt(s: str) -> Option<str> {
+    if s.is_empty() {
+        return .None
+    }
+    return .Some(s.clone())
+}
+
+priv fn pick_thumbnail(obj: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    let .Some(thumb_obj) = obj.get_field("thumbnail")? else {
+        return .None
+    }
+    let .Some(list_c) = thumb_obj.get_field("thumbnails")? else {
+        return .None
+    }
+    let tc = list_c
+    let last_url: Option<str> = .None
+    let medium_url: Option<str> = .None
+    loop {
+        let .Some(elem) = tc.next_elem()? else {
+            break
+        }
+        let .Some(uc) = elem.get_field("url")? else {
+            continue
+        }
+        let u = uc.as_str()?
+        if !u.starts_with("http://") && !u.starts_with("https://") {
+            continue
+        }
+        last_url = .Some(u.clone())
+        if medium_url.is_none() {
+            if elem.get_field("width")? is .Some(wc) {
+                let w = wc.as_u64() catch { std.json.Bad { .. } => 0 }
+                if w >= 300 && w <= 640 {
+                    medium_url = .Some(u)
+                }
+            }
+        }
+    }
+    if medium_url.is_some() {
+        return medium_url
+    }
+    return last_url
+}
+
+priv fn is_live_renderer(obj: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if obj.get_field("badges")? is .Some(bc) {
+        let iter = bc
+        loop {
+            let .Some(b) = iter.next_elem()? else {
+                break
+            }
+            if b.get_field("metadataBadgeRenderer")? is .Some(mb) {
+                if mb.get_field("style")? is .Some(sc) {
+                    if sc.as_str()? == "BADGE_STYLE_TYPE_LIVE_NOW" {
+                        return true
+                    }
+                }
+                if mb.get_field("label")? is .Some(lc) {
+                    if std.text.ascii_lower_str(lc.as_str()?.trim()) == "live" {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    return false
+}
+
+priv fn parse_video_renderer(obj: std.json.Cursor) -> Option<YoutubeVideoResult> fails { std.json.Bad } {
+    let .Some(id_c) = obj.get_field("videoId")? else {
+        return .None
+    }
+    let id = id_c.as_str()?.trim().clone()
+    if !is_valid_video_id(id) {
+        return .None
+    }
+    let title = text_field_of(obj, "title")?
+    if title.is_empty() {
+        return .None
+    }
+    let owner = text_field_of(obj, "ownerText")?
+    let channel = if !owner.is_empty() {
+        owner
+    } else {
+        let lb = text_field_of(obj, "longBylineText")?
+        if !lb.is_empty() { lb } else { text_field_of(obj, "shortBylineText")? }
+    }
+    let live = is_live_renderer(obj)?
+    let duration_text: Option<str> = if live { .None } else { non_empty_opt(text_field_of(obj, "lengthText")?) }
+    let short_views = text_field_of(obj, "shortViewCountText")?
+    let views_text = non_empty_opt(if !short_views.is_empty() { short_views } else { text_field_of(obj, "viewCountText")? })
+    let published_text = non_empty_opt(text_field_of(obj, "publishedTimeText")?)
+    let thumbnail = pick_thumbnail(obj)?
+    return .Some(YoutubeVideoResult {
+        id: id.clone(),
+        url: youtube_watch_url(id),
+        title,
+        channel,
+        duration_text,
+        views_text,
+        published_text,
+        thumbnail,
+        is_live: live,
+    })
+}
+
+priv fn continuation_of(obj: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    let .Some(ep) = obj.get_field("continuationEndpoint")? else {
+        return .None
+    }
+    let .Some(cmd) = ep.get_field("continuationCommand")? else {
+        return .None
+    }
+    let .Some(tok_c) = cmd.get_field("token")? else {
+        return .None
+    }
+    return non_empty_opt(tok_c.as_str()?)
+}
+
+priv fn collect_sections(
+    sections_c: std.json.Cursor,
+    mut videos: Vec<YoutubeVideoResult>,
+    mut seen: Set<str>,
+) -> Option<str> fails { std.json.Bad } {
+    let sc = sections_c
+    let cont: Option<str> = .None
+    loop {
+        let .Some(section) = sc.next_elem()? else {
+            break
+        }
+        if cont.is_none() {
+            if section.get_field("continuationItemRenderer")? is .Some(ci) {
+                cont = continuation_of(ci)?
+                continue
+            }
+        }
+        let .Some(isr) = section.get_field("itemSectionRenderer")? else {
+            continue
+        }
+        let .Some(items_c) = isr.get_field("contents")? else {
+            continue
+        }
+        let ic = items_c
+        loop {
+            let .Some(entry) = ic.next_elem()? else {
+                break
+            }
+            if entry.get_field("videoRenderer")? is .Some(vr) {
+                if parse_video_renderer(vr)? is .Some(parsed) {
+                    if !seen.contains(parsed.id) {
+                        let _ = seen.insert(parsed.id.clone())
+                        videos.push(parsed)
+                    }
+                }
+            } else if cont.is_none() {
+                if entry.get_field("continuationItemRenderer")? is .Some(ci) {
+                    cont = continuation_of(ci)?
+                }
+            }
+        }
+    }
+    return cont
+}
+
+/// Parse a YouTube InnerTube or ytInitialData JSON payload into unique video results and a continuation token.
+pub fn parse_youtube_search_json(json_text: str) -> YoutubeSearchResponse fails { std.json.Bad } {
+    let root = std.json.Cursor.new(std.bytes.of_str(json_text))
+    let videos = Vec.new<YoutubeVideoResult>()
+    let seen = Set.new<str>()
+    let cont: Option<str> = .None
+    if root.get_field("contents")? is .Some(contents) {
+        if contents.get_field("twoColumnSearchResultsRenderer")? is .Some(two_col) {
+            if two_col.get_field("primaryContents")? is .Some(primary) {
+                if primary.get_field("sectionListRenderer")? is .Some(slr) {
+                    if slr.get_field("contents")? is .Some(sections) {
+                        cont = collect_sections(sections, mut videos, mut seen)?
+                    }
+                }
+            }
+        }
+    }
+    return YoutubeSearchResponse { videos, continuation: cont }
 }
 
 test "youtube url helpers" {
@@ -136,4 +365,18 @@ test "extract_yt_initial_data handles braces in strings" {
     let extracted = extract_yt_initial_data(html)
     assert extracted == .Some("{\"contents\":{\"nested\":\"brace } inside\"},\"ok\":true}")
     assert extract_yt_initial_data("<html></html>") == .None
+}
+
+test "parse_youtube_search_json extracts unique videos and continuation" {
+    let sample = r#"{"contents":{"twoColumnSearchResultsRenderer":{"primaryContents":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"videoRenderer":{"videoId":"abc123XYZ01","title":{"runs":[{"text":"Demo "},{"text":"Video"}]},"ownerText":{"runs":[{"text":"Test Channel"}]},"lengthText":{"simpleText":"12:34"},"shortViewCountText":{"simpleText":"1.2M views"},"publishedTimeText":{"simpleText":"2 days ago"},"thumbnail":{"thumbnails":[{"url":"https://i.ytimg.com/vi/abc123XYZ01/default.jpg","width":120},{"url":"https://i.ytimg.com/vi/abc123XYZ01/hqdefault.jpg","width":480}]}}},{"videoRenderer":{"videoId":"abc123XYZ01","title":{"simpleText":"Duplicate"}}},{"videoRenderer":{"videoId":"liveStream99","title":{"simpleText":"Live Radio"},"longBylineText":{"simpleText":"Radio Channel"},"badges":[{"metadataBadgeRenderer":{"style":"BADGE_STYLE_TYPE_LIVE_NOW","label":"LIVE"}}]}}]}},{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"NEXT_TOKEN"}}}}]}}}}}"#
+    let res = parse_youtube_search_json(sample)?
+    assert res.videos.len() == 2
+    assert res.videos[0].title == "Demo Video"
+    assert res.videos[0].channel == "Test Channel"
+    assert res.videos[0].duration_text == .Some("12:34")
+    assert res.videos[0].thumbnail == .Some("https://i.ytimg.com/vi/abc123XYZ01/hqdefault.jpg")
+    assert res.videos[0].is_live == false
+    assert res.videos[1].is_live == true
+    assert res.videos[1].duration_text == .None
+    assert res.continuation == .Some("NEXT_TOKEN")
 }

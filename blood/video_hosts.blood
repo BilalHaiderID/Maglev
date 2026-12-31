@@ -1,0 +1,112 @@
+namespace maglev_blood.video_hosts
+
+// Port of utils/videoSites.ts host classification backed by constants/videoHosts.json.
+
+pub struct HostRule {
+    host: str,
+    name: str,
+    music: bool,
+}
+
+pub fn host_rules() -> Vec<HostRule> {
+    return [
+        HostRule { host: "music.youtube.com", name: "YouTube Music", music: true },
+        HostRule { host: "clips.twitch.tv", name: "Twitch", music: false },
+        HostRule { host: "on.soundcloud.com", name: "SoundCloud", music: true },
+        HostRule { host: "story.snapchat.com", name: "Snapchat", music: false },
+        HostRule { host: "youtube.com", name: "YouTube", music: false },
+        HostRule { host: "youtu.be", name: "YouTube", music: false },
+        HostRule { host: "x.com", name: "X", music: false },
+        HostRule { host: "twitter.com", name: "X", music: false },
+        HostRule { host: "instagram.com", name: "Instagram", music: false },
+        HostRule { host: "reddit.com", name: "Reddit", music: false },
+        HostRule { host: "vimeo.com", name: "Vimeo", music: false },
+        HostRule { host: "tiktok.com", name: "TikTok", music: false },
+        HostRule { host: "facebook.com", name: "Facebook", music: false },
+        HostRule { host: "fb.watch", name: "Facebook", music: false },
+        HostRule { host: "twitch.tv", name: "Twitch", music: false },
+        HostRule { host: "streamable.com", name: "Streamable", music: false },
+        HostRule { host: "tumblr.com", name: "Tumblr", music: false },
+        HostRule { host: "linkedin.com", name: "LinkedIn", music: false },
+        HostRule { host: "rumble.com", name: "Rumble", music: false },
+        HostRule { host: "bilibili.com", name: "Bilibili", music: false },
+        HostRule { host: "b23.tv", name: "Bilibili", music: false },
+        HostRule { host: "jiosaavn.com", name: "JioSaavn", music: true },
+        HostRule { host: "saavn.com", name: "JioSaavn", music: true },
+        HostRule { host: "soundcloud.com", name: "SoundCloud", music: true },
+        HostRule { host: "bandcamp.com", name: "Bandcamp", music: true },
+        HostRule { host: "audiomack.com", name: "Audiomack", music: true },
+        HostRule { host: "snapchat.com", name: "Snapchat", music: false },
+        HostRule { host: "pinterest.com", name: "Pinterest", music: false },
+        HostRule { host: "pin.it", name: "Pinterest", music: false },
+        HostRule { host: "bsky.app", name: "Bluesky", music: false },
+        HostRule { host: "vk.com", name: "VK", music: false },
+        HostRule { host: "vk.ru", name: "VK", music: false },
+        HostRule { host: "vkvideo.ru", name: "VK", music: false },
+        HostRule { host: "flickr.com", name: "Flickr", music: false },
+    ]
+}
+
+priv fn host_of(url: str) -> str {
+    let trimmed = url.trim()
+    let scheme_end = trimmed.find("://") catch { NotFound => return "" }
+    let rest = trimmed[scheme_end + 3..trimmed.len()]
+    let end = loop (i: u64 = 0) {
+        if i >= rest.len() {
+            break i
+        }
+        let ch = rest.byte(i)
+        if ch == '/' || ch == '?' || ch == '#' || ch == ':' {
+            break i
+        }
+        continue(i + 1)
+    }
+    let raw = std.text.ascii_lower_str(rest[0..end].clone())
+    if raw.ends_with(".") {
+        return raw[0..raw.len() - 1].clone()
+    }
+    return raw
+}
+
+priv fn match_rule(url: str) -> Option<HostRule> {
+    let h = host_of(url)
+    if h.is_empty() {
+        return .None
+    }
+    for r in host_rules() {
+        let suffix = ".${r.host}"
+        if h == r.host || h.ends_with(suffix) {
+            return .Some(r.clone())
+        }
+    }
+    return .None
+}
+
+pub fn video_site_name(url: str) -> Option<str> {
+    match match_rule(url) {
+        .Some(r) => .Some(r.name),
+        .None => .None,
+    }
+}
+
+pub fn is_video_site_url(url: str) -> bool {
+    return match_rule(url).is_some()
+}
+
+pub fn is_music_link(url: str) -> bool {
+    match match_rule(url) {
+        .Some(r) => r.music,
+        .None => false,
+    }
+}
+
+test "video_hosts matches YouTube, Music, and subdomains" {
+    assert video_site_name("https://www.youtube.com/watch?v=abc123") == .Some("YouTube")
+    assert video_site_name("https://youtu.be/dQw4w9WgXcQ") == .Some("YouTube")
+    assert video_site_name("https://music.youtube.com/watch?v=abc123") == .Some("YouTube Music")
+    assert is_music_link("https://music.youtube.com/watch?v=abc123") == true
+    assert is_music_link("https://www.youtube.com/watch?v=abc123") == false
+    assert is_music_link("https://soundcloud.com/artist/track") == true
+    assert video_site_name("https://clips.twitch.tv/FunClip") == .Some("Twitch")
+    assert is_video_site_url("https://example.com/file.zip") == false
+}

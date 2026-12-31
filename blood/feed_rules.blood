@@ -1,0 +1,291 @@
+namespace maglev_blood.feed_rules
+
+// Port of utils/feedRules.ts:
+// episode key parsing (S01E02, 1x02, anime " - 12"), show normalization, and feed rule matching.
+
+@derive(Copy, Eq, Show)
+pub enum EpisodeMode {
+    All,
+    NewOnly,
+}
+
+pub struct RuleMatchInput {
+    include: str,
+    exclude: str,
+    episodes: EpisodeMode,
+}
+
+pub struct MatchResult {
+    matched: bool,
+    episode: Option<str>,
+    key: Option<str>,
+}
+
+priv fn is_digit(b: u8) -> bool {
+    return b >= '0' && b <= '9'
+}
+
+priv fn parse_digits(s: str, start: u64, max_len: u64) -> Option<(u64, u64)> {
+    let val: u64 = 0
+    let count: u64 = 0
+    let end = loop (i: u64 = start, v: u64 = 0, c: u64 = 0) {
+        if i >= s.len() || c >= max_len || !is_digit(s.byte(i)) {
+            val = v
+            count = c
+            break i
+        }
+        let d = (s.byte(i) - '0').to_u64()
+        continue(i + 1, v * 10 + d, c + 1)
+    }
+    if count == 0 {
+        return .None
+    }
+    return .Some((val, end))
+}
+
+priv fn is_sep_or_end(s: str, pos: u64) -> bool {
+    if pos >= s.len() {
+        return true
+    }
+    let ch = s.byte(pos)
+    return ch == ' ' || ch == '\t' || ch == '[' || ch == '(' || ch == '.' || ch == '-' || ch == '_'
+}
+
+priv fn find_sxxeyy(low: str) -> Option<(u64, u64, u64)> {
+    return loop (i: u64 = 0) {
+        if i + 3 >= low.len() {
+            break .None
+        }
+        if low.byte(i) == 's' {
+            if parse_digits(low, i + 1, 3) is .Some(sp) {
+                let season = sp.0
+                let after_s = sp.1
+                let e_pos = if after_s < low.len() && low.byte(after_s) == ' ' { after_s + 1 } else { after_s }
+                if e_pos < low.len() && low.byte(e_pos) == 'e' {
+                    if parse_digits(low, e_pos + 1, 4) is .Some(ep) {
+                        break .Some((i, season, ep.0))
+                    }
+                }
+            }
+        }
+        continue(i + 1)
+    }
+}
+
+priv fn find_nxnn(low: str) -> Option<(u64, u64, u64)> {
+    return loop (i: u64 = 0) {
+        if i + 3 >= low.len() {
+            break .None
+        }
+        let word_start = i == 0 || is_sep_or_end(low, i - 1)
+        if word_start && is_digit(low.byte(i)) {
+            if parse_digits(low, i, 2) is .Some(sp) {
+                let season = sp.0
+                let x_pos = sp.1
+                if x_pos < low.len() && low.byte(x_pos) == 'x' {
+                    if parse_digits(low, x_pos + 1, 4) is .Some(ep) {
+                        let ep_len = ep.1 - (x_pos + 1)
+                        if ep_len >= 2 && is_sep_or_end(low, ep.1) {
+                            break .Some((i, season, ep.0))
+                        }
+                    }
+                }
+            }
+        }
+        continue(i + 1)
+    }
+}
+
+priv fn find_absolute(low: str) -> Option<(u64, u64, u64)> {
+    return loop (i: u64 = 0) {
+        if i + 3 >= low.len() {
+            break .None
+        }
+        if low.byte(i) == ' ' && low.byte(i + 1) == '-' && low.byte(i + 2) == ' ' {
+            if parse_digits(low, i + 3, 4) is .Some(ep) {
+                let after = ep.1
+                let v_after = if after < low.len() && low.byte(after) == 'v' {
+                    match parse_digits(low, after + 1, 2) {
+                        .Some(vp) => vp.1,
+                        .None => after,
+                    }
+                } else {
+                    after
+                }
+                if is_sep_or_end(low, v_after) {
+                    break .Some((i, 1, ep.0))
+                }
+            }
+        }
+        continue(i + 1)
+    }
+}
+
+priv fn find_episode_marker(title: str) -> Option<(u64, u64, u64)> {
+    let low = std.text.ascii_lower_str(title)
+    if find_sxxeyy(low) is .Some(m) {
+        return .Some(m)
+    }
+    if find_nxnn(low) is .Some(m) {
+        return .Some(m)
+    }
+    return find_absolute(low)
+}
+
+/// Parse "s1e2" style episode keys from S01E02, 1x02, or anime " - 12v2".
+pub fn parse_episode_key(title: str) -> Option<str> {
+    let .Some(m) = find_episode_marker(title) else {
+        return .None
+    }
+    let season = m.1
+    let episode = m.2
+    return .Some("s${season}e${episode}")
+}
+
+priv fn is_quality_tag(w: str) -> bool {
+    match w {
+        "480p" | "576p" | "720p" | "1080p" | "1440p" | "2160p" | "4k" | "uhd" | "hd"
+        | "web" | "webdl" | "webrip" | "bluray" | "bdrip" | "brrip" | "hdrip" | "hdtv"
+        | "dvdrip" | "remux" | "x264" | "x265" | "h264" | "h265" | "hevc" | "avc" | "xvid"
+        | "aac" | "ac3" | "10bit" | "hdr" | "proper" | "repack" => true,
+        _ => false,
+    }
+}
+
+priv fn is_year(w: str) -> bool {
+    if w.len() != 4 {
+        return false
+    }
+    let starts_century = (w.byte(0) == '1' && w.byte(1) == '9') || (w.byte(0) == '2' && w.byte(1) == '0')
+    return starts_century && is_digit(w.byte(2)) && is_digit(w.byte(3))
+}
+
+priv fn strip_brackets(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let depth: u64 = 0
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch == '[' || ch == '(' {
+            depth = depth + 1
+            out.push_byte(' ')
+        } else if (ch == ']' || ch == ')') && depth > 0 {
+            depth = depth - 1
+            out.push_byte(' ')
+        } else if depth == 0 {
+            if ch == '.' || ch == '_' || ch == '-' {
+                out.push_byte(' ')
+            } else {
+                out.push_byte(ch)
+            }
+        }
+    }
+    return out.to_str() ?? ""
+}
+
+/// Normalize the show name preceding an episode marker.
+pub fn show_name(title: str) -> str {
+    let .Some(m) = find_episode_marker(title) else {
+        return ""
+    }
+    let cleaned = std.text.ascii_lower_str(strip_brackets(title[0..m.0].clone()))
+    let words = Vec.new<str>()
+    let named = Vec.new<str>()
+    let no_year = Vec.new<str>()
+    for w in cleaned.split(" ") {
+        let t = w.trim()
+        if t.is_empty() {
+            continue
+        }
+        words.push(t.clone())
+        if !is_quality_tag(t) {
+            named.push(t.clone())
+            if !is_year(t) {
+                no_year.push(t.clone())
+            }
+        }
+    }
+    let chosen = if !no_year.is_empty() {
+        no_year
+    } else if !named.is_empty() {
+        named
+    } else {
+        words
+    }
+    return std.text.join(chosen, " ")
+}
+
+/// Show-aware episode identity: "<show>|s1e2".
+pub fn episode_identity(title: str) -> Option<str> {
+    let .Some(ep) = parse_episode_key(title) else {
+        return .None
+    }
+    let show = show_name(title)
+    return .Some("$show|$ep")
+}
+
+priv fn matches_words(spec: str, title: str, require_all: bool) -> bool {
+    let s = spec.trim()
+    if s.is_empty() {
+        return require_all
+    }
+    let low_title = std.text.ascii_lower_str(title)
+    let low_spec = std.text.ascii_lower_str(s)
+    for w in low_spec.split(" ") {
+        let t = w.trim()
+        if t.is_empty() {
+            continue
+        }
+        let found = low_title.contains(t)
+        if require_all && !found {
+            return false
+        }
+        if !require_all && found {
+            return true
+        }
+    }
+    return require_all
+}
+
+pub fn match_item(rule: RuleMatchInput, title: str, seen_episodes: [str]) -> MatchResult {
+    let episode = parse_episode_key(title)
+    let key = episode_identity(title)
+    let included = matches_words(rule.include, title, true)
+    let excluded = matches_words(rule.exclude, title, false)
+    let matched = included && !excluded
+    if matched && rule.episodes == .NewOnly {
+        if episode is .Some(ep) {
+            if key is .Some(k) {
+                for seen in seen_episodes {
+                    if seen == k || seen == ep {
+                        matched = false
+                    }
+                }
+            }
+        }
+    }
+    return MatchResult { matched, episode, key }
+}
+
+test "feed_rules parse_episode_key and show_name" {
+    assert parse_episode_key("Severance.S02E03.1080p.WEB.x265") == .Some("s2e3")
+    assert parse_episode_key("Show Name 1x04 HDTV") == .Some("s1e4")
+    assert parse_episode_key("[Group] Anime Title - 12v2 [1080p].mkv") == .Some("s1e12")
+    assert parse_episode_key("Ubuntu 24.04 LTS") == .None
+    assert show_name("Severance.S02E03.1080p") == "severance"
+    assert show_name("1923 S01E01 1080p") == "1923"
+    assert episode_identity("Severance.S02E03.1080p") == .Some("severance|s2e3")
+}
+
+test "feed_rules match_item filters and suppresses seen episodes" {
+    let rule = RuleMatchInput {
+        include: "severance 1080p",
+        exclude: "cam sample",
+        episodes: .NewOnly,
+    }
+    let r1 = match_item(rule, "Severance.S02E03.1080p.WEB", [])
+    assert r1.matched == true
+    let r2 = match_item(rule, "Severance.S02E03.1080p.WEB", ["severance|s2e3"])
+    assert r2.matched == false
+    let r3 = match_item(rule, "Severance.S02E04.1080p.sample", [])
+    assert r3.matched == false
+}

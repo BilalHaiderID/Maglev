@@ -1,0 +1,367 @@
+namespace maglev_blood.scheduler
+
+// Port of native/maglev-core/src/scheduler.rs:
+// pure torrent state derivation, governance tag checks, seed limits, and slot planner.
+
+pub const PAUSED_BY_USER: str = "user"
+pub const PAUSED_BY_SEED_LIMIT: str = "seed_limit"
+pub const TAG_SEED_METERED: str = "seed_metered"
+pub const TAG_STARTUP: str = "startup"
+pub const HEALTH_FILES_MISSING: str = "files_missing"
+pub const HEALTH_FILES_FOREIGN: str = "files_foreign"
+pub const HEALTH_FILES_MISMATCH: str = "files_mismatch"
+pub const HEALTH_FILES_CHANGED: str = "files_changed"
+pub const HEALTH_STORAGE_FULL: str = "storage_full"
+pub const HEALTH_STORAGE_UNAVAILABLE: str = "storage_unavailable"
+pub const HEALTH_NO_PEERS: str = "no_peers"
+pub const TAG_STORAGE_FULL: str = HEALTH_STORAGE_FULL
+pub const DEFAULT_PEER_TIMEOUT_SECS: u64 = 600
+
+@derive(Copy, Eq, Show)
+pub enum TorrentState {
+    Initializing,
+    Queued,
+    Downloading,
+    Seeding,
+    Paused,
+    Checking,
+    Error,
+    Completed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum RqState {
+    Initializing { paused: bool },
+    Live,
+    Paused,
+    Error,
+}
+
+pub struct StateInputs {
+    rq: RqState,
+    finished: bool,
+    paused_by: Option<str>,
+    queued: bool,
+    has_error: bool,
+    resolving: bool,
+}
+
+@derive(Copy)
+pub struct SchedulerConfig {
+    max_active_downloads: u64,
+    max_active_seeds: u64,
+    seed_ratio_limit: f64,
+    seed_time_limit_mins: u64,
+    stop_when_done: bool,
+}
+
+pub struct TorrentFacts {
+    id: str,
+    added_at: i64,
+    finished: bool,
+    running: bool,
+    paused_by: Option<str>,
+    queued: bool,
+    errored: bool,
+    ratio: f64,
+    seeding_secs: i64,
+    limits_waived: bool,
+    health: Option<str>,
+    exempt: bool,
+    stop_when_done: Option<bool>,
+}
+
+pub enum Action {
+    Pause { id: str, reason: str },
+    Queue { id: str },
+    Park { id: str },
+    Resume { id: str },
+}
+
+pub fn is_exemptable(tag: str) -> bool {
+    match tag {
+        "wifi_only" | "battery" | "charging_only" | "schedule" | "seed_metered" => true,
+        _ => false,
+    }
+}
+
+pub fn is_governance_tag(tag: str) -> bool {
+    return tag != PAUSED_BY_USER && tag != PAUSED_BY_SEED_LIMIT
+}
+
+pub fn is_health_tag(tag: str) -> bool {
+    match tag {
+        "files_missing"
+        | "files_foreign"
+        | "files_mismatch"
+        | "files_changed"
+        | "storage_full"
+        | "storage_unavailable"
+        | "no_peers" => true,
+        _ => false,
+    }
+}
+
+pub fn peer_timeout_ms(secs: u64) -> Option<i64> {
+    if secs == 0 {
+        return .None
+    }
+    return .Some(secs.to_i64() * 1000)
+}
+
+pub fn no_peers_due(resolving_since_ms: i64, now_ms: i64, timeout_ms: Option<i64>) -> bool {
+    match timeout_ms {
+        .Some(t) => now_ms >= resolving_since_ms && (now_ms - resolving_since_ms) >= t,
+        .None => false,
+    }
+}
+
+pub fn finished_is_real(finished: bool, total_bytes: u64, included_bytes: u64) -> bool {
+    return finished && (total_bytes > 0 || included_bytes == 0)
+}
+
+pub fn stops_when_done(own: Option<bool>, global: bool) -> bool {
+    return own ?? global
+}
+
+pub fn ratio_or_time_limit_reached(ratio: f64, seeding_secs: i64, cfg: SchedulerConfig) -> bool {
+    let by_ratio = cfg.seed_ratio_limit > 0.0 && ratio >= cfg.seed_ratio_limit
+    let by_time = cfg.seed_time_limit_mins > 0 && seeding_secs >= cfg.seed_time_limit_mins.to_i64() * 60
+    return by_ratio || by_time
+}
+
+priv fn tag_blocks(tag: str, f: TorrentFacts) -> bool {
+    if tag == TAG_SEED_METERED && !f.finished {
+        return false
+    }
+    if tag == TAG_STORAGE_FULL && f.finished {
+        return false
+    }
+    return !(f.exempt && is_exemptable(tag))
+}
+
+priv fn seed_limit_hit(f: TorrentFacts, cfg: SchedulerConfig) -> bool {
+    if !f.finished {
+        return false
+    }
+    if stops_when_done(f.stop_when_done, cfg.stop_when_done) {
+        return true
+    }
+    if f.limits_waived {
+        return false
+    }
+    return ratio_or_time_limit_reached(f.ratio, f.seeding_secs, cfg)
+}
+
+pub fn derive_state(i: StateInputs) -> TorrentState {
+    if i.has_error {
+        return .Error
+    }
+    if i.resolving {
+        return .Initializing
+    }
+    if i.queued && !i.finished {
+        return .Queued
+    }
+    if i.paused_by is .Some(by) {
+        if by == PAUSED_BY_SEED_LIMIT && i.finished {
+            return .Completed
+        }
+        return .Paused
+    }
+    match i.rq {
+        .Error => .Error,
+        .Initializing { paused: false } => .Checking,
+        .Initializing { paused: true } | .Paused => if i.finished { .Completed } else { .Paused },
+        .Live => if i.finished { .Seeding } else { .Downloading },
+    }
+}
+
+pub fn releases_seed_stop(paused_by: Option<str>, finished: bool, rq: RqState) -> bool {
+    return paused_by == .Some(PAUSED_BY_SEED_LIMIT) && !finished && rq == .Paused
+}
+
+priv fn is_blocked_by(blocked: [str], tag: str, f: TorrentFacts) -> bool {
+    for b in blocked {
+        if b == tag && tag_blocks(b, f) {
+            return true
+        }
+    }
+    return false
+}
+
+priv fn first_blocking_tag(blocked: [str], f: TorrentFacts) -> Option<str> {
+    for b in blocked {
+        if tag_blocks(b, f) {
+            return .Some(b.clone())
+        }
+    }
+    return .None
+}
+
+priv fn compare_facts(a: TorrentFacts, b: TorrentFacts) -> Ordering {
+    if a.added_at < b.added_at {
+        return .Less
+    }
+    if a.added_at > b.added_at {
+        return .Greater
+    }
+    if a.id < b.id {
+        return .Less
+    }
+    if a.id > b.id {
+        return .Greater
+    }
+    return .Equal
+}
+
+/// Pure planner returning the actions the engine must apply to align running transfers with limits and blocks.
+pub fn plan(facts: [TorrentFacts], cfg: SchedulerConfig, blocked: [str]) -> Vec<Action> {
+    let actions = Vec.new<Action>()
+    let candidates = Vec.new<TorrentFacts>()
+
+    for f in facts {
+        if f.errored {
+            continue
+        }
+        if f.paused_by == .Some(PAUSED_BY_SEED_LIMIT) && f.running {
+            actions.push(.Pause { id: f.id.clone(), reason: PAUSED_BY_SEED_LIMIT.clone() })
+            continue
+        }
+        if f.health is .Some(tag) {
+            let user_or_limit = f.paused_by == .Some(PAUSED_BY_USER) || f.paused_by == .Some(PAUSED_BY_SEED_LIMIT)
+            let already = f.paused_by == .Some(tag.clone()) && !f.running
+            if !user_or_limit && !already {
+                actions.push(.Pause { id: f.id.clone(), reason: tag.clone() })
+            }
+            continue
+        }
+        match f.paused_by {
+            .None => candidates.push(f.clone()),
+            .Some(tag) => {
+                if is_governance_tag(tag) && !is_blocked_by(blocked, tag, f) {
+                    candidates.push(f.clone())
+                }
+            },
+        }
+    }
+
+    let free = Vec.new<TorrentFacts>()
+    for f in candidates {
+        match first_blocking_tag(blocked, f) {
+            .Some(reason) => {
+                let keep_own: Option<str> = if reason == TAG_STARTUP {
+                    match f.paused_by {
+                        .Some(t) if t != TAG_STARTUP => .Some(t.clone()),
+                        _ => .None,
+                    }
+                } else {
+                    .None
+                }
+                match keep_own {
+                    .Some(own) => {
+                        if f.running {
+                            actions.push(.Pause { id: f.id.clone(), reason: own })
+                        }
+                    },
+                    .None => actions.push(.Pause { id: f.id.clone(), reason }),
+                }
+            },
+            .None => free.push(f.clone()),
+        }
+    }
+
+    let remaining = Vec.new<TorrentFacts>()
+    for f in free {
+        if seed_limit_hit(f, cfg) {
+            actions.push(.Pause { id: f.id.clone(), reason: PAUSED_BY_SEED_LIMIT.clone() })
+        } else {
+            remaining.push(f.clone())
+        }
+    }
+
+    let groups: [(bool, u64); 2] = [(false, cfg.max_active_downloads), (true, cfg.max_active_seeds)]
+    for g in groups {
+        let want_finished = g.0
+        let max = g.1
+        let bucket = Vec.new<TorrentFacts>()
+        for f in remaining {
+            if f.finished == want_finished {
+                bucket.push(f.clone())
+            }
+        }
+        bucket.sort_by { a, b => compare_facts(a, b) }
+        for idx in 0..bucket.len() {
+            let f = bucket[idx].clone()
+            let has_slot = max == 0 || idx < max
+            if has_slot {
+                if !f.running || f.queued || f.paused_by.is_some() {
+                    actions.push(.Resume { id: f.id })
+                }
+            } else if want_finished {
+                if f.running || f.queued || f.paused_by.is_some() {
+                    actions.push(.Park { id: f.id })
+                }
+            } else if f.running || !f.queued || f.paused_by.is_some() {
+                actions.push(.Queue { id: f.id })
+            }
+        }
+    }
+    return actions
+}
+
+test "scheduler derive_state rules" {
+    assert derive_state(StateInputs { rq: .Live, finished: false, paused_by: .None, queued: false, has_error: false, resolving: false }) == .Downloading
+    assert derive_state(StateInputs { rq: .Live, finished: true, paused_by: .None, queued: false, has_error: false, resolving: false }) == .Seeding
+    assert derive_state(StateInputs { rq: .Paused, finished: true, paused_by: .Some("seed_limit"), queued: false, has_error: false, resolving: false }) == .Completed
+    assert derive_state(StateInputs { rq: .Paused, finished: false, paused_by: .Some("seed_limit"), queued: false, has_error: false, resolving: false }) == .Paused
+    assert derive_state(StateInputs { rq: .Paused, finished: false, paused_by: .None, queued: true, has_error: false, resolving: false }) == .Queued
+    assert derive_state(StateInputs { rq: .Initializing { paused: false }, finished: false, paused_by: .None, queued: false, has_error: false, resolving: false }) == .Checking
+}
+
+test "scheduler plan enforces slots and governance" {
+    let base = TorrentFacts {
+        id: "t1",
+        added_at: 1,
+        finished: false,
+        running: false,
+        paused_by: .None,
+        queued: false,
+        errored: false,
+        ratio: 0.0,
+        seeding_secs: 0,
+        limits_waived: false,
+        health: .None,
+        exempt: false,
+        stop_when_done: .None,
+    }
+    let t2 = TorrentFacts { id: "t2", added_at: 2, running: true, ..base.clone() }
+    let t3 = TorrentFacts { id: "t3", added_at: 3, finished: true, running: true, ..base.clone() }
+    let cfg = SchedulerConfig {
+        max_active_downloads: 1,
+        max_active_seeds: 1,
+        seed_ratio_limit: 0.0,
+        seed_time_limit_mins: 0,
+        stop_when_done: false,
+    }
+    let acts = plan([base.clone(), t2, t3], cfg, [])
+    assert acts.len() == 2
+    match acts[0] {
+        .Resume { id } => assert id == "t1",
+        _ => assert false,
+    }
+    match acts[1] {
+        .Queue { id } => assert id == "t2",
+        _ => assert false,
+    }
+
+    let blocked_acts = plan([TorrentFacts { id: "w", running: true, ..base }], cfg, ["wifi_only"])
+    assert blocked_acts.len() == 1
+    match blocked_acts[0] {
+        .Pause { id, reason } => {
+            assert id == "w"
+            assert reason == "wifi_only"
+        },
+        _ => assert false,
+    }
+}

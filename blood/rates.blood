@@ -1,0 +1,100 @@
+namespace maglev_blood.rates
+
+// Port of utils/rates.ts:
+// steady ETA calculation, coarse time-left labels, and hysteresis so labels do not jitter.
+
+pub const TAU_MS: f64 = 5000.0
+pub const RESET_GAP_MS: f64 = 15000.0
+pub const MIN_ETA_BPS: f64 = 1024.0
+pub const DAY_SECS: i64 = 86400
+
+@derive(Copy, Eq, Show)
+enum Band {
+    Under,
+    Min,
+    Hour,
+    Day,
+}
+
+priv fn band_of(secs: i64) -> Band {
+    if secs < 60 {
+        return .Under
+    }
+    if secs < 3570 {
+        return .Min
+    }
+    if secs < DAY_SECS {
+        return .Hour
+    }
+    return .Day
+}
+
+/// Seconds remaining, or -1 when rate is under 1 KB/s.
+pub fn eta_secs(remaining_bytes: f64, smoothed_bps: f64) -> i64 {
+    if std.f64.is_infinite(smoothed_bps) || !(smoothed_bps >= MIN_ETA_BPS) {
+        return -1
+    }
+    if std.f64.is_infinite(remaining_bytes) || !(remaining_bytes > 0.0) {
+        return 0
+    }
+    return std.f64.ceil(remaining_bytes / smoothed_bps).to_i64()
+}
+
+priv fn label_for(secs: i64) -> str {
+    match band_of(secs) {
+        .Under => "<1 min",
+        .Min => {
+            let m = std.num.max(1, std.f64.round(secs.to_f64() / 60.0).to_i64())
+            "$m min"
+        },
+        .Hour => {
+            let rounded = std.f64.round(secs.to_f64() / 300.0).to_i64() * 5
+            let total = std.num.min(1435, rounded)
+            let h = total / 60
+            let m = total % 60
+            if m == 0 {
+                "$h h"
+            } else {
+                "$h h $m min"
+            }
+        },
+        .Day => "over a day",
+    }
+}
+
+/// Format coarse ETA label with 10% hysteresis against the previous label.
+pub fn format_eta(secs: i64, prev_label: Option<str>, prev_secs: Option<i64>) -> str {
+    if secs < 0 {
+        return "—"
+    }
+    let next = label_for(secs)
+    if prev_label is .Some(prev) {
+        if prev == next {
+            return next
+        }
+        if prev_secs is .Some(ps) {
+            if ps >= 0 && band_of(ps) == band_of(secs) {
+                let diff = if secs >= ps { secs - ps } else { ps - secs }
+                if diff * 10 <= ps {
+                    return prev.clone()
+                }
+            }
+        }
+    }
+    return next
+}
+
+test "rates eta_secs and coarse labels" {
+    assert eta_secs(5000.0, 500.0) == -1
+    assert eta_secs(0.0, 4096.0) == 0
+    assert eta_secs(10000.0, 2048.0) == 5
+    assert format_eta(-1, .None, .None) == "—"
+    assert format_eta(45, .None, .None) == "<1 min"
+    assert format_eta(120, .None, .None) == "2 min"
+    assert format_eta(3600, .None, .None) == "1 h"
+    assert format_eta(3900, .None, .None) == "1 h 5 min"
+    assert format_eta(90000, .None, .None) == "over a day"
+    // Within 10% in the same band holds the previous label.
+    assert format_eta(640, .Some("10 min"), .Some(600)) == "10 min"
+    assert format_eta(720, .Some("10 min"), .Some(600)) == "12 min"
+}

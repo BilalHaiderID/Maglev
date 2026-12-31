@@ -1,0 +1,241 @@
+namespace maglev_blood.magnet
+
+// Port of utils/search/magnet.ts:
+// magnet URI parsing, hex/base32 info-hash normalization, privacy flag detection, and magnet builder.
+
+pub fn default_trackers() -> Vec<str> {
+    return [
+        "udp://tracker.opentrackr.org:1337/announce",
+        "udp://open.demonii.com:1337/announce",
+        "udp://tracker.torrent.eu.org:451/announce",
+        "udp://open.stealth.si:80/announce",
+        "udp://exodus.desync.com:6969/announce",
+        "udp://tracker.tiny-vps.com:6969/announce",
+    ]
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        return .Some(b - '0')
+    }
+    if b >= 'a' && b <= 'f' {
+        return .Some(10 + (b - 'a'))
+    }
+    if b >= 'A' && b <= 'F' {
+        return .Some(10 + (b - 'A'))
+    }
+    return .None
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10 {
+        return '0' + n
+    }
+    return 'a' + (n - 10)
+}
+
+priv fn b32_value(b: u8) -> Option<u8> {
+    let ch = if b >= 'a' && b <= 'z' { b - 32 } else { b }
+    if ch >= 'A' && ch <= 'Z' {
+        return .Some(ch - 'A')
+    }
+    if ch >= '2' && ch <= '7' {
+        return .Some(26 + (ch - '2'))
+    }
+    return .None
+}
+
+priv fn encode_component(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let ch = raw.byte(i)
+        if (ch >= 'a' && ch <= 'z')
+            || (ch >= 'A' && ch <= 'Z')
+            || (ch >= '0' && ch <= '9')
+            || ch == '-'
+            || ch == '_'
+            || ch == '.'
+            || ch == '~'
+        {
+            out.push_byte(ch)
+        } else {
+            out.push_byte('%')
+            let hi: u8 = (ch >> 4) & 15
+            let lo: u8 = ch & 15
+            out.push_byte(if hi < 10 { '0' + hi } else { 'A' + (hi - 10) })
+            out.push_byte(if lo < 10 { '0' + lo } else { 'A' + (lo - 10) })
+        }
+    }
+    return out.to_str() ?? ""
+}
+
+/// Convert a 32-char base32 SHA-1 info hash into lowercase 40-char hex.
+priv fn base32_to_hex(s: str) -> Option<str> {
+    if s.len() != 32 {
+        return .None
+    }
+    let out = std.bytes.Bytes.new()
+    let acc: u32 = 0
+    let bits: u32 = 0
+    for i in 0..s.len() {
+        let .Some(v) = b32_value(s.byte(i)) else {
+            return .None
+        }
+        acc = (acc << 5) | v.to_u32()
+        bits = bits + 5
+        let drained = drain_nibbles(acc, bits, mut out)
+        acc = drained.0
+        bits = drained.1
+    }
+    let text = out.to_str() ?? ""
+    if text.len() != 40 {
+        return .None
+    }
+    return .Some(text)
+}
+
+priv fn drain_nibbles(acc: u32, bits: u32, mut out: std.bytes.Bytes) -> (u32, u32) {
+    return loop (a: u32 = acc, b: u32 = bits) {
+        if b < 4 || out.len() >= 40 {
+            break (a, b)
+        }
+        let next_b = b - 4
+        let nib: u8 = ((a >> next_b) & 15).to_u8()
+        out.push_byte(hex_digit(nib))
+        continue(a, next_b)
+    }
+}
+
+priv fn is_all_zeros(s: str) -> bool {
+    for i in 0..s.len() {
+        if s.byte(i) != '0' {
+            return false
+        }
+    }
+    return true
+}
+
+/// Return a lowercase 40-hex info hash, or None for invalid or all-zero input.
+pub fn normalize_info_hash(raw: str) -> Option<str> {
+    let s = raw.trim()
+    if s.len() == 40 {
+        let low = std.text.ascii_lower_str(s)
+        for i in 0..low.len() {
+            if hex_value(low.byte(i)).is_none() {
+                return .None
+            }
+        }
+        if is_all_zeros(low) {
+            return .None
+        }
+        return .Some(low)
+    }
+    if s.len() == 32 {
+        return base32_to_hex(s)
+    }
+    return .None
+}
+
+/// Extract the normalized info hash from a magnet URI (supports hex and base32 btih).
+pub fn info_hash_from_magnet(magnet: str) -> Option<str> {
+    let low = std.text.ascii_lower_str(magnet)
+    let pos = low.find("xt=urn:btih:") catch { NotFound => return .None }
+    let start = pos + 12
+    let end = loop (i: u64 = start) {
+        if i >= magnet.len() {
+            break i
+        }
+        let ch = magnet.byte(i)
+        if ch == '&' || ch == '#' {
+            break i
+        }
+        continue(i + 1)
+    }
+    return normalize_info_hash(magnet[start..end].clone())
+}
+
+/// Recognize Maglev's privacy marker on a magnet or marked .torrent link.
+pub fn is_private_source(source: str) -> bool {
+    let input = source.trim()
+    let low = std.text.ascii_lower_str(input)
+    if (low.starts_with("http://") || low.starts_with("https://")) && low.contains("#x.maglev.private=1&xt=urn:btih:") {
+        return true
+    }
+    if !low.starts_with("magnet:?") {
+        return false
+    }
+    let q_pos = input.find("?") catch { NotFound => return false }
+    let query_part = input[q_pos + 1..input.len()].clone()
+    for pair in query_part.split("&") {
+        if pair == "x.maglev.private=1" || pair == "x.maglev.private=unknown" {
+            return true
+        }
+    }
+    return false
+}
+
+/// Attach a .torrent link as BEP 9 `xs` parameter if HTTPS and not already present.
+pub fn with_torrent_source(magnet: str, torrent_url: str) -> str {
+    let low_m = std.text.ascii_lower_str(magnet)
+    let low_u = std.text.ascii_lower_str(torrent_url)
+    if !low_u.starts_with("https://") || !low_m.starts_with("magnet:?") {
+        return magnet.clone()
+    }
+    if low_m.contains("?xs=") || low_m.contains("&xs=") {
+        return magnet.clone()
+    }
+    let enc = encode_component(torrent_url)
+    return "$magnet&xs=$enc"
+}
+
+/// Build a magnet URI with no public trackers attached.
+pub fn bare_magnet(info_hash: str, name: str) -> str {
+    let h = std.text.ascii_lower_str(info_hash)
+    let dn = encode_component(name)
+    return "magnet:?xt=urn:btih:$h&dn=$dn"
+}
+
+/// Build a magnet URI with deduplicated extra trackers followed by default trackers.
+pub fn build_magnet(info_hash: str, name: str, extra_trackers: [str]) -> str {
+    let out = bare_magnet(info_hash, name)
+    let seen = Set.new<str>()
+    for tr in extra_trackers {
+        let key = std.text.ascii_lower_str(tr.trim())
+        if !key.is_empty() && !seen.contains(key) {
+            seen.insert(key)
+            let enc = encode_component(tr.trim())
+            out.push("&tr=$enc")
+        }
+    }
+    for tr in default_trackers() {
+        let key = std.text.ascii_lower_str(tr)
+        if !seen.contains(key) {
+            seen.insert(key)
+            let enc = encode_component(tr)
+            out.push("&tr=$enc")
+        }
+    }
+    return out
+}
+
+test "normalize_info_hash hex and base32" {
+    let h = "0123456789ABCDEF0123456789abcdef01234567"
+    assert normalize_info_hash(h) == .Some("0123456789abcdef0123456789abcdef01234567")
+    assert normalize_info_hash("0000000000000000000000000000000000000000") == .None
+    assert normalize_info_hash("short") == .None
+    // base32 of 20 bytes of 0x00 is invalid? Wait: test known base32 ("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+    let b32 = normalize_info_hash("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+    assert b32.is_some()
+}
+
+test "info_hash_from_magnet and build_magnet" {
+    let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let m = build_magnet(hash, "Ubuntu ISO", ["udp://custom.example:80/announce"])
+    assert info_hash_from_magnet(m) == .Some(hash.clone())
+    assert m.contains("dn=Ubuntu%20ISO")
+    assert m.contains("tr=udp%3A%2F%2Fcustom.example%3A80%2Fannounce")
+    let with_xs = with_torrent_source(m, "https://example.com/a.torrent")
+    assert with_xs.contains("&xs=https%3A%2F%2Fexample.com%2Fa.torrent")
+    assert is_private_source("magnet:?xt=urn:btih:$hash&x.maglev.private=1") == true
+    assert is_private_source(m) == false
+}

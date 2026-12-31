@@ -1,0 +1,168 @@
+namespace maglev_blood.admission
+
+// Port of utils/admission.ts, utils/speedLimits.ts, utils/bulkSummary.ts, and components/transfers/lowSpace.ts.
+
+pub const MIB: u64 = 1024 * 1024
+pub const GIB: u64 = 1024 * MIB
+pub const ADMISSION_RESERVE_BYTES: u64 = 200 * MIB
+pub const ADMISSION_TIGHT_BAND_BYTES: u64 = GIB
+pub const MIN_LIMIT_MB: f64 = 0.1
+pub const MAX_LIMIT_MB: f64 = 1000.0
+
+@derive(Copy, Eq, Show)
+pub enum AdmissionResult {
+    Fits,
+    Tight,
+    DoesntFit,
+}
+
+@derive(Copy, Eq, Show)
+pub struct AdmissionOutcome {
+    result: AdmissionResult,
+    need: u64,
+    budget: i64,
+    left_after: i64,
+}
+
+/// Core admission rule: selection fits when (need <= free - pending_need - 200 MiB).
+pub fn admit(free_bytes: u64, pending_need: u64, staging_factor: u64, selection_bytes: u64) -> AdmissionOutcome {
+    let factor = if staging_factor >= 2 { 2 } else { 1 }
+    let need = selection_bytes * factor
+    let budget: i64 = free_bytes.to_i64() - pending_need.to_i64() - ADMISSION_RESERVE_BYTES.to_i64()
+    let left_after: i64 = budget - need.to_i64()
+    let result: AdmissionResult = if left_after < 0 {
+        .DoesntFit
+    } else if left_after < ADMISSION_TIGHT_BAND_BYTES.to_i64() {
+        .Tight
+    } else {
+        .Fits
+    }
+    return AdmissionOutcome { result, need, budget, left_after }
+}
+
+/// Free space usable by writes: minimum of folder and SAF target free space.
+pub fn usable_free(free_bytes: i64, target_free_bytes: Option<i64>) -> Option<u64> {
+    if free_bytes < 0 {
+        return .None
+    }
+    match target_free_bytes {
+        .Some(t) if t >= 0 => .Some(std.num.min(free_bytes.to_u64(), t.to_u64())),
+        _ => .Some(free_bytes.to_u64()),
+    }
+}
+
+/// Speed limit formatter: "Unlimited", "512 KB/s", "5 MB/s", "7.5 MB/s".
+pub fn format_limit(bytes_per_sec: u64) -> str {
+    if bytes_per_sec == 0 {
+        return "Unlimited"
+    }
+    if bytes_per_sec < MIB {
+        let kb = std.f64.round(bytes_per_sec.to_f64() / 1024.0).to_u64()
+        return "$kb KB/s"
+    }
+    let scaled = std.f64.round((bytes_per_sec.to_f64() / MIB.to_f64()) * 100.0).to_u64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    if frac == 0 {
+        return "$whole MB/s"
+    }
+    if frac % 10 == 0 {
+        let tenth = frac / 10
+        return "$whole.$tenth MB/s"
+    }
+    if frac < 10 {
+        return "$whole.0$frac MB/s"
+    }
+    return "$whole.$frac MB/s"
+}
+
+pub fn mb_to_bps(mb: f64) -> u64 {
+    if !(mb > 0.0) || std.f64.is_infinite(mb) {
+        return 0
+    }
+    return std.f64.round(mb * MIB.to_f64()).to_u64()
+}
+
+pub fn parse_mb(raw: str) -> Option<f64> {
+    let t = raw.trim().replace(",", ".")
+    if t.is_empty() {
+        return .None
+    }
+    let val = std.num.parse_f64(t) catch { Malformed => return .None }
+    if std.f64.is_infinite(val) || val < MIN_LIMIT_MB || val > MAX_LIMIT_MB {
+        return .None
+    }
+    return .Some(val)
+}
+
+@derive(Copy, Eq, Show)
+pub enum BulkVerb {
+    Paused,
+    Resumed,
+    Deleted,
+}
+
+priv fn verb_word(v: BulkVerb) -> str {
+    match v {
+        .Paused => "Paused",
+        .Resumed => "Resumed",
+        .Deleted => "Deleted",
+    }
+}
+
+priv fn verb_infinitive(v: BulkVerb) -> str {
+    match v {
+        .Paused => "pause",
+        .Resumed => "resume",
+        .Deleted => "delete",
+    }
+}
+
+/// Summary line after a bulk action; None when every item succeeded.
+pub fn bulk_summary(verb: BulkVerb, results: [bool]) -> Option<str> {
+    let failed: u64 = 0
+    for ok in results {
+        if !ok {
+            failed = failed + 1
+        }
+    }
+    if failed == 0 {
+        return .None
+    }
+    let done = results.len() - failed
+    if done > 0 {
+        let w = verb_word(verb)
+        return .Some("$w $done. Couldn't finish $failed.")
+    }
+    let inf = verb_infinitive(verb)
+    return .Some("Couldn't $inf $failed items. Try again.")
+}
+
+test "admission fits, tight, and doesnt_fit" {
+    let ok = admit(3 * GIB, 0, 1, 1 * GIB)
+    assert ok.result == .Fits
+    let tight = admit(2 * GIB, 500 * MIB, 1, 1 * GIB)
+    assert tight.result == .Tight
+    let bad = admit(1 * GIB, 500 * MIB, 1, 1 * GIB)
+    assert bad.result == .DoesntFit
+    let staged = admit(2 * GIB, 0, 2, 1 * GIB)
+    assert staged.result == .DoesntFit
+}
+
+test "speed limits and usable_free" {
+    assert usable_free(500, .Some(300)) == .Some(300)
+    assert usable_free(-1, .Some(300)) == .None
+    assert format_limit(0) == "Unlimited"
+    assert format_limit(512 * 1024) == "512 KB/s"
+    assert format_limit(5 * MIB) == "5 MB/s"
+    assert format_limit(mb_to_bps(7.5)) == "7.5 MB/s"
+    assert parse_mb("2,5") == .Some(2.5)
+    assert parse_mb("0.01") == .None
+    assert parse_mb("2000") == .None
+}
+
+test "bulk_summary outcomes" {
+    assert bulk_summary(.Paused, [true, true]) == .None
+    assert bulk_summary(.Paused, [true, false, true]) == .Some("Paused 2. Couldn't finish 1.")
+    assert bulk_summary(.Deleted, [false, false]) == .Some("Couldn't delete 2 items. Try again.")
+}

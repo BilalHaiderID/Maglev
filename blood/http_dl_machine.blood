@@ -1,0 +1,339 @@
+namespace maglev_blood.http_dl_machine
+
+// Port of native/maglev-core/src/http_dl/machine.rs:
+// pure transition table for HTTP/link downloads. Zero IO, zero clock.
+
+pub const MAX_ATTEMPTS: u64 = 10
+pub const MAX_STALL_ATTEMPTS: u64 = 5
+
+@derive(Copy, Eq, Show)
+pub enum PauseReason {
+    User,
+    Schedule,
+    Network,
+    Battery,
+    Storage,
+    Offline,
+}
+
+pub fn pause_reason_str(r: PauseReason) -> str {
+    match r {
+        .User => "user",
+        .Schedule => "schedule",
+        .Network => "network",
+        .Battery => "battery",
+        .Storage => "storage_full",
+        .Offline => "offline",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DlError {
+    HttpStatus,
+    Network,
+    FileChanged,
+    ChangedWhileDownloading,
+    NotAFile,
+    ChecksumMismatch,
+    Permission,
+    LocalRedirect,
+    StorageUnavailable,
+    FileTooLarge,
+    LanAddress,
+    Stalled,
+    StreamProtected,
+    StreamLive,
+    StreamUnsupported,
+    MuxFailed,
+    SharePrivate,
+    ShareQuota,
+    ShareNotAFile,
+    ShareFolder,
+    ShareGone,
+    ShareChanged,
+}
+
+pub fn dl_error_str(e: DlError) -> str {
+    match e {
+        .HttpStatus => "HTTP_STATUS",
+        .Network => "NETWORK",
+        .FileChanged => "FILE_CHANGED",
+        .ChangedWhileDownloading => "CHANGED_WHILE_DOWNLOADING",
+        .NotAFile => "NOT_A_FILE",
+        .ChecksumMismatch => "CHECKSUM_MISMATCH",
+        .Permission => "PERMISSION",
+        .LocalRedirect => "LOCAL_REDIRECT",
+        .StorageUnavailable => "STORAGE_UNAVAILABLE",
+        .FileTooLarge => "FILE_TOO_LARGE",
+        .LanAddress => "LAN_ADDRESS",
+        .Stalled => "STALLED",
+        .StreamProtected => "STREAM_PROTECTED",
+        .StreamLive => "STREAM_LIVE",
+        .StreamUnsupported => "STREAM_UNSUPPORTED",
+        .MuxFailed => "MUX_FAILED",
+        .SharePrivate => "SHARE_PRIVATE",
+        .ShareQuota => "SHARE_QUOTA",
+        .ShareNotAFile => "SHARE_NOT_A_FILE",
+        .ShareFolder => "SHARE_FOLDER",
+        .ShareGone => "SHARE_GONE",
+        .ShareChanged => "SHARE_CHANGED",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum State {
+    Empty,
+    Resolving,
+    Queued,
+    Downloading,
+    Paused(PauseReason),
+    Verifying,
+    Finished,
+    NeedsLink,
+    Error(DlError),
+    Gone,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Notice {
+    DiskFull,
+    ServerSentWholeFile,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Effect {
+    Persist,
+    Probe,
+    RejectInvalidSource,
+    CreatePart,
+    StartSegments,
+    CancelTasks,
+    FlushSidecar,
+    Backoff,
+    RetrySegment,
+    KeepPart,
+    KeepFile,
+    RenamePart,
+    MediaScan,
+    NotifyFinished,
+    RebindUrl,
+    DeletePartIf(bool),
+    Notify(Notice),
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Add { url_ok: bool },
+    AddBlocked(PauseReason),
+    ProbeOk { slot_free: bool, gov_allows: bool, space_ok: bool },
+    ProbeAuth,
+    ProbeStatus,
+    ProbeHtml { url_looks_like_file: bool },
+    NetErr,
+    SlotFree { gov_allows: bool },
+    UserPause,
+    GovBlock(PauseReason),
+    GovClear(PauseReason),
+    UserResume,
+    UserResumeBlocked(PauseReason),
+    Transient { attempts: u64 },
+    Got200OnResume,
+    ValidatorChanged,
+    ChangedAtEnd,
+    Got416 { held_equals_total: bool },
+    Auth,
+    Enospc,
+    Eacces,
+    AllBytes,
+    HashOk,
+    HashBad,
+    NewLink { matches: bool },
+    VerifiedLink,
+    UserRetry,
+    UserRetryBlocked(PauseReason),
+    UserStartOver,
+    UserStartOverBlocked(PauseReason),
+    UserRedownload,
+    UserRedownloadBlocked(PauseReason),
+    Remove { delete_files: bool },
+    Restore,
+    RestoreStartPaused,
+    HttpFatal,
+    LocalRedirect,
+    LanAddress,
+    NotAFile,
+    StorageGone,
+    FileTooLarge,
+    Stalled { attempts: u64 },
+    LinkDied,
+    SecretsLost,
+    StreamRefused(DlError),
+    ShareRefused(DlError),
+    MuxFailed,
+    RetryMux,
+}
+
+pub struct StepResult {
+    state: State,
+    effects: Vec<Effect>,
+}
+
+priv fn unchanged(state: State) -> StepResult {
+    return StepResult { state, effects: [] }
+}
+
+/// Pure transition function: returns the next download state and the effects the driver must run.
+pub fn step(state: State, event: Event) -> StepResult {
+    if event is .Remove { delete_files } {
+        return StepResult {
+            state: .Gone,
+            effects: [.CancelTasks, .DeletePartIf(delete_files)],
+        }
+    }
+    if event is .SecretsLost {
+        return match state {
+            .Resolving | .Queued | .Downloading | .Paused(_) | .Verifying => StepResult {
+                state: .NeedsLink,
+                effects: [.CancelTasks, .KeepPart],
+            },
+            other => unchanged(other),
+        }
+    }
+    if event is .RestoreStartPaused {
+        return match state {
+            .Resolving | .Queued => unchanged(.Paused(.User)),
+            other => unchanged(other),
+        }
+    }
+    if event is .Restore {
+        return match state {
+            .Downloading | .Resolving => unchanged(.Queued),
+            other => unchanged(other),
+        }
+    }
+
+    match (state, event) {
+        (.Empty, .Add { url_ok: true }) => StepResult { state: .Resolving, effects: [.Persist, .Probe] },
+        (.Empty, .Add { url_ok: false }) => StepResult { state: .Empty, effects: [.RejectInvalidSource] },
+        (.Empty, .AddBlocked(r)) => StepResult { state: .Paused(r), effects: [.Persist] },
+
+        (.Resolving, .ProbeOk { slot_free, gov_allows, space_ok }) => {
+            if !space_ok {
+                StepResult { state: .Paused(.Storage), effects: [.Notify(.DiskFull)] }
+            } else if slot_free && gov_allows {
+                StepResult { state: .Downloading, effects: [.CreatePart, .StartSegments] }
+            } else {
+                unchanged(.Queued)
+            }
+        },
+        (.Resolving, .ProbeAuth) => unchanged(.NeedsLink),
+        (.Resolving, .ProbeStatus) => unchanged(.Error(.HttpStatus)),
+        (.Resolving, .ProbeHtml { url_looks_like_file: true }) => unchanged(.Error(.NotAFile)),
+        (.Resolving, .NetErr) => unchanged(.Error(.Network)),
+        (.Resolving, .LocalRedirect) => unchanged(.Error(.LocalRedirect)),
+        (.Resolving, .LanAddress) => unchanged(.Error(.LanAddress)),
+        (.Resolving, .UserPause) => StepResult { state: .Paused(.User), effects: [.CancelTasks] },
+        (.Resolving, .GovBlock(r)) => StepResult { state: .Paused(r), effects: [.CancelTasks] },
+        (.Resolving, .StreamRefused(e)) => unchanged(.Error(e)),
+        (.Resolving, .ShareRefused(e)) => unchanged(.Error(e)),
+
+        (.Queued, .SlotFree { gov_allows: true }) => StepResult { state: .Downloading, effects: [.StartSegments] },
+        (.Queued, .UserPause) => unchanged(.Paused(.User)),
+        (.Queued, .GovBlock(r)) => unchanged(.Paused(r)),
+
+        (.Downloading, .UserPause) => StepResult { state: .Paused(.User), effects: [.CancelTasks, .FlushSidecar] },
+        (.Downloading, .GovBlock(r)) => StepResult { state: .Paused(r), effects: [.CancelTasks, .FlushSidecar] },
+        (.Downloading, .Transient { attempts }) => {
+            if attempts < MAX_ATTEMPTS {
+                StepResult { state: .Downloading, effects: [.Backoff, .RetrySegment] }
+            } else {
+                StepResult { state: .Error(.Network), effects: [.KeepPart] }
+            }
+        },
+        (.Downloading, .Stalled { attempts }) => {
+            if attempts < MAX_STALL_ATTEMPTS {
+                StepResult { state: .Downloading, effects: [.Backoff, .RetrySegment] }
+            } else {
+                StepResult { state: .Error(.Stalled), effects: [.KeepPart] }
+            }
+        },
+        (.Downloading, .Got200OnResume) => StepResult { state: .Downloading, effects: [.Notify(.ServerSentWholeFile)] },
+        (.Downloading, .ValidatorChanged) => StepResult { state: .Error(.FileChanged), effects: [.KeepPart] },
+        (.Downloading, .ChangedAtEnd) => StepResult { state: .Error(.ChangedWhileDownloading), effects: [.KeepPart] },
+        (.Downloading, .Got416 { held_equals_total: true }) => unchanged(.Verifying),
+        (.Downloading, .Got416 { held_equals_total: false }) => StepResult { state: .Error(.FileChanged), effects: [.KeepPart] },
+        (.Downloading, .Auth) => StepResult { state: .NeedsLink, effects: [.KeepPart] },
+        (.Downloading, .Enospc) => StepResult { state: .Paused(.Storage), effects: [.FlushSidecar] },
+        (.Downloading, .Eacces) => unchanged(.Error(.Permission)),
+        (.Downloading, .StorageGone) => StepResult { state: .Error(.StorageUnavailable), effects: [.KeepPart] },
+        (.Downloading, .FileTooLarge) => unchanged(.Error(.FileTooLarge)),
+        (.Downloading, .LocalRedirect) => unchanged(.Error(.LocalRedirect)),
+        (.Downloading, .LanAddress) => unchanged(.Error(.LanAddress)),
+        (.Downloading, .NotAFile) => unchanged(.Error(.NotAFile)),
+        (.Downloading, .AllBytes) => unchanged(.Verifying),
+        (.Downloading, .HttpFatal) => StepResult { state: .Error(.HttpStatus), effects: [.KeepPart] },
+        (.Downloading, .StreamRefused(e)) => StepResult { state: .Error(e), effects: [.KeepPart] },
+        (.Downloading, .ShareRefused(e)) => StepResult { state: .Error(e), effects: [.KeepPart] },
+
+        (.Paused(r), .UserPause) if r != .User => unchanged(.Paused(.User)),
+        (.Paused(.User), .GovClear(_)) => unchanged(.Paused(.User)),
+        (.Paused(r), .GovClear(r2)) if r == r2 => unchanged(.Queued),
+        (.Paused(_), .UserResume) => unchanged(.Queued),
+        (.Paused(_), .UserResumeBlocked(r)) => unchanged(.Paused(r)),
+        (.Paused(_), .NewLink { matches: true }) => StepResult { state: state, effects: [.RebindUrl] },
+        (.Paused(_), .UserStartOver) => StepResult { state: .Resolving, effects: [.Probe] },
+        (.Paused(_), .UserStartOverBlocked(r)) => unchanged(.Paused(r)),
+        (.Paused(.User), .VerifiedLink) => StepResult { state: .Paused(.User), effects: [.RebindUrl] },
+
+        (.Verifying, .HashOk) => StepResult { state: .Finished, effects: [.RenamePart, .MediaScan, .NotifyFinished] },
+        (.Verifying, .HashBad) => StepResult { state: .Error(.ChecksumMismatch), effects: [.KeepFile] },
+        (.Verifying, .MuxFailed) => StepResult { state: .Error(.MuxFailed), effects: [.KeepPart] },
+
+        (.Error(.HttpStatus), .LinkDied) => StepResult { state: .NeedsLink, effects: [.KeepPart] },
+        (.Error(.MuxFailed), .RetryMux) => unchanged(.Verifying),
+        (.Error(_), .VerifiedLink) => StepResult { state: .Paused(.User), effects: [.RebindUrl] },
+        (.Error(_), .UserRetry) => StepResult { state: .Resolving, effects: [.Probe] },
+        (.Error(_), .UserRetryBlocked(r)) => unchanged(.Paused(r)),
+
+        (.NeedsLink, .VerifiedLink) => StepResult { state: .Paused(.User), effects: [.RebindUrl] },
+        (.NeedsLink, .NewLink { matches: true }) => StepResult { state: .Queued, effects: [.RebindUrl] },
+        (.NeedsLink, .NewLink { matches: false }) => unchanged(.Error(.FileChanged)),
+        (.NeedsLink, .UserStartOver) => StepResult { state: .Resolving, effects: [.Probe] },
+        (.NeedsLink, .UserStartOverBlocked(r)) => unchanged(.Paused(r)),
+
+        (.Finished, .UserRedownload) => StepResult { state: .Resolving, effects: [.Probe] },
+        (.Finished, .UserRedownloadBlocked(r)) => unchanged(.Paused(r)),
+
+        (s, _) => unchanged(s),
+    }
+}
+
+test "http_dl_machine add, probe, download, verify, finish lifecycle" {
+    let r1 = step(.Empty, .Add { url_ok: true })
+    assert r1.state == .Resolving
+    assert r1.effects.len() == 2
+
+    let r2 = step(.Resolving, .ProbeOk { slot_free: true, gov_allows: true, space_ok: true })
+    assert r2.state == .Downloading
+    assert r2.effects.len() == 2
+
+    let r3 = step(.Downloading, .AllBytes)
+    assert r3.state == .Verifying
+
+    let r4 = step(.Verifying, .HashOk)
+    assert r4.state == .Finished
+    assert r4.effects.len() == 3
+}
+
+test "http_dl_machine pause precedence and retries" {
+    assert step(.Paused(.User), .GovClear(.Network)).state == .Paused(.User)
+    assert step(.Paused(.Network), .GovClear(.Network)).state == .Queued
+    assert step(.Paused(.Network), .UserPause).state == .Paused(.User)
+    assert step(.Downloading, .Transient { attempts: 2 }).state == .Downloading
+    assert step(.Downloading, .Transient { attempts: MAX_ATTEMPTS }).state == .Error(.Network)
+    assert step(.Downloading, .Stalled { attempts: MAX_STALL_ATTEMPTS }).state == .Error(.Stalled)
+    assert step(.Resolving, .ProbeOk { slot_free: true, gov_allows: true, space_ok: false }).state == .Paused(.Storage)
+    assert step(.Downloading, .Remove { delete_files: true }).state == .Gone
+    assert step(.Downloading, .SecretsLost).state == .NeedsLink
+    assert step(.Finished, .SecretsLost).state == .Finished
+}

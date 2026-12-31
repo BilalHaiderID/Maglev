@@ -1,0 +1,143 @@
+namespace maglev_blood.readiness
+
+// Port of native/maglev-core/src/readiness.rs:
+// Msb0 piece bitfield math, contiguous streaming readiness, and per-file torrent byte totals.
+
+@derive(Copy, Eq, Show)
+pub struct FileReadiness {
+    stream_ready_bytes: u64,
+    tail_ready: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub struct FileBytes {
+    len: u64,
+    padding: bool,
+    included: bool,
+    have: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct TorrentBytes {
+    total: u64,
+    progress: u64,
+    held: u64,
+}
+
+fn saturating_add(a: u64, b: u64) -> u64 {
+    if a > std.u64.MAX - b {
+        return std.u64.MAX
+    }
+    return a + b
+}
+
+fn saturating_mul(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 {
+        return 0
+    }
+    if a > std.u64.MAX / b {
+        return std.u64.MAX
+    }
+    return a * b
+}
+
+/// True when `piece` is set in a raw Msb0 bitfield (piece 0 = MSB of byte 0).
+pub fn have_piece(raw: [u8], piece: u64) -> bool {
+    let byte_idx = piece / 8
+    if byte_idx >= raw.len() {
+        return false
+    }
+    let shift = piece % 8
+    let high: u8 = 128
+    let mask = high >> shift.to_u8()
+    return (raw[byte_idx] & mask) != 0
+}
+
+/// Compute contiguous prefix bytes ready from offset and whether the tail piece is verified.
+pub fn file_readiness(
+    offset: u64,
+    len: u64,
+    piece_length: u64,
+    have: u64 -> bool,
+) -> FileReadiness {
+    if len == 0 {
+        return FileReadiness { stream_ready_bytes: 0, tail_ready: true }
+    }
+    if piece_length == 0 {
+        return FileReadiness { stream_ready_bytes: 0, tail_ready: false }
+    }
+    let end = saturating_add(offset, len)
+    let first = offset / piece_length
+    let last = (end - 1) / piece_length
+    let ready_end = loop (p: u64 = first, acc: u64 = offset) {
+        if p > last || !have(p) {
+            break acc
+        }
+        let next_end = std.num.min(saturating_mul(p + 1, piece_length), end)
+        continue(p + 1, next_end)
+    }
+    return FileReadiness {
+        stream_ready_bytes: ready_end - offset,
+        tail_ready: have(last),
+    }
+}
+
+/// Exact torrent byte totals summed per file (avoiding piece-rounding inflation on small files).
+pub fn torrent_bytes(files: [FileBytes]) -> TorrentBytes {
+    let total: u64 = 0
+    let progress: u64 = 0
+    let held: u64 = 0
+    for f in files {
+        if f.padding {
+            continue
+        }
+        let have = std.num.min(f.have, f.len)
+        held = held + have
+        if f.included {
+            total = total + f.len
+            progress = progress + have
+        }
+    }
+    return TorrentBytes { total, progress, held }
+}
+
+test "readiness bitfield is Msb0" {
+    let raw: [u8; 2] = [129, 64]
+    assert have_piece(raw, 0) == true
+    assert have_piece(raw, 1) == false
+    assert have_piece(raw, 7) == true
+    assert have_piece(raw, 8) == false
+    assert have_piece(raw, 9) == true
+    assert have_piece(raw, 16) == false
+}
+
+test "readiness contiguous prefix and tail piece" {
+    // 0b1110_0000 => pieces 0, 1, 2
+    let raw1: [u8; 1] = [224]
+    let r1 = file_readiness(50, 400, 100, { p => have_piece(raw1, p) })
+    assert r1 == FileReadiness { stream_ready_bytes: 250, tail_ready: false }
+
+    // 0b1010_1000 => pieces 0, 2, 4
+    let raw2: [u8; 1] = [168]
+    let r2 = file_readiness(50, 400, 100, { p => have_piece(raw2, p) })
+    assert r2 == FileReadiness { stream_ready_bytes: 50, tail_ready: true }
+
+    // 0b1111_0000 => pieces 0..=3
+    let raw3: [u8; 1] = [240]
+    let r3 = file_readiness(0, 400, 100, { p => have_piece(raw3, p) })
+    assert r3 == FileReadiness { stream_ready_bytes: 400, tail_ready: true }
+
+    // Degenerate zero-length and zero-piece inputs
+    assert file_readiness(300, 0, 100, { _ => false }) == FileReadiness { stream_ready_bytes: 0, tail_ready: true }
+    assert file_readiness(0, 10, 0, { _ => true }) == FileReadiness { stream_ready_bytes: 0, tail_ready: false }
+}
+
+test "torrent_bytes sums per file without padding" {
+    let files = [
+        FileBytes { len: 1600, padding: false, included: true, have: 131072 },
+        FileBytes { len: 120000000, padding: false, included: false, have: 120000000 },
+        FileBytes { len: 500, padding: true, included: true, have: 500 },
+    ]
+    let b = torrent_bytes(files)
+    assert b == TorrentBytes { total: 1600, progress: 1600, held: 120001600 }
+}

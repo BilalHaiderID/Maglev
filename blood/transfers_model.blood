@@ -1,0 +1,197 @@
+namespace maglev_blood.transfers_model
+
+// Port of core filtering, counting, and progress logic from components/transfers/model.ts.
+
+@derive(Copy, Eq, Show)
+pub enum TransferFilter {
+    All,
+    Downloading,
+    Seeding,
+    Paused,
+    Done,
+    Errors,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TorrentState {
+    Initializing,
+    Queued,
+    Downloading,
+    Seeding,
+    Paused,
+    Checking,
+    Error,
+    Completed,
+    Moving,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DownloadState {
+    Resolving,
+    Queued,
+    Downloading,
+    Paused,
+    Verifying,
+    Finished,
+    NeedsLink,
+    Error,
+}
+
+pub struct TorrentRow {
+    id: str,
+    name: str,
+    state: TorrentState,
+    paused_by: Option<str>,
+    health: Option<str>,
+    missing_files: u64,
+    finished: bool,
+    copy_pending: bool,
+    copy_failed: bool,
+    downloaded_bytes: u64,
+    included_bytes: u64,
+    total_size_bytes: u64,
+    progress_percent: f64,
+}
+
+pub struct DownloadRow {
+    id: str,
+    name: str,
+    state: DownloadState,
+    copy_pending: bool,
+    copy_failed: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub struct FilterCounts {
+    all: u64,
+    downloading: u64,
+    seeding: u64,
+    paused: u64,
+    done: u64,
+    errors: u64,
+}
+
+pub fn has_missing_files(t: TorrentRow) -> bool {
+    return t.health == .Some("files_missing")
+        || t.paused_by == .Some("files_missing")
+        || t.missing_files > 0
+}
+
+pub fn seed_stop_done(t: TorrentRow) -> bool {
+    return t.paused_by == .Some("seed_limit") && t.finished
+}
+
+pub fn torrent_matches_filter(t: TorrentRow, f: TransferFilter) -> bool {
+    if has_missing_files(t) && (t.state == .Seeding || t.state == .Completed || t.state == .Paused) {
+        return f == .All || f == .Paused
+    }
+    if t.copy_failed || t.copy_pending {
+        return f == .All
+            || (f == .Seeding && t.state == .Seeding)
+            || (t.copy_failed && f == .Errors)
+            || (!t.copy_failed && f == .Downloading)
+    }
+    match f {
+        .All => true,
+        .Downloading => t.state == .Downloading || t.state == .Queued || t.state == .Initializing || t.state == .Checking,
+        .Seeding => t.state == .Seeding,
+        .Paused => t.state == .Paused && !seed_stop_done(t) && t.paused_by != .Some("seed_metered"),
+        .Done => t.state == .Completed || t.state == .Seeding || (t.state == .Paused && (seed_stop_done(t) || t.paused_by == .Some("seed_metered"))),
+        .Errors => t.state == .Error,
+    }
+}
+
+pub fn download_matches_filter(d: DownloadRow, f: TransferFilter) -> bool {
+    match f {
+        .All => true,
+        .Downloading => {
+            d.state == .Resolving
+                || d.state == .Queued
+                || d.state == .Downloading
+                || d.state == .Verifying
+                || (d.state == .Finished && d.copy_pending && !d.copy_failed)
+        },
+        .Seeding => false,
+        .Paused => d.state == .Paused,
+        .Done => d.state == .Finished && !d.copy_pending && !d.copy_failed,
+        .Errors => d.state == .Error || d.state == .NeedsLink || (d.state == .Finished && d.copy_failed),
+    }
+}
+
+pub fn count_by_filter(torrents: [TorrentRow], downloads: [DownloadRow]) -> FilterCounts {
+    let counts = FilterCounts {
+        all: torrents.len() + downloads.len(),
+        downloading: 0,
+        seeding: 0,
+        paused: 0,
+        done: 0,
+        errors: 0,
+    }
+    for t in torrents {
+        if torrent_matches_filter(t, .Downloading) {
+            counts.downloading = counts.downloading + 1
+        }
+        if torrent_matches_filter(t, .Seeding) {
+            counts.seeding = counts.seeding + 1
+        }
+        if torrent_matches_filter(t, .Paused) {
+            counts.paused = counts.paused + 1
+        }
+        if torrent_matches_filter(t, .Done) {
+            counts.done = counts.done + 1
+        }
+        if torrent_matches_filter(t, .Errors) {
+            counts.errors = counts.errors + 1
+        }
+    }
+    for d in downloads {
+        if download_matches_filter(d, .Downloading) {
+            counts.downloading = counts.downloading + 1
+        }
+        if download_matches_filter(d, .Paused) {
+            counts.paused = counts.paused + 1
+        }
+        if download_matches_filter(d, .Done) {
+            counts.done = counts.done + 1
+        }
+        if download_matches_filter(d, .Errors) {
+            counts.errors = counts.errors + 1
+        }
+    }
+    return counts
+}
+
+pub fn torrent_progress_percent(t: TorrentRow) -> f64 {
+    let target = if t.included_bytes > 0 { t.included_bytes } else { t.total_size_bytes }
+    if target > 0 {
+        let pct = (t.downloaded_bytes.to_f64() / target.to_f64()) * 100.0
+        return std.num.clamp(pct, 0.0, 100.0)
+    }
+    return std.num.clamp(t.progress_percent, 0.0, 100.0)
+}
+
+test "transfers_model filters and counts" {
+    let base = TorrentRow {
+        id: "t1",
+        name: "Ubuntu",
+        state: .Downloading,
+        paused_by: .None,
+        health: .None,
+        missing_files: 0,
+        finished: false,
+        copy_pending: false,
+        copy_failed: false,
+        downloaded_bytes: 500,
+        included_bytes: 1000,
+        total_size_bytes: 2000,
+        progress_percent: 25.0,
+    }
+    let seeding = TorrentRow { id: "t2", state: .Seeding, finished: true, ..base.clone() }
+    let missing = TorrentRow { id: "t3", state: .Completed, missing_files: 1, ..base.clone() }
+    let d_done = DownloadRow { id: "d1", name: "Song.mp3", state: .Finished, copy_pending: false, copy_failed: false }
+    let d_err = DownloadRow { id: "d2", name: "Doc.pdf", state: .NeedsLink, copy_pending: false, copy_failed: false }
+
+    let c = count_by_filter([base.clone(), seeding, missing], [d_done, d_err])
+    assert c == FilterCounts { all: 5, downloading: 1, seeding: 1, paused: 1, done: 2, errors: 1 }
+    assert torrent_progress_percent(base) == 50.0
+}

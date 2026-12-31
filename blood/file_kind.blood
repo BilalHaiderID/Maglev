@@ -1,0 +1,126 @@
+namespace maglev_blood.file_kind
+
+// Port of utils/fileKind.ts and utils/addableLink.ts:
+// coarse file kind icons, APK detection, and addable link checks.
+
+@derive(Copy, Eq, Show)
+pub enum FileKind {
+    Video,
+    Audio,
+    Image,
+    Archive,
+    Doc,
+    App,
+    Disc,
+    Other,
+}
+
+priv fn extension_lower(path: str) -> Option<str> {
+    let dot: Option<u64> = loop (i: u64 = path.len()) {
+        if i == 0 {
+            break .None
+        }
+        let pos = i - 1
+        let ch = path.byte(pos)
+        if ch == '.' {
+            break .Some(pos)
+        }
+        if ch == '/' || ch == '\\' {
+            break .None
+        }
+        continue(pos)
+    }
+    let .Some(d) = dot else {
+        return .None
+    }
+    if d + 1 >= path.len() {
+        return .None
+    }
+    return .Some(std.text.ascii_lower_str(path[d + 1..path.len()].clone()))
+}
+
+pub fn file_kind(path: str) -> FileKind {
+    let .Some(ext) = extension_lower(path) else {
+        return .Other
+    }
+    match ext {
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "m4v" | "wmv" | "flv" | "ts" | "mpg" | "mpeg" => .Video,
+        "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" | "aac" | "wma" => .Audio,
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "svg" => .Image,
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "tgz" => .Archive,
+        "pdf" | "txt" | "nfo" | "md" | "doc" | "docx" | "epub" | "mobi" | "azw3" | "cbz" | "cbr" | "srt" | "sub" => .Doc,
+        "apk" | "xapk" | "aab" => .App,
+        "iso" | "img" | "bin" | "cue" => .Disc,
+        _ => .Other,
+    }
+}
+
+pub fn is_apk(path: str) -> bool {
+    return std.text.ascii_lower_str(path).ends_with(".apk")
+}
+
+pub fn open_label(path: str, can_install_apks: bool) -> str {
+    if is_apk(path) && can_install_apks {
+        return "Install"
+    }
+    return "Open"
+}
+
+pub fn file_glyph(path: str) -> str {
+    match file_kind(path) {
+        .Video => "file-video",
+        .Audio => "file-audio",
+        .Image => "file-image",
+        .Archive => "file-archive",
+        .Doc => "file-doc",
+        .App => "file-app",
+        .Disc => "file-disc",
+        .Other => "file",
+    }
+}
+
+/// True for a magnet URI or single http(s) link with a non-empty host.
+pub fn is_addable_link(text: str) -> bool {
+    let t = text.trim()
+    let low = std.text.ascii_lower_str(t)
+    if low.starts_with("magnet:?xt=") {
+        return true
+    }
+    let after = if low.starts_with("https://") {
+        t[8..t.len()]
+    } else if low.starts_with("http://") {
+        t[7..t.len()]
+    } else {
+        return false
+    }
+    if after.is_empty() || after.contains(" ") || after.contains("\n") || after.contains("\t") {
+        return false
+    }
+    let first = after.byte(0)
+    return first != '/' && first != '?' && first != '#'
+}
+
+test "file_kind, is_apk, open_label, and glyph" {
+    assert file_kind("show/ep01.MKV") == .Video
+    assert file_kind("song.opus") == .Audio
+    assert file_kind("photo.heic") == .Image
+    assert file_kind("backup.tar.gz") == .Archive
+    assert file_kind("novel.epub") == .Doc
+    assert file_kind("maglev.apk") == .App
+    assert file_kind("linux.iso") == .Disc
+    assert file_kind("README") == .Other
+    assert is_apk("Maglev.APK") == true
+    assert is_apk("Maglev.xapk") == false
+    assert open_label("Maglev.apk", true) == "Install"
+    assert open_label("Maglev.apk", false) == "Open"
+    assert file_glyph("film.mp4") == "file-video"
+}
+
+test "is_addable_link accepts magnets and http urls only" {
+    assert is_addable_link("magnet:?xt=urn:btih:abc") == true
+    assert is_addable_link("https://example.com/file.zip") == true
+    assert is_addable_link("http://example.com") == true
+    assert is_addable_link("https://example.com two words") == false
+    assert is_addable_link("not a link") == false
+    assert is_addable_link("https:///missing-host") == false
+}

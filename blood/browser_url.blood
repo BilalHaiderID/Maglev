@@ -1,0 +1,172 @@
+namespace maglev_blood.browser_url
+
+// Port of utils/browserUrl.ts:
+// search engine templates, validation, URL resolution, and address-bar classification.
+
+pub const MAX_ENGINE_NAME: u64 = 40
+pub const MAX_TEMPLATE: u64 = 2000
+
+@derive(Copy, Eq, Show)
+pub enum SearchEngine {
+    DuckDuckGo,
+    Google,
+    Bing,
+    Brave,
+}
+
+pub enum BrowserTarget {
+    Empty,
+    Url(str),
+    Magnet(str),
+}
+
+pub fn search_template(engine: SearchEngine) -> str {
+    match engine {
+        .DuckDuckGo => "https://html.duckduckgo.com/html/?q=%s",
+        .Google => "https://www.google.com/search?q=%s",
+        .Bing => "https://www.bing.com/search?q=%s",
+        .Brave => "https://search.brave.com/search?q=%s",
+    }
+}
+
+pub fn validate_engine_name(text: str) -> Result<str, str> {
+    let n = text.trim()
+    if n.is_empty() {
+        return .Err("Give the search engine a name.")
+    }
+    if n.len() > MAX_ENGINE_NAME {
+        return .Err("Use 40 letters or fewer.")
+    }
+    return .Ok(n.clone())
+}
+
+pub fn validate_search_template(text: str) -> Result<str, str> {
+    let t = text.trim()
+    if t.is_empty() {
+        return .Err("Enter the search address.")
+    }
+    if t.len() > MAX_TEMPLATE {
+        return .Err("That address is too long.")
+    }
+    if !t.contains("%s") {
+        return .Err("Add %s where the search words go, like https://example.com/search?q=%s")
+    }
+    let low = std.text.ascii_lower_str(t)
+    if !low.starts_with("https://") {
+        return .Err("The address must start with https://")
+    }
+    if t.contains(" ") || t.contains("\t") || t.contains("\n") {
+        return .Err("That is not a web address that works. Check it and try again.")
+    }
+    let after = t[8..t.len()]
+    let end = loop (i: u64 = 0) {
+        if i >= after.len() {
+            break i
+        }
+        let ch = after.byte(i)
+        if ch == '/' || ch == '?' || ch == '#' {
+            break i
+        }
+        continue(i + 1)
+    }
+    let host_part = after[0..end]
+    if host_part.is_empty() || host_part.contains("%s") {
+        return .Err("That is not a web address that works. Check it and try again.")
+    }
+    return .Ok(t.clone())
+}
+
+priv fn hex_digit(n: u8) -> u8 {
+    if n < 10 {
+        return '0' + n
+    }
+    return 'A' + (n - 10)
+}
+
+priv fn encode_query(raw: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let ch = raw.byte(i)
+        if (ch >= 'a' && ch <= 'z')
+            || (ch >= 'A' && ch <= 'Z')
+            || (ch >= '0' && ch <= '9')
+            || ch == '-'
+            || ch == '_'
+            || ch == '.'
+            || ch == '~'
+        {
+            b.push_byte(ch)
+        } else {
+            b.push_byte('%')
+            b.push_byte(hex_digit((ch >> 4) & 15))
+            b.push_byte(hex_digit(ch & 15))
+        }
+    }
+    return b.to_str() ?? ""
+}
+
+pub fn search_url_for(template: str, query: str) -> str {
+    return template.replace("%s", encode_query(query))
+}
+
+priv fn looks_like_host(t: str) -> bool {
+    if t.contains(" ") || t.contains("\t") || t.contains("\n") {
+        return false
+    }
+    let low = std.text.ascii_lower_str(t)
+    if low == "localhost" || low.starts_with("localhost:") || low.starts_with("localhost/") {
+        return true
+    }
+    let dot_pos = t.find(".") catch { NotFound => return false }
+    if dot_pos == 0 || dot_pos + 2 >= t.len() {
+        return false
+    }
+    return !t.contains("://")
+}
+
+/// Convert raw address-bar text into Empty, Magnet, or URL (falling back to search engine).
+pub fn to_browser_url(text: str, engine: SearchEngine, https_first: bool) -> BrowserTarget {
+    let t = text.trim()
+    if t.is_empty() {
+        return .Empty
+    }
+    let low = std.text.ascii_lower_str(t)
+    if low.starts_with("magnet:") {
+        return .Magnet(t.clone())
+    }
+    if (low.starts_with("https://") || low.starts_with("http://")) && !t.contains(" ") {
+        return .Url(t.clone())
+    }
+    if looks_like_host(t) {
+        let local = low == "localhost" || low.starts_with("localhost:") || low.starts_with("localhost/")
+        let scheme = if local || https_first { "http" } else { "https" }
+        return .Url("$scheme://$t")
+    }
+    return .Url(search_url_for(search_template(engine), t))
+}
+
+test "browser_url validation and resolution" {
+    assert validate_engine_name("  Kagi  ").is_ok()
+    assert validate_engine_name("   ").is_err()
+    assert validate_search_template("https://example.com/search?q=%s").is_ok()
+    assert validate_search_template("http://example.com/search?q=%s").is_err()
+    assert validate_search_template("https://%s.example.com/q").is_err()
+    assert search_url_for(search_template(.DuckDuckGo), "rust lang") == "https://html.duckduckgo.com/html/?q=rust%20lang"
+}
+
+test "browser_url to_browser_url modes" {
+    assert to_browser_url("   ", .DuckDuckGo, false) is .Empty
+    assert to_browser_url("magnet:?xt=urn:btih:abc", .DuckDuckGo, false) is .Magnet(_)
+    match to_browser_url("example.com", .DuckDuckGo, false) {
+        .Url(u) => assert u == "https://example.com",
+        _ => assert false,
+    }
+    match to_browser_url("example.com", .DuckDuckGo, true) {
+        .Url(u) => assert u == "http://example.com",
+        _ => assert false,
+    }
+    match to_browser_url("how to build apk", .Google, false) {
+        .Url(u) => assert u == "https://www.google.com/search?q=how%20to%20build%20apk",
+        _ => assert false,
+    }
+}

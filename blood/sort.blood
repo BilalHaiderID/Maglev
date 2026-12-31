@@ -1,0 +1,239 @@
+namespace maglev_blood.sort
+
+// Port of native/maglev-core/src/sort.rs:
+// file-type classifier for sorting downloads into folders by type.
+
+@derive(Copy, Eq, Show)
+pub enum Category {
+    Videos,
+    Music,
+    Documents,
+    Archives,
+    Apps,
+    Images,
+    Other,
+}
+
+pub struct PreviewFile {
+    name: str,
+    size: u64,
+}
+
+pub struct SortFolders {
+    videos: str = "Videos",
+    music: str = "Music",
+    documents: str = "Documents",
+    archives: str = "Archives",
+    apps: str = "Apps",
+    images: str = "Images",
+    other: str = "Other",
+}
+
+pub fn category_id(cat: Category) -> str {
+    match cat {
+        .Videos => "videos",
+        .Music => "music",
+        .Documents => "documents",
+        .Archives => "archives",
+        .Apps => "apps",
+        .Images => "images",
+        .Other => "other",
+    }
+}
+
+pub fn category_from_id(id: str) -> Option<Category> {
+    match std.text.ascii_lower_str(id.trim()) {
+        "videos" => .Some(.Videos),
+        "music" => .Some(.Music),
+        "documents" => .Some(.Documents),
+        "archives" => .Some(.Archives),
+        "apps" => .Some(.Apps),
+        "images" => .Some(.Images),
+        "other" => .Some(.Other),
+        _ => .None,
+    }
+}
+
+pub fn default_folder(cat: Category) -> str {
+    match cat {
+        .Videos => "Videos",
+        .Music => "Music",
+        .Documents => "Documents",
+        .Archives => "Archives",
+        .Apps => "Apps",
+        .Images => "Images",
+        .Other => "Other",
+    }
+}
+
+pub fn folder_for(folders: SortFolders, cat: Category) -> str {
+    match cat {
+        .Videos => folders.videos.clone(),
+        .Music => folders.music.clone(),
+        .Documents => folders.documents.clone(),
+        .Archives => folders.archives.clone(),
+        .Apps => folders.apps.clone(),
+        .Images => folders.images.clone(),
+        .Other => folders.other.clone(),
+    }
+}
+
+priv fn last_index_of_byte(s: str, a: u8, b: u8) -> Option<u64> {
+    return loop (i: u64 = s.len()) {
+        if i == 0 {
+            break .None
+        }
+        let pos = i - 1
+        let ch = s.byte(pos)
+        if ch == a || ch == b {
+            break .Some(pos)
+        }
+        continue(pos)
+    }
+}
+
+priv fn extension_of(name: str) -> Option<str> {
+    let base_start = match last_index_of_byte(name, '/', '\\') {
+        .Some(pos) => pos + 1,
+        .None => 0,
+    }
+    let base = name[base_start..name.len()].trim()
+    let .Some(dot) = last_index_of_byte(base, '.', '.') else {
+        return .None
+    }
+    // Leading dot (".nomedia") or trailing dot ("file.") carries no extension.
+    if dot == 0 || dot + 1 >= base.len() {
+        return .None
+    }
+    return .Some(std.text.ascii_lower_str(base[dot + 1..base.len()].clone()))
+}
+
+/// Classify by file extension only; returns None when absent or unlisted.
+pub fn category_from_extension(name: str) -> Option<Category> {
+    let .Some(ext) = extension_of(name) else {
+        return .None
+    }
+    match ext {
+        // Videos + standalone subtitles
+        "mp4" | "mkv" | "avi" | "mov" | "webm" | "m4v" | "wmv" | "flv" | "ts" | "m2ts"
+        | "mts" | "mpg" | "mpeg" | "3gp" | "ogv" | "vob" | "divx" | "srt" | "ass" | "ssa"
+        | "vtt" | "sub" | "idx" | "sup" => .Some(.Videos),
+        // Music
+        "mp3" | "flac" | "ogg" | "oga" | "opus" | "wav" | "m4a" | "aac" | "wma" | "alac"
+        | "aiff" | "ape" | "mka" => .Some(.Music),
+        // Images
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "heic" | "heif" | "avif" | "svg"
+        | "tif" | "tiff" => .Some(.Images),
+        // Documents
+        "pdf" | "txt" | "md" | "rtf" | "doc" | "docx" | "odt" | "xls" | "xlsx" | "ods"
+        | "csv" | "ppt" | "pptx" | "odp" | "epub" | "mobi" | "azw3" | "djvu" | "cbz" | "cbr"
+        | "nfo" | "html" | "htm" => .Some(.Documents),
+        // Archives
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "zst" | "tgz" | "iso" | "img"
+        | "dmg" => .Some(.Archives),
+        // Apps
+        "apk" | "xapk" | "apks" | "apkm" | "aab" => .Some(.Apps),
+        _ => .None,
+    }
+}
+
+/// Classify by HTTP Content-Type header; generic binary types return None.
+pub fn category_from_content_type(content_type: str) -> Option<Category> {
+    let semi = content_type.find(";") catch { NotFound => content_type.len() }
+    let mime = std.text.ascii_lower_str(content_type[0..semi].trim())
+    if mime.is_empty() || mime == "application/octet-stream" || mime.starts_with("binary/") {
+        return .None
+    }
+    if mime.starts_with("video/") {
+        return .Some(.Videos)
+    }
+    if mime.starts_with("audio/") {
+        return .Some(.Music)
+    }
+    if mime.starts_with("image/") {
+        return .Some(.Images)
+    }
+    if mime == "application/pdf"
+        || mime.starts_with("text/")
+        || mime == "application/epub+zip"
+        || mime == "application/rtf"
+        || mime == "application/msword"
+        || mime == "application/vnd.ms-excel"
+        || mime == "application/vnd.ms-powerpoint"
+        || mime.starts_with("application/vnd.openxmlformats-officedocument.")
+        || mime.starts_with("application/vnd.oasis.opendocument.")
+    {
+        return .Some(.Documents)
+    }
+    match mime {
+        "application/zip"
+        | "application/x-rar-compressed"
+        | "application/vnd.rar"
+        | "application/x-7z-compressed"
+        | "application/gzip"
+        | "application/x-gzip"
+        | "application/x-tar" => .Some(.Archives),
+        "application/vnd.android.package-archive" => .Some(.Apps),
+        _ => .None,
+    }
+}
+
+/// Single-file category: extension first, then useful Content-Type, then Other.
+pub fn category(name: str, content_type: Option<str>) -> Category {
+    if category_from_extension(name) is .Some(cat) {
+        return cat
+    }
+    if content_type is .Some(ct) {
+        if category_from_content_type(ct) is .Some(cat) {
+            return cat
+        }
+    }
+    return .Other
+}
+
+/// Torrent category: largest chosen file wins (ties keep the earlier file).
+pub fn torrent_category(files: [PreviewFile]) -> Option<Category> {
+    if files.is_empty() {
+        return .None
+    }
+    let best_idx = loop (i: u64 = 1, best: u64 = 0) {
+        if i >= files.len() {
+            break best
+        }
+        let next_best = if files[i].size > files[best].size { i } else { best }
+        continue(i + 1, next_best)
+    }
+    return .Some(category(files[best_idx].name, .None))
+}
+
+test "sort category by extension and edge cases" {
+    assert category_from_extension("movie.MKV") == .Some(.Videos)
+    assert category_from_extension("subs/ep1.srt") == .Some(.Videos)
+    assert category_from_extension("track.flac") == .Some(.Music)
+    assert category_from_extension("photo.webp") == .Some(.Images)
+    assert category_from_extension("book.epub") == .Some(.Documents)
+    assert category_from_extension("ubuntu.iso") == .Some(.Archives)
+    assert category_from_extension("maglev.apk") == .Some(.Apps)
+    assert category_from_extension(".nomedia") == .None
+    assert category_from_extension("file.") == .None
+    assert category_from_extension("data.bin") == .None
+}
+
+test "sort category by content type" {
+    assert category_from_content_type("video/mp4; codecs=avc1") == .Some(.Videos)
+    assert category_from_content_type("audio/mpeg") == .Some(.Music)
+    assert category_from_content_type("application/pdf") == .Some(.Documents)
+    assert category_from_content_type("application/vnd.android.package-archive") == .Some(.Apps)
+    assert category_from_content_type("application/octet-stream") == .None
+    assert category_from_content_type("binary/data") == .None
+}
+
+test "sort torrent category picks largest with first tie-break" {
+    let files = [
+        PreviewFile { name: "cover.jpg", size: 500 },
+        PreviewFile { name: "film.mp4", size: 1000 },
+        PreviewFile { name: "song.mp3", size: 1000 },
+    ]
+    assert torrent_category(files) == .Some(.Videos)
+    assert torrent_category([]) == .None
+}

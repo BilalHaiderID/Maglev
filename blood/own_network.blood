@@ -1,0 +1,231 @@
+namespace maglev_blood.own_network
+
+// Port of utils/ownNetwork.ts:
+// host extraction, IPv4/IPv6 parsing, and LAN/loopback/local-network SSRF classification.
+
+priv fn strip_brackets(s: str) -> str {
+    let start = if s.starts_with("[") { 1 } else { 0 }
+    let end = if s.ends_with("]") && s.len() > start { s.len() - 1 } else { s.len() }
+    return s[start..end].clone()
+}
+
+priv fn strip_trailing_dots(s: str) -> str {
+    let end = loop (i: u64 = s.len()) {
+        if i > 0 && s.byte(i - 1) == '.' {
+            continue(i - 1)
+        }
+        break i
+    }
+    return s[0..end].clone()
+}
+
+/// Extract lowercased host (without brackets or port) from a URL.
+pub fn host_of(url: str) -> str {
+    let scheme_end = url.find("://") catch { NotFound => return "" }
+    let rest = url[scheme_end + 3..url.len()]
+    let auth_end = loop (i: u64 = 0) {
+        if i >= rest.len() {
+            break i
+        }
+        let ch = rest.byte(i)
+        if ch == '/' || ch == '?' || ch == '#' {
+            break i
+        }
+        continue(i + 1)
+    }
+    let authority = rest[0..auth_end]
+    let at_pos = loop (i: u64 = authority.len()) {
+        if i == 0 {
+            break 0
+        }
+        if authority.byte(i - 1) == '@' {
+            break i
+        }
+        continue(i - 1)
+    }
+    let host_port = authority[at_pos..authority.len()]
+    if host_port.starts_with("[") {
+        let close = host_port.find("]") catch { NotFound => return "" }
+        return std.text.ascii_lower_str(host_port[1..close].clone())
+    }
+    let colon = host_port.find(":") catch { NotFound => host_port.len() }
+    return std.text.ascii_lower_str(host_port[0..colon].clone())
+}
+
+priv fn parse_u64_radix(s: str, radix: u64) -> Option<u64> {
+    if s.is_empty() {
+        return .None
+    }
+    return loop (i: u64 = 0, acc: u64 = 0) {
+        if i >= s.len() {
+            break .Some(acc)
+        }
+        let ch = s.byte(i)
+        let digit: Option<u64> = if ch >= '0' && ch <= '9' {
+            .Some((ch - '0').to_u64())
+        } else if ch >= 'a' && ch <= 'f' {
+            .Some(10 + (ch - 'a').to_u64())
+        } else if ch >= 'A' && ch <= 'F' {
+            .Some(10 + (ch - 'A').to_u64())
+        } else {
+            .None
+        }
+        let .Some(d) = digit else {
+            break .None
+        }
+        if d >= radix {
+            break .None
+        }
+        if acc > (std.u64.MAX - d) / radix {
+            break .None
+        }
+        continue(i + 1, acc * radix + d)
+    }
+}
+
+priv fn parse_ipv4_part(p: str) -> Option<u64> {
+    if p.is_empty() {
+        return .None
+    }
+    let low = std.text.ascii_lower_str(p)
+    if low.starts_with("0x") {
+        if low.len() == 2 {
+            return .Some(0)
+        }
+        return parse_u64_radix(low[2..low.len()].clone(), 16)
+    }
+    if low.len() > 1 && low.byte(0) == '0' {
+        return parse_u64_radix(low, 8)
+    }
+    return parse_u64_radix(low, 10)
+}
+
+/// Parse standard, hex, octal, or short-form IPv4 into 4 octets.
+pub fn ipv4_bytes(h: str) -> Option<[u8; 4]> {
+    let parts = h.split(".")
+    if parts.is_empty() || parts.len() > 4 {
+        return .None
+    }
+    let nums = Vec.new<u64>()
+    for p in parts {
+        let .Some(n) = parse_ipv4_part(p) else {
+            return .None
+        }
+        nums.push(n)
+    }
+    let last_idx = nums.len() - 1
+    let last = nums[last_idx]
+    for i in 0..last_idx {
+        if nums[i] > 255 {
+            return .None
+        }
+    }
+    let rem_parts = 4 - last_idx
+    let max_last: u64 = if rem_parts == 1 {
+        256
+    } else if rem_parts == 2 {
+        65536
+    } else if rem_parts == 3 {
+        16777216
+    } else {
+        4294967296
+    }
+    if last >= max_last {
+        return .None
+    }
+    let val: u64 = loop (i: u64 = 0, acc: u64 = last) {
+        if i >= last_idx {
+            break acc
+        }
+        let shift: u64 = (3 - i) * 8
+        continue(i + 1, acc + (nums[i] << shift))
+    }
+    return .Some([
+        ((val >> 24) & 255).to_u8(),
+        ((val >> 16) & 255).to_u8(),
+        ((val >> 8) & 255).to_u8(),
+        (val & 255).to_u8(),
+    ])
+}
+
+pub fn is_local_ipv4(o: [u8; 4]) -> bool {
+    let a = o[0].to_u64()
+    let b = o[1].to_u64()
+    return a == 10
+        || a == 127
+        || a == 0
+        || a >= 224
+        || (a == 100 && b >= 64 && b <= 127)
+        || (a == 169 && b == 254)
+        || (a == 172 && b >= 16 && b <= 31)
+        || (a == 192 && b == 168)
+}
+
+pub fn is_private_ipv4(o: [u8; 4]) -> bool {
+    let a = o[0].to_u64()
+    let b = o[1].to_u64()
+    return a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)
+}
+
+priv fn local_name(h: str) -> bool {
+    return h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".lan")
+        || h.ends_with(".home.arpa")
+        || h.ends_with(".localdomain")
+}
+
+/// True when a host points at this phone, a loopback/link-local address, or a private LAN host.
+pub fn is_own_network_host(host: str) -> bool {
+    let h = strip_trailing_dots(std.text.ascii_lower_str(strip_brackets(host.trim())))
+    if h.is_empty() {
+        return false
+    }
+    if local_name(h) {
+        return true
+    }
+    if h.contains(":") {
+        if h == "::1" || h == "::" {
+            return true
+        }
+        let low = std.text.ascii_lower_str(h)
+        if low.starts_with("fe80:") || low.starts_with("fc") || low.starts_with("fd") || low.starts_with("ff") {
+            return true
+        }
+        if low.starts_with("::ffff:") {
+            let tail = low[7..low.len()].clone()
+            if ipv4_bytes(tail) is .Some(o) {
+                return is_local_ipv4(o)
+            }
+        }
+        return false
+    }
+    if ipv4_bytes(h) is .Some(o) {
+        return is_local_ipv4(o)
+    }
+    return !h.contains(".")
+}
+
+test "own_network host_of and ipv4" {
+    assert host_of("https://Example.COM:8443/path?x=1") == "example.com"
+    assert host_of("http://[::1]:8080/test") == "::1"
+    assert ipv4_bytes("127.0.0.1") == .Some([127, 0, 0, 1])
+    assert ipv4_bytes("0x7f000001") == .Some([127, 0, 0, 1])
+    assert ipv4_bytes("999.0.0.1") == .None
+}
+
+test "own_network detects local and private hosts" {
+    assert is_own_network_host("localhost") == true
+    assert is_own_network_host("nas.local.") == true
+    assert is_own_network_host("127.0.0.1") == true
+    assert is_own_network_host("192.168.1.10") == true
+    assert is_own_network_host("10.0.0.5") == true
+    assert is_own_network_host("172.16.0.1") == true
+    assert is_own_network_host("100.64.0.1") == true
+    assert is_own_network_host("::1") == true
+    assert is_own_network_host("::ffff:127.0.0.1") == true
+    assert is_own_network_host("intranet") == true
+    assert is_own_network_host("example.com") == false
+    assert is_own_network_host("8.8.8.8") == false
+}

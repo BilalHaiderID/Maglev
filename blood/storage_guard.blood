@@ -1,0 +1,84 @@
+namespace maglev_blood.storage_guard
+
+// Port of native/maglev-core/src/storage_guard.rs:
+// low-storage reserve math with hysteresis to prevent download pause/resume flapping.
+
+pub const MIB: u64 = 1024 * 1024
+pub const GIB: u64 = 1024 * MIB
+
+/// Smallest reserve, whatever the volume size (500 MiB).
+pub const RESERVE_FLOOR_BYTES: u64 = 500 * MIB
+/// Share divisor (1 / 50 = 2% of volume size).
+pub const RESERVE_DIVISOR: u64 = 50
+/// Largest reserve (1 GiB).
+pub const RESERVE_CAP_BYTES: u64 = GIB
+/// Hysteresis margin above the reserve before paused transfers resume (200 MiB).
+pub const HYSTERESIS_BYTES: u64 = 200 * MIB
+
+fn saturating_add(a: u64, b: u64) -> u64 {
+    if a > std.u64.MAX - b {
+        return std.u64.MAX
+    }
+    return a + b
+}
+
+/// min(1 GiB, max(500 MiB, 2% of volume)). Unknown volume size (0) returns the floor.
+pub fn reserve_bytes(total: u64) -> u64 {
+    let pct = total / RESERVE_DIVISOR
+    let floored = std.num.max(RESERVE_FLOOR_BYTES, pct)
+    return std.num.min(floored, RESERVE_CAP_BYTES)
+}
+
+/// True when free space is strictly below the reserve.
+pub fn is_low(free: u64, total: u64) -> bool {
+    return free < reserve_bytes(total)
+}
+
+/// True when free space is back at reserve + hysteresis margin.
+pub fn has_recovered(free: u64, total: u64) -> bool {
+    return free >= saturating_add(reserve_bytes(total), HYSTERESIS_BYTES)
+}
+
+/// Next blocked state: if not blocked, block when low; if blocked, hold until recovered.
+pub fn next_blocked(blocked: bool, free: u64, total: u64) -> bool {
+    if blocked {
+        return !has_recovered(free, total)
+    }
+    return is_low(free, total)
+}
+
+/// Resume admission: true when writing `need` bytes leaves enough space under the guard's hysteresis.
+pub fn resume_fits(need: u64, free: u64, total: u64, guard_blocked: bool) -> bool {
+    return need <= free && !next_blocked(guard_blocked, free - need, total)
+}
+
+test "storage_guard reserve floor, 2 percent band, and cap" {
+    assert reserve_bytes(0) == 500 * MIB
+    assert reserve_bytes(16 * GIB) == 500 * MIB
+    assert reserve_bytes(24 * GIB) == 500 * MIB
+    assert reserve_bytes(26 * GIB) > 500 * MIB
+    assert reserve_bytes(40 * GIB) == (40 * GIB) / 50
+    assert reserve_bytes(64 * GIB) == GIB
+    assert reserve_bytes(256 * GIB) == GIB
+    assert is_low((37 * GIB) / 10, 231 * GIB) == false
+}
+
+test "storage_guard hysteresis and resume admission" {
+    let total = 16 * GIB
+    assert is_low(500 * MIB - 1, total) == true
+    assert is_low(500 * MIB, total) == false
+    assert next_blocked(false, 500 * MIB - 1, total) == true
+    assert next_blocked(false, 500 * MIB, total) == false
+    assert next_blocked(true, 500 * MIB, total) == true
+    assert next_blocked(true, 700 * MIB - 1, total) == true
+    assert next_blocked(true, 700 * MIB, total) == false
+
+    assert resume_fits(500 * MIB, 1024 * MIB, total, false) == true
+    assert resume_fits(724 * MIB, 1024 * MIB, total, false) == false
+    assert resume_fits(524 * MIB, 1024 * MIB, total, false) == true
+    assert resume_fits(524 * MIB + 1, 1024 * MIB, total, false) == false
+    assert resume_fits(2 * GIB, GIB, total, false) == false
+    assert resume_fits(400 * MIB, 1000 * MIB, total, false) == true
+    assert resume_fits(400 * MIB, 1000 * MIB, total, true) == false
+    assert resume_fits(300 * MIB, 1000 * MIB, total, true) == true
+}
